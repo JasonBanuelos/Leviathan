@@ -1,0 +1,729 @@
+"""
+Handler module for processing BrainstormerOutput and executing worker tasks.
+"""
+
+import json
+import re
+import traceback
+import unicodedata
+import difflib
+from datetime import datetime, timedelta
+from typing import Optional
+
+from agents import BrainstormerOutput, WorkerAction, ReviewerOutput, HandlerResult
+from db import MiniDatabase, make_id
+from prompt_loader import PromptLoader
+
+
+def safe_matrix_send(matrix, text: str):
+    """Safely send a message to Matrix, handling errors gracefully."""
+    try:
+        matrix.send_message(text)
+    except Exception as e:
+        print(f"⚠️  Matrix send failed: {type(e).__name__}: {e}")
+
+
+def safe_matrix_send_file(matrix, filepath: str, filename: str = None):
+    """Safely send a file to Matrix, handling errors gracefully."""
+    try:
+        matrix.send_file(filepath, filename)
+    except Exception as e:
+        print(f"⚠️  Matrix send_file failed: {type(e).__name__}: {e}")
+
+def _compute_strategy_similarity(prompt_a: str, prompt_b: str) -> float:
+    """Compute similarity ratio between two prompts using SequenceMatcher."""
+    # Handle edge cases: empty prompts
+    if not prompt_a and not prompt_b:
+        return 1.0  # Both empty means identical
+    if not prompt_a or not prompt_b:
+        return 0.0  # One empty, one not means completely different
+    
+    return difflib.SequenceMatcher(None, prompt_a, prompt_b).ratio()
+
+
+
+# =====================================================================
+# DUPLICATE DETECTION FOR SYSTEM MESSAGES
+# =====================================================================
+
+def _get_word_set(text: str) -> set:
+    """Extract normalized word set from text for Jaccard similarity."""
+    # Normalize: lowercase, remove punctuation, split into words
+    normalized = re.sub(r'[^\w\s]', ' ', text.lower())
+    words = normalized.split()
+    return set(words)
+
+
+def _jaccard_similarity(text1: str, text2: str) -> float:
+    """Calculate Jaccard similarity between two texts."""
+    set1 = _get_word_set(text1)
+    set2 = _get_word_set(text2)
+    
+    if not set1 and not set2:
+        return 1.0  # Both empty = identical
+    if not set1 or not set2:
+        return 0.0  # One empty, one not = different
+    
+    intersection = len(set1 & set2)
+    union = len(set1 | set2)
+    
+    return intersection / union if union > 0 else 0.0
+
+
+def _has_10_word_phrase_match(text1: str, text2: str) -> bool:
+    """Check if any 10-word phrase from text1 appears in text2."""
+    # Normalize both texts
+    norm1 = re.sub(r'[^\w\s]', ' ', text1.lower())
+    norm2 = re.sub(r'[^\w\s]', ' ', text2.lower())
+    
+    words1 = norm1.split()
+    words2 = norm2.split()
+    
+    if len(words1) < 10:
+        return False
+    
+    # Generate all 10-word phrases from text1
+    phrases1 = []
+    for i in range(len(words1) - 9):
+        phrase = ' '.join(words1[i:i+10])
+        phrases1.append(phrase)
+    
+    # Check if any phrase appears in text2
+    text2_str = ' '.join(words2)
+    for phrase in phrases1:
+        if phrase in text2_str:
+            return True
+    
+    return False
+
+
+def _is_duplicate_message(db: MiniDatabase, new_content: str) -> bool:
+    """
+    Check if a message is a duplicate of recent system messages.
+    
+    Checks:
+    - Last 10 'system' messages from database
+    - >70% Jaccard similarity OR any 10-word phrase match
+    - Only considers messages within 24 hours
+    
+    Returns True if duplicate should be suppressed, False otherwise.
+    """
+    try:
+        # Get last 10 system messages with timestamps
+        with db._get_connection() as conn:
+            cursor = conn.execute(
+                "SELECT content, created_at FROM messages WHERE sender = 'system' ORDER BY created_at DESC LIMIT 10"
+            )
+            recent_messages = [(row["content"], row["created_at"]) for row in cursor.fetchall()]
+    except Exception as e:
+        print(f"⚠️  Failed to fetch recent messages for dedup: {e}")
+        return False
+    
+    if not recent_messages:
+        return False
+    
+    # Calculate cutoff time (24 hours ago)
+    cutoff_time = datetime.now() - timedelta(hours=24)
+    
+    for recent_content, created_at in recent_messages:
+        # Parse timestamp - SQLite stores as ISO format or similar
+        try:
+            if isinstance(created_at, str):
+                # Try common formats
+                for fmt in ["%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S.%f"]:
+                    try:
+                        msg_time = datetime.strptime(created_at, fmt)
+                        break
+                    except ValueError:
+                        continue
+                else:
+                    # If no format matched, assume it's recent
+                    msg_time = datetime.now()
+            else:
+                msg_time = datetime.now()
+        except Exception:
+            msg_time = datetime.now()
+        
+        # Skip messages older than 24 hours
+        if msg_time < cutoff_time:
+            continue
+        
+        # Check for >70% Jaccard similarity
+        jaccard = _jaccard_similarity(new_content, recent_content)
+        if jaccard > 0.70:
+            return True
+        
+        # Check for 10-word phrase match
+        if _has_10_word_phrase_match(new_content, recent_content):
+            return True
+        if _has_10_word_phrase_match(recent_content, new_content):
+            return True
+    
+    return False
+
+
+def _send_system_notification(matrix, db: MiniDatabase, msg: str) -> bool:
+    """
+    Send a system notification with duplicate detection.
+    
+    Returns True if message was sent, False if suppressed as duplicate.
+    """
+    # Check for duplicates
+    if _is_duplicate_message(db, msg):
+        print(f"[DEDUP] Suppressed duplicate message: {msg[:100]}...")
+        return False
+    
+    # Send the message
+    safe_matrix_send(matrix, msg)
+    
+    # Save to database
+    try:
+        db.save_message("system", msg)
+    except Exception:
+        pass
+    
+    return True
+
+
+# =====================================================================
+# MODE HANDLERS
+# =====================================================================
+
+def _normalize_mode(mode: str) -> str:
+    """Normalize mode string to handle various formats."""
+    if not mode:
+        return "idle_ack"
+    mode = mode.lower().strip()
+    # Remove accents and normalize unicode
+    mode = unicodedata.normalize('NFKD', mode).encode('ASCII', 'ignore').decode('ASCII')
+    # Replace common variations
+    mode = mode.replace(" ", "_").replace("-", "_")
+    return mode
+
+
+def handle_brainstormer_output(
+    output: BrainstormerOutput,
+    db: MiniDatabase,
+    matrix,
+    worker_runner,
+    reviewer_runner,
+    loader: PromptLoader,
+    active_root: Optional[dict],
+) -> HandlerResult:
+    """
+    Main dispatch handler for brainstormer output.
+    Routes to appropriate mode handler based on output.mode.
+    """
+    mode = _normalize_mode(output.mode)
+    
+    handlers = {
+        "idle_ack": _handle_idle_ack,
+        "needs_human": _handle_needs_human,
+        "project_complete": _handle_project_complete,
+        "decomposition": _handle_decomposition,
+        "worker_prompt": _handle_worker_prompt,
+        "new_project": _handle_new_project,
+        "switch_project": _handle_switch_project,
+        "set_goal": _handle_set_goal,
+        "mark_goal_done": _handle_mark_goal_done,
+        "restart_system": _handle_restart_system,
+    }
+    
+    handler = handlers.get(mode)
+    if handler is None:
+        print(f"⚠️  Unknown mode '{output.mode}', treating as idle_ack")
+        handler = _handle_idle_ack
+    
+    return handler(output, db, matrix, worker_runner, reviewer_runner, loader, active_root)
+
+
+def _handle_idle_ack(output, db, matrix, worker_runner, reviewer_runner, loader, active_root):
+    """Handle idle acknowledgment - no action needed."""
+    if output.conversational_reply:
+        # Use deduplication for conversational replies too
+        if _send_system_notification(matrix, db, output.conversational_reply):
+            return HandlerResult.SENT_MESSAGE
+    return HandlerResult.NO_ACTION
+
+
+def _handle_needs_human(output, db, matrix, worker_runner, reviewer_runner, loader, active_root):
+    """Handle needs_human mode - notify Jason and pause project."""
+    if not output.message_to_jason:
+        print("⚠️  needs_human mode but no message_to_jason provided")
+        return HandlerResult.NO_ACTION
+    
+    msg = f"🛑 {output.message_to_jason}"
+    
+    # Check for duplicates before sending
+    if _is_duplicate_message(db, msg):
+        print(f"[DEDUP] Suppressed duplicate message: {msg[:100]}...")
+        # Still update task status even if message is suppressed
+        if active_root:
+            try:
+                db.update_task_status(active_root["id"], "awaiting_human")
+            except Exception as e:
+                print(f"⚠️  Failed to update task status: {e}")
+        return HandlerResult.SENT_MESSAGE
+    
+    safe_matrix_send(matrix, msg)
+    
+    try:
+        db.save_message("system", f"[NEEDS_HUMAN] {output.message_to_jason}")
+    except Exception as e:
+        print(f"⚠️  Failed to save message: {e}")
+    
+    if active_root:
+        try:
+            db.update_task_status(active_root["id"], "awaiting_human")
+        except Exception as e:
+            print(f"⚠️  Failed to update task status: {e}")
+    
+    return HandlerResult.SENT_MESSAGE
+
+
+def _handle_project_complete(output, db, matrix, worker_runner, reviewer_runner, loader, active_root):
+    """Handle project_complete mode - mark project as done and notify."""
+    msg = "✅ Project complete!"
+    
+    # Use deduplication
+    if not _send_system_notification(matrix, db, msg):
+        # Message was suppressed as duplicate, but still update task status
+        if active_root:
+            try:
+                db.update_task_status(active_root["id"], "done")
+            except Exception as e:
+                print(f"⚠️  Failed to update task status: {e}")
+        return HandlerResult.SENT_MESSAGE
+    
+    if active_root:
+        try:
+            db.update_task_status(active_root["id"], "done")
+        except Exception as e:
+            print(f"⚠️  Failed to update task status: {e}")
+    
+    return HandlerResult.SENT_MESSAGE
+
+
+def _handle_decomposition(output, db, matrix, worker_runner, reviewer_runner, loader, active_root):
+    """Handle decomposition mode - create subtasks from sub-strategies."""
+    if not active_root:
+        print("⚠️  Decomposition mode but no active project")
+        return HandlerResult.NO_ACTION
+    
+    if not output.subtasks:
+        print("⚠️  Decomposition mode but no subtasks provided")
+        return HandlerResult.NO_ACTION
+    
+    created_tasks = []
+    for subtask in output.subtasks:
+        # F4: Validate decomposition context
+        if not subtask.context or len(subtask.context.strip()) == 0:
+            print(f"⚠️  Skipping subtask '{subtask.goal[:40]}...': empty context")
+            continue
+        
+        # Check for required context elements
+        context_lower = subtask.context.lower()
+        has_file_paths = bool(re.search(r'[\w\-./]+\.(py|js|ts|java|cpp|c|h|go|rs|rb|php|sql|yaml|yml|json|xml|md|txt|sh|bash)', subtask.context))
+        has_code_snippets = '```' in subtask.context or bool(re.search(r'def |class |function |import |from ', subtask.context))
+        has_findings = any(word in context_lower for word in ['found', 'discovered', 'identified', 'located', 'determined', 'concluded'])
+        has_decisions = any(word in context_lower for word in ['decided', 'chose', 'selected', 'opted', 'determined', 'concluded'])
+        has_rejected = any(word in context_lower for word in ['rejected', 'discarded', 'abandoned', 'not chosen', 'alternative'])
+        
+        required_elements = sum([has_file_paths, has_code_snippets, has_findings, has_decisions, has_rejected])
+        if required_elements < 2:
+            print(f"⚠️  Warning: Subtask '{subtask.goal[:40]}...' has insufficient context (found {required_elements}/5 required elements)")
+            print(f"    Context should include: file paths, code snippets, findings, decisions, or rejected approaches")
+        
+        try:
+            task_id = make_id("task")
+            db.create_task(
+                task_id,
+                subtask.goal,
+                domain=subtask.domain,
+                parent_id=active_root["id"],
+                context_blob=subtask.context,
+            )
+            created_tasks.append(task_id)
+        except Exception as e:
+            print(f"⚠️  Failed to create subtask: {e}")
+    
+    if created_tasks:
+        msg = f"📋 Created {len(created_tasks)} subtasks: {', '.join(created_tasks)}"
+        # Use deduplication
+        if _send_system_notification(matrix, db, msg):
+            return HandlerResult.CREATED_WORK
+        else:
+            # Message was suppressed but work was still created
+            return HandlerResult.CREATED_WORK
+    
+    return HandlerResult.NO_ACTION
+
+
+def _handle_worker_prompt(output, db, matrix, worker_runner, reviewer_runner, loader, active_root):
+    """Handle worker_prompt mode - execute task and review."""
+    if not output.task_goal or not output.worker_prompt:
+        print("⚠️  worker_prompt mode but missing task_goal or worker_prompt")
+        return HandlerResult.NO_ACTION
+    
+    return execute_and_review(
+        output, db, matrix, worker_runner, reviewer_runner, loader, active_root
+    )
+
+
+def _handle_new_project(output, db, matrix, worker_runner, reviewer_runner, loader, active_root):
+    """Handle new_project mode - create a new root task."""
+    if not output.project_goal:
+        print("⚠️  new_project mode but no project_goal provided")
+        return HandlerResult.NO_ACTION
+    
+    # Enforce goal-linking: reject projects without goal_id
+    if not output.goal_id:
+        print("⚠️  Cannot create project without goal_id. Use set_goal mode first or link to an existing goal.")
+        return HandlerResult.NO_ACTION
+    
+    # Pause current project if requested
+    if output.pause_current and active_root:
+        try:
+            db.update_task_status(active_root["id"], "paused")
+        except Exception as e:
+            print(f"⚠️  Failed to pause current project: {e}")
+    
+    # Fetch recent conversation context
+    context_blob = ""
+    try:
+        recent_messages = db.get_recent_messages(limit=20)
+        if recent_messages:
+            formatted_messages = []
+            for msg in recent_messages:
+                sender = msg.get("sender", "unknown").capitalize()
+                content = msg.get("content", "")
+                formatted_messages.append(f"- {sender}: {content}")
+            context_blob = "Conversation context: " + " ".join(formatted_messages)
+    except Exception as e:
+        print(f"⚠️  Failed to fetch recent messages: {e}")
+        context_blob = ""  # Fallback to empty string
+
+    # Safeguard: Check for empty/short context
+    if len(context_blob) == 0:
+        print("⚠️  Warning: context_blob is empty - no conversation context captured")
+    elif len(context_blob) < 50:
+        print(f"⚠️  Warning: context_blob is suspiciously short ({len(context_blob)} chars)")
+    
+    # Safeguard: Detect vague referents with limited context
+    vague_referents = ['that', 'this', 'it', 'those', 'these']
+    goal_lower = output.project_goal.lower()
+    if any(ref in goal_lower for ref in vague_referents) and len(context_blob) < 200:
+        print("⚠️  Warning: Goal contains vague referents (that/this/it/those/these) with limited context - may need more context")
+
+    # Create new project
+    try:
+        project_id = make_id("task")
+        db.create_task(
+            project_id,
+            output.project_goal,
+            parent_id=None,
+            context_blob=context_blob,
+            domain="general",
+            goal_id=output.goal_id,
+        )
+        msg = f"🆕 Created new project: {project_id}"
+        # Use deduplication
+        if _send_system_notification(matrix, db, msg):
+            return HandlerResult.SWITCHED
+        else:
+            # Message was suppressed but project was still created
+            return HandlerResult.SWITCHED
+    except Exception as e:
+        print(f"⚠️  Failed to create new project: {e}")
+        return HandlerResult.NO_ACTION
+
+
+def _handle_switch_project(output, db, matrix, worker_runner, reviewer_runner, loader, active_root):
+    """Handle switch_project mode - switch to a different project."""
+    target_id = output.target_project_id
+    
+    if target_id == "next" or not target_id:
+        # Auto-select next project
+        try:
+            other_projects = db.get_other_projects_summary(
+                exclude_root_id=active_root["id"] if active_root else None
+            )
+            if other_projects:
+                target_id = other_projects[0]["id"]
+            else:
+                print("⚠️  No other projects to switch to")
+                return HandlerResult.NO_ACTION
+        except Exception as e:
+            print(f"⚠️  Failed to get other projects: {e}")
+            return HandlerResult.NO_ACTION
+    
+    try:
+        # Pause current project
+        if active_root:
+            db.update_task_status(active_root["id"], "paused")
+        
+        # Activate target project
+        db.update_task_status(target_id, "active")
+        
+        reason = output.reason or "Switching projects"
+        msg = f"🔄 {reason} → {target_id}"
+        # Use deduplication
+        if _send_system_notification(matrix, db, msg):
+            return HandlerResult.SWITCHED
+        else:
+            # Message was suppressed but switch still happened
+            return HandlerResult.SWITCHED
+    except Exception as e:
+        print(f"⚠️  Failed to switch project: {e}")
+        return HandlerResult.NO_ACTION
+
+
+def _handle_set_goal(output, db, matrix, worker_runner, reviewer_runner, loader, active_root):
+    """Handle set_goal mode - create a new goal."""
+    if not output.goal_description:
+        print("⚠️  set_goal mode but no goal_description provided")
+        return HandlerResult.NO_ACTION
+    
+    try:
+        goal_id = make_id("goal")
+        db.create_goal(
+            goal_id=goal_id,
+            description=output.goal_description,
+            priority=output.goal_priority,
+        )
+        
+        # Add edges if provided
+        for edge in output.edges:
+            try:
+                db.add_goal_edge(goal_id, edge.to_goal, edge.relation)
+            except Exception as e:
+                print(f"⚠️  Failed to add goal edge: {e}")
+        
+        # Link to current project if requested
+        if output.link_current_project and active_root:
+            # Update the task to link to this goal
+            # Note: This would need a method in db to update goal_id
+            pass
+        
+        msg = f"🎯 Created goal: {goal_id}"
+        # Use deduplication
+        if _send_system_notification(matrix, db, msg):
+            return HandlerResult.SENT_MESSAGE
+        else:
+            # Message was suppressed but goal was still created
+            return HandlerResult.SENT_MESSAGE
+    except Exception as e:
+        print(f"⚠️  Failed to create goal: {e}")
+        return HandlerResult.NO_ACTION
+
+
+def _handle_mark_goal_done(output, db, matrix, worker_runner, reviewer_runner, loader, active_root):
+    """Handle mark_goal_done mode - mark a goal as completed."""
+    goal_id = output.mark_goal_id
+    if not goal_id:
+        print("⚠️  mark_goal_done mode but no mark_goal_id provided")
+        return HandlerResult.NO_ACTION
+    
+    try:
+        db.update_goal_status(goal_id, "done")
+        msg = f"✅ Marked goal as done: {goal_id}"
+        # Use deduplication
+        if _send_system_notification(matrix, db, msg):
+            return HandlerResult.SENT_MESSAGE
+        else:
+            # Message was suppressed but goal was still marked done
+            return HandlerResult.SENT_MESSAGE
+    except Exception as e:
+        print(f"⚠️  Failed to mark goal as done: {e}")
+        return HandlerResult.NO_ACTION
+
+
+def _handle_restart_system(output, db, matrix, worker_runner, reviewer_runner, loader, active_root):
+    """Handle restart_system mode - save restart request and notify Jason."""
+    reason = output.restart_reason or "System restart requested"
+    
+    # Save [RESTART_REQUEST] prefixed message to DB
+    restart_msg = f"[RESTART_REQUEST] {reason}"
+    try:
+        db.save_message("system", restart_msg)
+    except Exception as e:
+        print(f"⚠️  Failed to save restart request: {e}")
+    
+    # Notify Jason - use deduplication for the notification
+    notification_msg = f"🔄 {reason}"
+    if not _is_duplicate_message(db, notification_msg):
+        safe_matrix_send(matrix, notification_msg)
+    else:
+        print(f"[DEDUP] Suppressed duplicate restart notification: {notification_msg[:100]}...")
+    
+    return HandlerResult.SENT_MESSAGE
+
+
+def _resolve_tasks(task_ids: list[str], db: MiniDatabase):
+    """Mark tasks as resolved (failed_resolved status)."""
+    for task_id in task_ids:
+        try:
+            db.update_task_status(task_id, "failed_resolved")
+            print(f"✅ Resolved task: {task_id}")
+        except Exception as e:
+            print(f"⚠️  Failed to resolve task {task_id}: {e}")
+
+
+def execute_and_review(
+    output: BrainstormerOutput,
+    db: MiniDatabase,
+    matrix,
+    worker_runner,
+    reviewer_runner,
+    loader: PromptLoader,
+    active_root: Optional[dict],
+) -> HandlerResult:
+    """
+    Execute a worker task and review the results.
+    Creates task, runs worker, runs reviewer, updates task status.
+    """
+    if not active_root:
+        print("⚠️  Cannot execute worker: no active project")
+        return HandlerResult.NO_ACTION
+    
+    # Resolve any tasks if specified
+    if output.resolved_task_ids:
+        _resolve_tasks(output.resolved_task_ids, db)
+    
+    # Fetch recent conversation context
+    context_blob = ""
+    try:
+        recent_messages = db.get_recent_messages(limit=20)
+        if recent_messages:
+            formatted_messages = []
+            for msg in recent_messages:
+                sender = msg.get("sender", "unknown").capitalize()
+                content = msg.get("content", "")
+                formatted_messages.append(f"- {sender}: {content}")
+            context_blob = "Conversation context: " + " ".join(formatted_messages)
+    except Exception as e:
+        print(f"⚠️  Failed to fetch recent messages: {e}")
+        context_blob = ""  # Fallback to empty string
+
+    # Safeguard: Check for empty/short context
+    if len(context_blob) == 0:
+        print("⚠️  Warning: context_blob is empty - no conversation context captured")
+    elif len(context_blob) < 50:
+        print(f"⚠️  Warning: context_blob is suspiciously short ({len(context_blob)} chars)")
+    
+    # Safeguard: Detect vague referents with limited context
+    vague_referents = ['that', 'this', 'it', 'those', 'these']
+    goal_lower = output.task_goal.lower()
+    if any(ref in goal_lower for ref in vague_referents) and len(context_blob) < 200:
+        print("⚠️  Warning: Goal contains vague referents (that/this/it/those/these) with limited context - may need more context")
+
+    # Strategy change gate: Check if retry approach is substantively different
+    if output.retry_of_task_id:
+        try:
+            retry_chain = db.get_retry_chain(output.retry_of_task_id)
+            if retry_chain:
+                previous_task = retry_chain[-1]
+                previous_prompt = previous_task.get("worker_prompt", "") or ""
+                current_prompt = output.worker_prompt or ""
+                
+                similarity = _compute_strategy_similarity(previous_prompt, current_prompt)
+                
+                if similarity > 0.85:
+                    print(f"⚠️  STRATEGY GATE REJECTED: Retry prompt is {similarity:.1%} similar to failed attempt.")
+                    print("⚠️  Worker prompt has not changed substantively from previous failed attempt.")
+                    print("⚠️  Aborting retry to prevent wasted iteration.")
+                    return HandlerResult.NO_ACTION
+                elif similarity > 0.5:
+                    print(f"⚠️  STRATEGY GATE WARNING: Retry prompt is {similarity:.1%} similar to failed attempt.")
+                    print("⚠️  Consider if the new approach is sufficiently different.")
+                else:
+                    print(f"✓ Strategy change verified: {similarity:.1%} different from failed attempt.")
+        except Exception as e:
+            print(f"⚠️  Failed to check strategy similarity: {e}")
+            # Continue with task creation on error (graceful degradation)
+    else:
+        retry_chain = None
+
+    # Create the task
+    try:
+        task_id = make_id("task")
+        db.create_task(
+            task_id,
+            parent_id=active_root["id"],
+            goal=output.task_goal,
+            context_blob=context_blob,
+            domain=output.domain or "general",
+            success_criteria=output.success_criteria,
+            worker_prompt=output.worker_prompt,
+            retry_of=output.retry_of_task_id,
+            goal_id=active_root.get("goal_id"),
+        )
+    except Exception as e:
+        print(f"⚠️  Failed to create task: {e}")
+        return HandlerResult.NO_ACTION
+    
+    # Get previous verdict from retry_chain if available
+    previous_verdict = None
+    if retry_chain:
+        previous_verdict = retry_chain[-1].get("reviewer_verdict")
+    
+    # Assemble worker prompt
+    worker_user_content = loader.assemble_worker_prompt(
+        task_goal=output.task_goal,
+        task_context=output.worker_prompt or "",
+        success_criteria=output.success_criteria or "",
+        previous_verdict=previous_verdict,
+    )
+    
+    # Run worker
+    print(f"🤖 Running worker for task {task_id}...")
+    try:
+        worker_output, worker_trajectory = worker_runner.run_agentic(
+            user_content=worker_user_content,
+            response_format=WorkerAction,
+        )
+    except Exception as e:
+        print(f"⚠️  Worker failed: {e}")
+        db.update_task_status(task_id, "failed")
+        return HandlerResult.NO_ACTION
+    
+    # Update task with worker results
+    try:
+        db.update_task_status(task_id, "done" if worker_output.action == "finish" else "failed")
+        db.update_task_result(
+            task_id,
+            result_summary=worker_output.deliverables or "",
+            trajectory_log=worker_trajectory,
+        )
+    except Exception as e:
+        print(f"⚠️  Failed to update task after worker: {e}")
+    
+    # Run reviewer if worker finished
+    if worker_output.action == "finish":
+        print(f"🔍 Running reviewer for task {task_id}...")
+        reviewer_user_content = loader.assemble_reviewer_prompt(
+            task_goal=output.task_goal,
+            success_criteria=output.success_criteria or "",
+            worker_deliverables=worker_output.deliverables or "",
+        )
+        
+        try:
+            reviewer_output, _ = reviewer_runner.run_single_turn(
+                user_content=reviewer_user_content,
+                response_format=ReviewerOutput,
+            )
+            
+            if reviewer_output:
+                try:
+                    db.update_task_result(
+                        task_id,
+                        reviewer_verdict=reviewer_output.evaluation_details,
+                    )
+                    if not reviewer_output.passed:
+                        db.update_task_status(task_id, "failed")
+                except Exception as e:
+                    print(f"⚠️  Failed to update reviewer verdict: {e}")
+        except Exception as e:
+            print(f"⚠️  Reviewer failed: {e}")
+    
+    return HandlerResult.CREATED_WORK

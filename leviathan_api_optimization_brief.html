@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Leviathan v2.3 — API Usage &amp; Optimization Brief</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600;700&family=Source+Serif+4:ital,wght@0,300;0,400;0,600;0,700;1,400&display=swap');
+
+:root {
+  --bg: #0c0c0f; --surface: #141418; --surface2: #1a1a20; --surface3: #22222a;
+  --border: #2a2a35; --border-bright: #3a3a48;
+  --text: #d8d8e0; --text-dim: #8888a0; --text-muted: #555568;
+  --accent: #6ee7b7; --accent-dim: #2d6b52;
+  --warn: #fbbf24; --warn-dim: #6b5a20;
+  --danger: #f87171; --danger-dim: #6b2828;
+  --info: #7dd3fc; --info-dim: #1e4a6b;
+  --purple: #c4b5fd; --purple-dim: #4a3b80;
+  --orange: #fdba74; --orange-dim: #6b4520;
+  --serif: 'Source Serif 4', Georgia, serif;
+  --mono: 'JetBrains Mono', 'Fira Code', monospace;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { background: var(--bg); color: var(--text); font-family: var(--serif); line-height: 1.75; padding: 2rem 1.5rem; max-width: 1100px; margin: 0 auto; }
+h1 { font-family: var(--mono); font-size: clamp(1.4rem, 4vw, 2rem); font-weight: 700; color: var(--accent); letter-spacing: -0.03em; margin-bottom: 0.25rem; border-bottom: 2px solid var(--accent-dim); padding-bottom: 0.5rem; }
+.subtitle { font-family: var(--mono); font-size: 0.8rem; color: var(--text-muted); margin-bottom: 2.5rem; letter-spacing: 0.05em; }
+h2 { font-family: var(--mono); font-size: clamp(1rem, 3vw, 1.25rem); font-weight: 600; margin: 2.5rem 0 1rem; padding: 0.5rem 0.75rem; border-radius: 4px; letter-spacing: -0.01em; }
+h2.green  { color: var(--accent); background: linear-gradient(90deg, rgba(110,231,183,0.08), transparent); border-left: 3px solid var(--accent); }
+h2.blue   { color: var(--info); background: linear-gradient(90deg, rgba(125,211,252,0.08), transparent); border-left: 3px solid var(--info); }
+h2.purple { color: var(--purple); background: linear-gradient(90deg, rgba(196,181,253,0.08), transparent); border-left: 3px solid var(--purple); }
+h2.orange { color: var(--orange); background: linear-gradient(90deg, rgba(253,186,116,0.08), transparent); border-left: 3px solid var(--orange); }
+h2.warn   { color: var(--warn); background: linear-gradient(90deg, rgba(251,191,36,0.08), transparent); border-left: 3px solid var(--warn); }
+h2.danger { color: var(--danger); background: linear-gradient(90deg, rgba(248,113,113,0.08), transparent); border-left: 3px solid var(--danger); }
+h3 { font-family: var(--mono); font-size: 0.95rem; font-weight: 600; color: var(--text); margin: 1.5rem 0 0.5rem; }
+p { font-size: 0.92rem; margin-bottom: 0.75rem; }
+code { font-family: var(--mono); font-size: 0.8em; background: var(--surface2); color: var(--accent); padding: 0.1rem 0.35rem; border-radius: 3px; border: 1px solid var(--border); }
+pre { font-family: var(--mono); font-size: 0.78rem; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 1rem; overflow-x: auto; margin: 0.75rem 0 1rem; line-height: 1.6; color: var(--text-dim); }
+table { width: 100%; border-collapse: collapse; margin: 0.75rem 0 1.25rem; font-size: 0.82rem; }
+th { text-align: left; padding: 0.5rem 0.6rem; border-bottom: 2px solid var(--border-bright); color: var(--text-muted); font-family: var(--mono); font-weight: 600; font-size: 0.75rem; letter-spacing: 0.05em; text-transform: uppercase; }
+td { padding: 0.4rem 0.6rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+td:first-child { font-family: var(--mono); color: var(--purple); font-weight: 500; font-size: 0.8rem; white-space: nowrap; }
+tr:hover td { background: var(--surface2); }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 0.8rem 1rem; margin-bottom: 0.6rem; font-size: 0.85rem; line-height: 1.6; border-left: 3px solid var(--border-bright); }
+.card strong { font-family: var(--mono); font-weight: 600; font-size: 0.82rem; display: block; margin-bottom: 0.2rem; }
+.card.accent { border-left-color: var(--accent); } .card.accent strong { color: var(--accent); }
+.card.warn { border-left-color: var(--warn); } .card.warn strong { color: var(--warn); }
+.card.danger { border-left-color: var(--danger); } .card.danger strong { color: var(--danger); }
+.card.info { border-left-color: var(--info); } .card.info strong { color: var(--info); }
+.card.purple { border-left-color: var(--purple); } .card.purple strong { color: var(--purple); }
+.card.orange { border-left-color: var(--orange); } .card.orange strong { color: var(--orange); }
+.sep { border: none; height: 1px; background: linear-gradient(90deg, transparent, var(--border-bright), transparent); margin: 2rem 0; }
+.two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
+@media (max-width: 700px) { .two-col { grid-template-columns: 1fr; } }
+.note { font-family: var(--mono); font-size: 0.75rem; color: var(--text-muted); font-style: italic; margin: 0.3rem 0 0.75rem; }
+.tag { display: inline-block; font-family: var(--mono); font-size: 0.65rem; font-weight: 600; padding: 0.1rem 0.4rem; border-radius: 3px; vertical-align: middle; margin-left: 0.2rem; }
+.tag-green { background: rgba(110,231,183,0.15); color: var(--accent); }
+.tag-warn { background: rgba(251,191,36,0.15); color: var(--warn); }
+.tag-danger { background: rgba(248,113,113,0.15); color: var(--danger); }
+.tag-info { background: rgba(125,211,252,0.15); color: var(--info); }
+.tag-purple { background: rgba(196,181,253,0.15); color: var(--purple); }
+.metric-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.6rem; margin: 1rem 0; }
+.metric { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 0.8rem 1rem; text-align: center; }
+.metric .value { font-family: var(--mono); font-size: 1.6rem; font-weight: 700; display: block; margin-bottom: 0.2rem; }
+.metric .label { font-family: var(--mono); font-size: 0.65rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em; }
+.bar-chart { margin: 0.75rem 0; }
+.bar-row { display: flex; align-items: center; margin-bottom: 0.3rem; font-size: 0.78rem; font-family: var(--mono); }
+.bar-label { width: 80px; color: var(--text-dim); text-align: right; padding-right: 0.5rem; flex-shrink: 0; }
+.bar-track { flex: 1; height: 20px; background: var(--surface); border-radius: 3px; overflow: hidden; position: relative; }
+.bar-fill { height: 100%; border-radius: 3px; display: flex; align-items: center; padding-left: 6px; font-size: 0.7rem; color: var(--bg); font-weight: 600; }
+.bar-value { margin-left: 0.5rem; color: var(--text-dim); white-space: nowrap; flex-shrink: 0; width: 90px; }
+.verdict { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.2rem 1.5rem; margin: 1rem 0; font-size: 0.9rem; line-height: 1.8; }
+.verdict.good { border-left: 4px solid var(--accent); }
+.verdict.mixed { border-left: 4px solid var(--warn); }
+</style>
+</head>
+<body>
+
+<h1>Leviathan v2.3 &mdash; API Usage &amp; Optimization Brief</h1>
+<p class="subtitle">VT ARC LLM API (Kimi-K2.5) &middot; Measured across 22 historical jobs + latest run &middot; April 3&ndash;9, 2026</p>
+
+<!-- ═══════════════════════════════════════════ -->
+<h2 class="blue">&sect;1 &mdash; The Core Constraint</h2>
+
+<div class="verdict mixed">
+<p><strong>The system is latency-bound, not throughput-bound &mdash; but the ceiling is lower than initially calculated.</strong> Each API call blocks for ~10.5 seconds on average, with only one call in flight at a time. The VT ARC rate limits are 30 req/min (burst), 1,000 req/hr, and 3,000 req/3hr. The hourly limit is what actually binds for sustained work, giving an effective ceiling of <strong>16.7 req/min sustained</strong>. Leviathan currently uses <strong>~5.7 req/min</strong> &mdash; 34% of the sustained ceiling. That leaves room for <strong>~2&ndash;3 parallel workers</strong> before hitting the hourly cap, with burst capacity above that during short worker phases.</p>
+</div>
+
+<div class="metric-grid">
+  <div class="metric">
+    <span class="value" style="color: var(--info);">10.5s</span>
+    <span class="label">Avg API Latency</span>
+  </div>
+  <div class="metric">
+    <span class="value" style="color: var(--warn);">~5</span>
+    <span class="label">Req/Min (Current)</span>
+  </div>
+  <div class="metric">
+    <span class="value" style="color: var(--accent);">30</span>
+    <span class="label">Req/Min (Burst Limit)</span>
+  </div>
+  <div class="metric">
+    <span class="value" style="color: var(--warn);">16.7</span>
+    <span class="label">Req/Min (Sustained Limit)</span>
+  </div>
+  <div class="metric">
+    <span class="value" style="color: var(--danger);">34%</span>
+    <span class="label">Sustained Utilization</span>
+  </div>
+</div>
+
+<hr class="sep">
+
+<!-- ═══════════════════════════════════════════ -->
+<h2 class="purple">&sect;2 &mdash; Lifetime API Usage</h2>
+
+<p>Total across all logged runs (22 historical jobs + latest running job 434643). These numbers are from the <code>[API Call]</code> log lines and represent actual calls to the VT ARC Kimi-K2.5 endpoint.</p>
+
+<table>
+<tr><th>Metric</th><th>Historical (22 jobs)</th><th>Latest (434643)</th><th>Combined</th></tr>
+<tr><td>API calls (with prompt data)</td><td>14,830</td><td>760</td><td>15,590</td></tr>
+<tr><td>Brainstormer steps</td><td>9,033</td><td>473</td><td>9,506</td></tr>
+<tr><td>Worker steps</td><td>4,341</td><td>274</td><td>4,615</td></tr>
+<tr><td>Consolidation attempts</td><td>4,717</td><td>23</td><td>4,740</td></tr>
+<tr><td>Reviewer calls</td><td>~395</td><td>13</td><td>~408</td></tr>
+<tr><td>Total input chars</td><td>703M</td><td>42M</td><td>745M</td></tr>
+<tr><td>~Input tokens (chars &divide; 4)</td><td>~176M</td><td>~11M</td><td>~186M</td></tr>
+<tr><td>Timeout errors</td><td>91</td><td>0</td><td>91</td></tr>
+<tr><td>Total API wait time</td><td>48.5 hrs</td><td>2.2 hrs</td><td>50.7 hrs</td></tr>
+</table>
+
+<p class="note">Consolidation attempts include both successful and failed calls. Historically 93% failed; latest run shows 0 failures (23/23 success) after recent fixes.</p>
+
+<h3>Where the tokens go</h3>
+
+<p>Input tokens dominate cost. Output is cheap&mdash;averaging ~700 chars per response vs ~47,000 chars per prompt. The system sends roughly <strong>67x more tokens than it receives</strong>.</p>
+
+<table>
+<tr><th>Role</th><th>Calls</th><th>Avg Prompt Size</th><th>Avg Response</th><th>Avg Latency</th><th>Total Wait</th></tr>
+<tr><td>Brainstormer</td><td>473</td><td>69,430 chars (~17K tok)</td><td>678 chars</td><td>9.7s</td><td>76.7 min</td></tr>
+<tr><td>Worker</td><td>274</td><td>34,126 chars (~8.5K tok)</td><td>789 chars</td><td>11.2s</td><td>51.0 min</td></tr>
+<tr><td>Reviewer</td><td>13</td><td>~20K chars (~5K tok)</td><td>616 chars</td><td>23.2s</td><td>5.0 min</td></tr>
+</table>
+
+<p class="note">Data from latest run (434643). Reviewer latency is high because reviewer prompts include the full worker trajectory + deliverables + criteria.</p>
+
+<hr class="sep">
+
+<!-- ═══════════════════════════════════════════ -->
+<h2 class="warn">&sect;3 &mdash; Response Time Distribution</h2>
+
+<p>Across the latest run (759 successful calls):</p>
+
+<div class="bar-chart">
+  <div class="bar-row">
+    <span class="bar-label">&lt;3s</span>
+    <div class="bar-track"><div class="bar-fill" style="width: 6%; background: var(--accent);">6%</div></div>
+    <span class="bar-value">49 calls</span>
+  </div>
+  <div class="bar-row">
+    <span class="bar-label">3&ndash;10s</span>
+    <div class="bar-track"><div class="bar-fill" style="width: 65%; background: var(--info);">65%</div></div>
+    <span class="bar-value">497 calls</span>
+  </div>
+  <div class="bar-row">
+    <span class="bar-label">10&ndash;30s</span>
+    <div class="bar-track"><div class="bar-fill" style="width: 23%; background: var(--warn);">23%</div></div>
+    <span class="bar-value">175 calls</span>
+  </div>
+  <div class="bar-row">
+    <span class="bar-label">30&ndash;60s</span>
+    <div class="bar-track"><div class="bar-fill" style="width: 4.5%; background: var(--orange);"></div></div>
+    <span class="bar-value">34 calls (4%)</span>
+  </div>
+  <div class="bar-row">
+    <span class="bar-label">1&ndash;2 min</span>
+    <div class="bar-track"><div class="bar-fill" style="width: 0.5%; background: var(--danger);"></div></div>
+    <span class="bar-value">1 call</span>
+  </div>
+  <div class="bar-row">
+    <span class="bar-label">&gt;2 min</span>
+    <div class="bar-track"><div class="bar-fill" style="width: 0.5%; background: var(--danger);"></div></div>
+    <span class="bar-value">3 calls (max: 608s)</span>
+  </div>
+</div>
+
+<p>The distribution is healthier than historical: 71% of calls complete under 10 seconds, and zero timeouts in the latest run (vs 182 historically). The 608-second outlier is a single extreme case&mdash;likely a transient API infrastructure issue.</p>
+
+<h3>Prompt size drives latency</h3>
+
+<p>Brainstormer prompts grow over the course of each invocation as exploration results accumulate. In the latest run, the first 50 brainstormer calls averaged <strong>54,696 chars</strong>, while the last 50 averaged <strong>78,165 chars</strong>&mdash;a 43% increase. Larger prompts take longer to process, so later steps in a brainstormer invocation are disproportionately expensive.</p>
+
+<div class="card warn">
+<strong>Context bloat is a latency tax</strong>
+The brainstormer's prompt grows from ~23K chars at step 1 to ~302K chars at its peak. Each step appends the previous response + observation to the message history with no pruning within an invocation. Steps 25&ndash;30 can take 2&ndash;5x longer than steps 1&ndash;5 purely because of accumulated context. Any reduction in step count or message pruning directly reduces latency per invocation.
+</div>
+
+<hr class="sep">
+
+<!-- ═══════════════════════════════════════════ -->
+<h2 class="green">&sect;4 &mdash; The Parallelism Opportunity</h2>
+
+<p>The system currently runs one pipeline: brainstormer &rarr; worker &rarr; reviewer, all sequential. The rate limits create a layered ceiling:</p>
+
+<table>
+<tr><th>Limit</th><th>Value</th><th>Effective Sustained Rate</th><th>Notes</th></tr>
+<tr><td>Per-minute</td><td>30 req/min</td><td>30 req/min</td><td>Burst cap only &mdash; can't sustain this for an hour</td></tr>
+<tr><td>Hourly</td><td>1,000 req/hr</td><td>16.7 req/min</td><td style="color: var(--danger);">This is the real ceiling</td></tr>
+<tr><td>3-hour sliding</td><td>3,000 req/3hr</td><td>16.7 req/min</td><td>Equivalent to hourly; doesn't add further constraint</td></tr>
+</table>
+
+<p>The <strong>hourly limit (1,000 req/hr = 16.7 req/min sustained)</strong> is what actually binds. The per-minute limit only matters for short bursts. Current usage is ~5.7 req/min, giving roughly <strong>2.9x headroom</strong> before hitting the sustained ceiling.</p>
+
+<table>
+<tr><th>Concurrent Pipelines</th><th>Raw Req/Min</th><th>Sustained Req/Min</th><th>% of Sustained Limit</th><th>Effective Speedup</th></tr>
+<tr><td>1 (current)</td><td>5.7</td><td>5.7</td><td style="color: var(--accent);">34%</td><td>1.0x</td></tr>
+<tr><td>2</td><td>11.4</td><td>11.4</td><td style="color: var(--warn);">68%</td><td>2.0x</td></tr>
+<tr><td>3</td><td>17.1</td><td style="color: var(--danger);">16.7 (capped)</td><td style="color: var(--danger);">100%</td><td>2.9x</td></tr>
+<tr><td>4+</td><td>22.9+</td><td style="color: var(--danger);">16.7 (capped)</td><td style="color: var(--danger);">100%</td><td>2.9x (no further gain)</td></tr>
+</table>
+
+<p><strong>Speedup is linear up to ~3 concurrent pipelines, then the hourly limit caps it at 2.9x.</strong> Beyond that, adding more workers doesn't help&mdash;you'd just hit 429s and have to throttle. The per-minute burst limit (30) does allow short parallel bursts (e.g., 4&ndash;5 workers for a few minutes after a decomposition), as long as the hourly average stays under 16.7.</p>
+
+<div class="card warn">
+<strong>Burst vs. sustained: a nuance worth exploiting</strong>
+The system's workload is naturally bursty&mdash;a brainstormer thinks for 20 sequential steps, then produces 3&ndash;4 leaf tasks that could execute in parallel. During the brainstormer phase (~5.7 req/min), you're banking hourly budget. During the worker phase, you could burst to 4 parallel workers (~22.9 req/min) for a few minutes without exceeding the hourly cap, because the brainstormer phase "paid" for it. A rate-aware scheduler that tracks the rolling hourly count and adjusts concurrency dynamically would let you run 3&ndash;4 workers in bursts while staying under 1,000/hr sustained.
+</div>
+
+<h3>Multi-worker: the low-hanging fruit</h3>
+
+<div class="card accent">
+<strong>What changes</strong>
+When the brainstormer decomposes a project into N subtasks, those tasks currently execute one at a time (P2 picks the first leaf, completes it, then picks the next). With parallel workers, all N subtasks execute simultaneously. The brainstormer remains sequential&mdash;it needs to observe results before planning next steps.
+</div>
+
+<div class="card accent">
+<strong>What doesn't change</strong>
+Total token cost is identical. You're sending the same worker prompts, just concurrently instead of sequentially. The brainstormer phase (which accounts for 58% of wall-clock API wait) remains unchanged in the simplest version.
+</div>
+
+<p>In the latest run, brainstormer wait was 76.7 min vs worker wait of 51.0 min. With 2 parallel workers, the worker phase drops to ~25.5 min. The brainstormer phase remains the dominant cost.</p>
+
+<h3>Practical impact estimate</h3>
+
+<table>
+<tr><th>Configuration</th><th>BS Wait</th><th>WS Wait</th><th>Rev Wait</th><th>Total</th><th>Savings</th><th>Req/Hr</th></tr>
+<tr><td>Current (1 worker)</td><td>76.7 min</td><td>51.0 min</td><td>5.0 min</td><td>132.7 min</td><td>&mdash;</td><td>~343</td></tr>
+<tr><td>2 parallel workers</td><td>76.7 min</td><td>25.5 min</td><td>2.5 min</td><td>104.7 min</td><td style="color: var(--accent);">-21%</td><td>~465</td></tr>
+<tr><td>3 parallel workers</td><td>76.7 min</td><td>17.0 min</td><td>1.7 min</td><td>95.4 min</td><td style="color: var(--accent);">-28%</td><td>~586</td></tr>
+<tr><td>3 workers + step budget fix</td><td>~45 min</td><td>17.0 min</td><td>1.7 min</td><td>~63.7 min</td><td style="color: var(--accent);">-52%</td><td>~586</td></tr>
+<tr><td style="color:var(--text-muted);">3 workers + burst scheduler</td><td style="color:var(--text-muted);">~45 min</td><td style="color:var(--text-muted);">~12 min</td><td style="color:var(--text-muted);">~1.3 min</td><td style="color:var(--text-muted);">~58 min</td><td style="color: var(--accent);">-56%</td><td style="color:var(--text-muted);">&le;1,000</td></tr>
+</table>
+
+<p class="note">Req/Hr column shows estimated sustained hourly call rate. Limit is 1,000/hr. "Step budget fix" assumes reducing avg brainstormer steps from ~20 to ~12. "Burst scheduler" dynamically runs up to 4&ndash;5 workers during burst windows when hourly budget allows, throttling back to 2&ndash;3 otherwise. All configurations stay within the 1,000/hr sustained cap.</p>
+
+<hr class="sep">
+
+<!-- ═══════════════════════════════════════════ -->
+<h2 class="orange">&sect;5 &mdash; The Wasted Calls: Consolidation</h2>
+
+<p>Historically, the consolidation pipeline was the system's biggest source of wasted API calls. It has improved dramatically in the latest run:</p>
+
+<div class="two-col">
+<div class="card danger">
+<strong>Historical (22 jobs)</strong>
+4,717 consolidation attempts<br>
+~4,400 failures (93% failure rate)<br>
+Wasted: ~4,400 API calls doing nothing<br>
+Root cause: <code>'tuple' object has no attribute 'entries'</code> &mdash; response parsing bug
+</div>
+<div class="card accent">
+<strong>Latest run (434643)</strong>
+23 consolidation attempts<br>
+0 failures (0% failure rate)<br>
+All parsed as ConsolidationResponse<br>
+Fix: Schema enforcement + null-safety patches
+</div>
+</div>
+
+<p>This is a massive improvement. In the historical period, consolidation accounted for ~30% of all API calls but accomplished almost nothing. Those 4,400 wasted calls at ~10s each represent <strong>~12 hours of API wait time</strong> that produced zero useful memory entries. The fix alone recovered more efficiency than any other single change.</p>
+
+<hr class="sep">
+
+<!-- ═══════════════════════════════════════════ -->
+<h2 class="purple">&sect;6 &mdash; Optimization Levers (Ordered by Impact)</h2>
+
+<h3>6a. Parallel workers <span class="tag tag-green">HIGH IMPACT</span> <span class="tag tag-info">ARCH CHANGE</span></h3>
+
+<div class="card accent">
+<strong>Expected improvement: 20&ndash;55% wall-clock reduction</strong>
+Run 2&ndash;3 worker pipelines concurrently on decomposed subtasks, with burst capacity for 4&ndash;5 when hourly budget allows. Requires: task assignment logic (claim-based or pre-assigned), isolated execution environments per worker (separate working directories or containers), concurrent DB writes (SQLite WAL mode), reviewer queuing, and a rate-aware scheduler that tracks rolling hourly call count. Token cost unchanged. Rate limit headroom: ~2.9x sustained, with burst room above that.
+</div>
+
+<p>Implementation considerations for Leviathan to think about:</p>
+<p>The key architectural question is coordination. The simplest model: the brainstormer decomposes as normal, creating N leaf tasks in the DB. Instead of the orchestrator's P2 path picking one leaf at a time, it spawns N worker processes (or threads with async API calls), each claiming a task via an atomic DB update (<code>UPDATE tasks SET status='active', worker_id=? WHERE status='pending' AND worker_prompt IS NOT NULL LIMIT 1</code>). Each worker gets its own working directory (e.g., <code>/tmp/worker_N/</code> as a copy or symlink of the project). Reviewer runs after each worker completes, independently. The brainstormer doesn't run again until all workers in the batch finish (or a configurable timeout).</p>
+
+<p>What could go wrong: two workers editing the same file, database lock contention under SQLite, a failed worker blocking the batch, workers producing conflicting changes that need merging. Most of these are solvable with scoped task assignment (the brainstormer already puts file paths in worker_prompt context) and WAL mode for SQLite. The question is whether Leviathan discovers these issues or needs to be pointed at them.</p>
+
+<h3>6b. Brainstormer step budget reduction <span class="tag tag-green">HIGH IMPACT</span> <span class="tag tag-warn">TUNING</span></h3>
+
+<div class="card accent">
+<strong>Expected improvement: 20&ndash;40% reduction in brainstormer API wait</strong>
+The brainstormer averages ~20 steps per invocation. Steps 1&ndash;5 are context management, 6&ndash;18 exploration, 19+ decision. The prompt grows ~43% over the course of an invocation, so later steps are more expensive. Reducing average steps from 20 to 12 (via partitioned budget, earlier convergence pressure, or explorer/executive split) would cut brainstormer wait by ~40% and total latency by ~23%.
+</div>
+
+<h3>6c. Message pruning within invocations <span class="tag tag-warn">MEDIUM IMPACT</span> <span class="tag tag-warn">TUNING</span></h3>
+
+<div class="card info">
+<strong>Expected improvement: 15&ndash;25% latency reduction per call</strong>
+Currently the full message history (system + user + assistant + observation for every step) is sent with each API call. By step 20, this is 40+ messages totaling 150K+ chars. Pruning older observations (keeping the last 5&ndash;8 and summarizing the rest) would reduce per-call prompt size and latency. The model doesn't need verbatim bash output from step 3 when it's on step 25.
+</div>
+
+<h3>6d. Async API calls <span class="tag tag-info">MEDIUM IMPACT</span> <span class="tag tag-info">ARCH CHANGE</span></h3>
+
+<div class="card info">
+<strong>Expected improvement: enables parallelism without threads</strong>
+If the VT API supports async/streaming, the orchestrator could fire multiple API calls concurrently using asyncio. This is more lightweight than spawning separate worker processes and avoids process-level coordination complexity. The brainstormer's sequential steps can't benefit, but consolidation + worker + reviewer could overlap.
+</div>
+
+<h3>6e. Consolidation batching <span class="tag tag-info">LOW IMPACT (post-fix)</span></h3>
+
+<div class="card info">
+<strong>Now that consolidation works, consider larger batches</strong>
+Currently processes 10 messages + 3 tasks per iteration. With a working pipeline, increasing to 20 messages + 5 tasks would halve the number of consolidation calls. Each call would be slightly larger but the overhead of per-call setup is eliminated.
+</div>
+
+<hr class="sep">
+
+<!-- ═══════════════════════════════════════════ -->
+<h2 class="blue">&sect;7 &mdash; On Feeding Ideas vs. Letting Leviathan Figure It Out</h2>
+
+<div class="verdict mixed">
+<p>The data suggests a middle path. Leviathan has shown genuine capability for self-diagnosis&mdash;it wrote its own loop prevention docs, fixed its own consolidation pipeline, and implemented strategy-change gating. These are real architectural improvements it identified and executed autonomously. That argues for letting it try.</p>
+
+<p>But the logs also show that when Leviathan hits genuinely novel architectural territory (like the Matrix file-send protocol, or the handler refactor that bricked the system), it struggles without guardrails. Multi-worker coordination is closer to "novel architecture" than "fix a known bug."</p>
+
+<p><strong>Suggested approach:</strong> Give Leviathan the <em>goal</em> without the implementation. Something like "I want multiple worker tasks to execute in parallel when the brainstormer decomposes into independent subtasks. The rate limit can handle up to 10 concurrent calls. Figure out how to make that work safely." Let it explore the problem space&mdash;it might find solutions you wouldn't think of, given its intimate knowledge of its own codebase. But be ready to intervene if it gets stuck on environment isolation or SQLite locking, since those are infrastructure problems where human context (knowing what tools are available on the cluster, what the Slurm environment looks like) is more useful than model exploration.</p>
+
+<p>One thing to definitely feed it: the <strong>claim-based task assignment</strong> pattern (atomic UPDATE with WHERE status='pending' LIMIT 1). That's a well-known concurrency primitive that would take the model many steps to rediscover from first principles, and getting it wrong causes subtle bugs. Everything else&mdash;working directory isolation, error handling, batch completion detection&mdash;it can probably figure out.</p>
+</div>
+
+<hr class="sep">
+
+<!-- ═══════════════════════════════════════════ -->
+<h2 class="green">&sect;8 &mdash; Current System Health (Latest Run)</h2>
+
+<p>The latest run (434643) shows meaningful improvement from the performance audit:</p>
+
+<div class="two-col">
+<div class="card accent">
+<strong>Fixed</strong>
+Consolidation: 0% failure (was 93%)<br>
+API timeouts: 0 (was 182 historical)<br>
+Strategy change gate: implemented<br>
+FTS5 punctuation bug: fixed<br>
+Handler import validation: added<br>
+Heartbeat watchdog: implemented
+</div>
+<div class="card warn">
+<strong>Still in progress</strong>
+Brainstormer step burn: still averaging ~20 steps<br>
+Prompt growth: 43% over invocation lifetime<br>
+Context loss at decomposition: architectural, unchanged<br>
+Multi-worker: not yet started<br>
+Worker trajectory storage (F14): partially addressed
+</div>
+</div>
+
+<p class="note">Audit generated April 9, 2026 from analysis of 22 historical logs (~240K lines), latest runtime log (4,581 lines), and VT ARC API call metadata.</p>
+
+</body>
+</html>

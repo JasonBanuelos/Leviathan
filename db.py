@@ -1,0 +1,1455 @@
+"""
+SQLite database for the cognitive pipeline — v2.3
+
+The database is the shared nervous system of the multi-agent system.
+All inter-agent communication flows through it.
+
+Tables:
+  tasks         — task tree (existing, extended with goal_id, retry, stuck tracking)
+  messages      — conversation chronicle (existing, unchanged)
+  tasks_fts     — full-text search on tasks (existing, unchanged)
+  goals         — goal DAG nodes (new)
+  goal_edges    — goal DAG edges with relation types (new)
+  memory_entries    — semantic memory layer (new)
+  memory_entries_fts — full-text search on memory entries (new)
+  consolidation_state — cursor for incremental chronicle processing (new)
+
+Removed:
+  best_practices — migrated into memory_entries as category='pattern'
+"""
+
+import contextlib
+import os
+import sqlite3
+import json
+import uuid
+from datetime import datetime
+from typing import Optional, List, Tuple
+
+
+def make_id(prefix: str = "id") -> str:
+    """Generate a short unique ID with a prefix."""
+    return f"{prefix}_{uuid.uuid4().hex[:8]}"
+
+
+def sanitize_fts_query(query: str) -> str:
+    """Sanitize a query string for FTS5 MATCH.
+    
+    FTS5 treats certain characters as syntax: quotes, parentheses, 
+    asterisks, hyphens at word boundaries, etc. Strip them to avoid
+    parse errors. Also removes words that are too short to be useful.
+    
+    This function is idempotent — safe to call on already-sanitized input.
+    """
+    import re
+    # Remove characters that FTS5 interprets as syntax
+    cleaned = re.sub(r"['\"\(\)\*\+\-\^~{}\\/<>:;!@#$%&=]", " ", query)
+    # Collapse whitespace
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    # FTS5 boolean keywords to strip (case-insensitive check)
+    fts5_keywords = {"OR", "AND", "NOT", "NEAR"}
+    # Split into words, keep only those with 2+ chars, purely alphanumeric,
+    # and not FTS5 boolean operators
+    words = [w for w in cleaned.split()
+             if len(w) >= 2 and w.isalnum() and w.upper() not in fts5_keywords]
+    if not words:
+        return ""
+    return " OR ".join(words)
+
+
+class MiniDatabase:
+    def __init__(self, db_path: str = "mini_agent.db"):
+        self.db_path = db_path
+        self.initialize_schema()
+        self._run_migrations()
+
+    @contextlib.contextmanager
+    def _get_connection(self):
+        """Yield a fully-configured sqlite3 connection and ALWAYS close it.
+
+        History
+        -------
+        The prior implementation returned a bare connection and callers did::
+
+            with self._get_connection() as conn:
+                ...
+
+        That ``with`` block only commits/rolls-back the transaction — it does
+        NOT call ``conn.close()``. Every call therefore leaked a WAL reader/
+        writer, and because SQLite only performs a passive checkpoint when
+        the last connection on a db is closed, the WAL file grew without
+        bound. Combined with an out-of-band ``sqlite3`` CLI writer that
+        appeared during the 2026-04-09 heartbeat-watchdog rollout, this
+        produced a corrupted messages B-tree (page 3877 unreadable, rowid
+        out-of-order on page 3876).
+
+        The context-manager form below guarantees ``conn.close()`` runs on
+        every code path, including exceptions, so WAL checkpoints happen on
+        schedule and the WAL file does not grow unbounded.
+
+        We also set a busy_timeout so concurrent writers retry instead of
+        throwing ``database is locked``, and pin synchronous=FULL so a power
+        loss during a commit cannot corrupt pages in the main file.
+
+        All existing call sites use ``with self._get_connection() as conn:``
+        and explicitly call ``conn.commit()`` before leaving the block, so
+        they are unchanged by this switch to a generator-based contextmanager.
+        """
+        conn = sqlite3.connect(self.db_path, timeout=5.0, isolation_level="DEFERRED")
+        conn.row_factory = sqlite3.Row
+        try:
+            # journal_mode is persistent; we still re-issue it defensively.
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=FULL")
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA busy_timeout=5000")
+            conn.execute("PRAGMA wal_autocheckpoint=1000")
+            yield conn
+        except Exception:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+
+    # =====================================================================
+    # Schema
+    # =====================================================================
+
+    def initialize_schema(self):
+        schema = """
+        -- =================================================================
+        -- GOALS (new in v2.3)
+        -- =================================================================
+        CREATE TABLE IF NOT EXISTS goals (
+            id TEXT PRIMARY KEY,
+            description TEXT NOT NULL,
+            status TEXT CHECK(status IN ('active', 'paused', 'done')) DEFAULT 'active',
+            priority INT DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS goal_edges (
+            from_goal TEXT NOT NULL REFERENCES goals(id),
+            to_goal TEXT NOT NULL REFERENCES goals(id),
+            relation TEXT CHECK(relation IN ('contributes_to', 'requires', 'related')) NOT NULL,
+            PRIMARY KEY (from_goal, to_goal),
+            CHECK (from_goal != to_goal)
+        );
+
+        -- =================================================================
+        -- TASKS (existing, extended)
+        -- =================================================================
+        CREATE TABLE IF NOT EXISTS tasks (
+            id TEXT PRIMARY KEY,
+            parent_id TEXT REFERENCES tasks(id),
+            goal_id TEXT REFERENCES goals(id),
+            status TEXT CHECK(status IN (
+                'pending', 'active', 'done', 'failed', 'stuck',
+                'awaiting_human', 'failed_resolved', 'paused'
+            )),
+            domain TEXT CHECK(domain IN ('code', 'prose', 'general')),
+            goal TEXT NOT NULL,
+            context_blob TEXT,
+            success_criteria TEXT,
+            dependencies TEXT,
+            worker_prompt TEXT,
+            result_summary TEXT,
+            trajectory_log TEXT,
+            reviewer_verdict TEXT,
+            retry_of TEXT REFERENCES tasks(id),
+            attempt INT DEFAULT 1,
+            stuck_iterations INT DEFAULT 0,
+            reactivated_at TIMESTAMP,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+
+        -- =================================================================
+        -- MESSAGES (existing, unchanged)
+        -- =================================================================
+        CREATE TABLE IF NOT EXISTS messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sender TEXT CHECK(sender IN ('system', 'jason')),
+            content TEXT NOT NULL,
+            task_id TEXT REFERENCES tasks(id),
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            read BOOLEAN DEFAULT 0
+        );
+
+        -- =================================================================
+        -- SYSTEM HEARTBEATS (new in v2.3 - watchdog heartbeat tracking)
+        -- =================================================================
+        CREATE TABLE IF NOT EXISTS system_heartbeats (
+            id TEXT PRIMARY KEY,
+            component TEXT NOT NULL,
+            last_beat TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            metadata TEXT
+        );
+
+        -- =================================================================
+        -- MEMORY ENTRIES (new in v2.3)
+        -- =================================================================
+        CREATE TABLE IF NOT EXISTS memory_entries (
+            id TEXT PRIMARY KEY,
+            content TEXT NOT NULL,
+            category TEXT CHECK(category IN ('fact', 'pattern', 'episode', 'preference')),
+            tags TEXT,
+            source_refs TEXT,
+            source_timestamp TIMESTAMP,
+            weight REAL DEFAULT 1.0,
+            status TEXT CHECK(status IN ('active', 'superseded', 'decayed')) DEFAULT 'active',
+            pinned BOOLEAN DEFAULT 0,
+            access_count INT DEFAULT 0,
+            last_accessed TIMESTAMP,
+            superseded_by TEXT REFERENCES memory_entries(id),
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+
+        -- =================================================================
+        -- CONSOLIDATION STATE (new in v2.3)
+        -- =================================================================
+        CREATE TABLE IF NOT EXISTS consolidation_state (
+            id INT PRIMARY KEY DEFAULT 1,
+            last_message_id INT DEFAULT 0,
+            last_task_updated_at TIMESTAMP DEFAULT '1970-01-01 00:00:00'
+        );
+
+        -- =================================================================
+        -- AGENT CONTEXT LOGS (new in v2.4)
+        -- =================================================================
+        CREATE TABLE IF NOT EXISTS agent_context_logs (
+            id TEXT PRIMARY KEY,
+            timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            agent_type TEXT CHECK(agent_type IN ('brainstormer', 'worker', 'reviewer')),
+            task_id TEXT REFERENCES tasks(id),
+            invocation_type TEXT,
+            context_sections JSON,
+            total_tokens INTEGER,
+            full_context_text TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_agent_context_logs_agent_type ON agent_context_logs(agent_type);
+        CREATE INDEX IF NOT EXISTS idx_agent_context_logs_task_id ON agent_context_logs(task_id);
+        CREATE INDEX IF NOT EXISTS idx_agent_context_logs_timestamp ON agent_context_logs(timestamp);
+
+        -- Seed consolidation state if empty
+        INSERT OR IGNORE INTO consolidation_state (id) VALUES (1);
+
+        -- =================================================================
+        -- SYSTEM STATE (heartbeat tracking)
+        -- =================================================================
+        CREATE TABLE IF NOT EXISTS system_state (
+            key TEXT PRIMARY KEY,
+            value TEXT,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+
+        -- =================================================================
+        -- FTS5 INDEXES
+        -- =================================================================
+
+        -- Tasks FTS (existing)
+        CREATE VIRTUAL TABLE IF NOT EXISTS tasks_fts USING fts5(
+            goal, context_blob, result_summary, trajectory_log, reviewer_verdict,
+            content=tasks, content_rowid=rowid
+        );
+
+        CREATE TRIGGER IF NOT EXISTS tasks_ai AFTER INSERT ON tasks BEGIN
+            INSERT INTO tasks_fts(rowid, goal, context_blob, result_summary, trajectory_log, reviewer_verdict)
+            VALUES (new.rowid, new.goal, new.context_blob, new.result_summary, new.trajectory_log, new.reviewer_verdict);
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS tasks_au AFTER UPDATE ON tasks BEGIN
+            INSERT INTO tasks_fts(tasks_fts, rowid, goal, context_blob, result_summary, trajectory_log, reviewer_verdict)
+            VALUES ('delete', old.rowid, old.goal, old.context_blob, old.result_summary, old.trajectory_log, old.reviewer_verdict);
+            INSERT INTO tasks_fts(rowid, goal, context_blob, result_summary, trajectory_log, reviewer_verdict)
+            VALUES (new.rowid, new.goal, new.context_blob, new.result_summary, new.trajectory_log, new.reviewer_verdict);
+        END;
+
+        -- Memory entries FTS (new in v2.3)
+        CREATE VIRTUAL TABLE IF NOT EXISTS memory_entries_fts USING fts5(
+            content, tags,
+            content=memory_entries, content_rowid=rowid
+        );
+
+        CREATE TRIGGER IF NOT EXISTS memory_ai AFTER INSERT ON memory_entries BEGIN
+            INSERT INTO memory_entries_fts(rowid, content, tags)
+            VALUES (new.rowid, new.content, new.tags);
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS memory_au AFTER UPDATE ON memory_entries BEGIN
+            INSERT INTO memory_entries_fts(memory_entries_fts, rowid, content, tags)
+            VALUES ('delete', old.rowid, old.content, old.tags);
+            INSERT INTO memory_entries_fts(rowid, content, tags)
+            VALUES (new.rowid, new.content, new.tags);
+        END;
+        """
+        with self._get_connection() as conn:
+            conn.executescript(schema)
+            conn.commit()
+
+    def _run_migrations(self):
+        """Handle schema migrations for existing databases."""
+        with self._get_connection() as conn:
+            cursor = conn.execute("PRAGMA table_info(tasks)")
+            columns = {row["name"] for row in cursor.fetchall()}
+
+            migrations = {
+                "worker_prompt": "ALTER TABLE tasks ADD COLUMN worker_prompt TEXT",
+                "goal_id": "ALTER TABLE tasks ADD COLUMN goal_id TEXT REFERENCES goals(id)",
+                "retry_of": "ALTER TABLE tasks ADD COLUMN retry_of TEXT REFERENCES tasks(id)",
+                "attempt": "ALTER TABLE tasks ADD COLUMN attempt INT DEFAULT 1",
+                "stuck_iterations": "ALTER TABLE tasks ADD COLUMN stuck_iterations INT DEFAULT 0",
+                "reactivated_at": "ALTER TABLE tasks ADD COLUMN reactivated_at TIMESTAMP",
+                # Count of times this task has been reactivated after being
+                # marked done-but-with-incomplete-children. The caller of
+                # get_active_root_task refuses to reactivate past
+                # ``MAX_REACTIVATIONS`` (see below) to prevent the loop
+                # observed in cognitive-434716-runtime.log:1248/1273/1297
+                # where the brainstormer immediately re-decided
+                # ``project_complete`` and we reactivated again as soon as
+                # the 300s cooldown expired.
+                "reactivation_count": "ALTER TABLE tasks ADD COLUMN reactivation_count INT DEFAULT 0",
+            }
+
+            for col, sql in migrations.items():
+                if col not in columns:
+                    conn.execute(sql)
+                    print(f"📦 Migration: added {col} column to tasks")
+
+            conn.commit()
+
+            # Check if best_practices still exists (needs migration to memory_entries)
+            cursor = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='best_practices'"
+            )
+            if cursor.fetchone():
+                self._migrate_best_practices(conn)
+
+    def _migrate_best_practices(self, conn):
+        """Migrate best_practices content into memory_entries, then drop the table."""
+        cursor = conn.execute("SELECT domain, prompt_content FROM best_practices")
+        rows = cursor.fetchall()
+
+        if rows:
+            for row in rows:
+                domain = row["domain"]
+                content = row["prompt_content"]
+                mem_id = make_id("mem")
+                conn.execute(
+                    """INSERT OR IGNORE INTO memory_entries
+                       (id, content, category, tags, source_refs, weight, status, pinned)
+                       VALUES (?, ?, 'pattern', ?, 'migrated_from_best_practices', 2.0, 'active', 0)""",
+                    (mem_id, content, f"{domain}, best-practice, guideline")
+                )
+            print(f"📦 Migration: migrated {len(rows)} best_practices entries to memory_entries")
+
+        conn.execute("DROP TABLE IF EXISTS best_practices")
+        print("📦 Migration: dropped best_practices table")
+        conn.commit()
+
+    # =====================================================================
+    # TASK METHODS (existing, mostly unchanged)
+    # =====================================================================
+
+    def create_task(
+        self,
+        task_id: str,
+        goal: str,
+        domain: str = "general",
+        parent_id: Optional[str] = None,
+        goal_id: Optional[str] = None,
+        context_blob: str = "",
+        success_criteria: str = "",
+        worker_prompt: Optional[str] = None,
+        dependencies: Optional[list[str]] = None,
+        retry_of: Optional[str] = None,
+    ):
+        print(f"[DB] Creating task {task_id} in {os.path.abspath(self.db_path)}")
+        deps_json = json.dumps(dependencies or [])
+
+        # If this is a retry, compute the attempt number
+        attempt = 1
+        if retry_of:
+            original = self.get_task(retry_of)
+            if original:
+                attempt = (original.get("attempt") or 1) + 1
+
+        query = """
+            INSERT INTO tasks (id, parent_id, goal_id, status, domain, goal,
+                               context_blob, success_criteria, worker_prompt,
+                               dependencies, retry_of, attempt)
+            VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        try:
+            with self._get_connection() as conn:
+                conn.execute(query, (
+                    task_id, parent_id, goal_id, domain, goal, context_blob,
+                    success_criteria, worker_prompt, deps_json, retry_of, attempt
+                ))
+                conn.commit()
+            print(f"[DB] Task {task_id} committed (attempt {attempt})")
+        except Exception as e:
+            print(f"[DB ERROR] Failed to create task {task_id}: {e}")
+            raise
+
+    def update_task_status(self, task_id: str, status: str):
+        query = "UPDATE tasks SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+        with self._get_connection() as conn:
+            conn.execute(query, (status, task_id))
+            conn.commit()
+
+    def update_task_result(
+        self,
+        task_id: str,
+        result_summary: Optional[str] = None,
+        trajectory_log: Optional[str] = None,
+        reviewer_verdict: Optional[str] = None,
+    ):
+        """Store worker output and reviewer verdict on a task."""
+        fields = []
+        values = []
+        if result_summary is not None:
+            fields.append("result_summary = ?")
+            values.append(result_summary)
+        if trajectory_log is not None:
+            fields.append("trajectory_log = ?")
+            values.append(trajectory_log)
+        if reviewer_verdict is not None:
+            fields.append("reviewer_verdict = ?")
+            values.append(reviewer_verdict)
+        if not fields:
+            return
+        fields.append("updated_at = CURRENT_TIMESTAMP")
+        query = f"UPDATE tasks SET {', '.join(fields)} WHERE id = ?"
+        values.append(task_id)
+        with self._get_connection() as conn:
+            conn.execute(query, values)
+            conn.commit()
+
+
+    def get_task(self, task_id: str) -> Optional[dict]:
+        with self._get_connection() as conn:
+            cursor = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_root_tasks(self, status: Optional[str] = None) -> list[dict]:
+        query = "SELECT * FROM tasks WHERE parent_id IS NULL"
+        params = []
+        if status:
+            query += " AND status = ?"
+            params.append(status)
+        query += " ORDER BY created_at DESC"
+        with self._get_connection() as conn:
+            cursor = conn.execute(query, params)
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_active_root_task(self) -> Optional[dict]:
+        """Get the highest-priority active root task.
+
+        Priority: active > pending > awaiting_human.
+        Also checks for 'done' roots with incomplete children (premature completion).
+        Now considers goal priority when multiple roots are active.
+        """
+        roots = self.get_root_tasks()
+
+        # First pass: find explicitly active/pending/awaiting roots
+        candidates = [r for r in roots if r["status"] in ("active", "pending", "awaiting_human")]
+        if candidates:
+            # Sort by goal priority (higher = more important), then by status
+            status_order = {"active": 0, "pending": 1, "awaiting_human": 2}
+            candidates.sort(key=lambda r: (
+                status_order.get(r["status"], 9),
+                -(self._get_goal_priority(r.get("goal_id")) if r.get("goal_id") else 0),
+            ))
+            return candidates[0]
+
+        # Second pass: find 'done' roots with incomplete descendants
+        MAX_REACTIVATIONS = 5  # gives up and leaves the root 'done' forever
+        for root in roots:
+            if root["status"] == "done":
+                state = self.get_scoped_project_state(root["id"])
+                children = [t for t in state if t["id"] != root["id"]]
+                has_incomplete = any(
+                    t["status"] in ("pending", "active", "failed", "stuck")
+                    for t in children
+                )
+                if has_incomplete:
+                    # Hard cap on reactivations. Without this, a root whose
+                    # children keep failing forever will be re-picked on
+                    # every cooldown expiry, burning API budget on a
+                    # project the brainstormer has already concluded is
+                    # done. Five feels right: three "last chances" plus a
+                    # generous buffer.
+                    existing_reactivations = root.get("reactivation_count") or 0
+                    if existing_reactivations >= MAX_REACTIVATIONS:
+                        print(
+                            f"⏹️  Root {root['id']} has hit MAX_REACTIVATIONS "
+                            f"({MAX_REACTIVATIONS}); leaving it 'done' despite "
+                            f"incomplete children. Use `database_query` to inspect."
+                        )
+                        continue
+                    # Check 5-minute cooldown to prevent reactivation loops
+                    reactivated_at = root.get("reactivated_at")
+                    reactivated_time = None
+                    if reactivated_at:
+                        from datetime import datetime
+                        if isinstance(reactivated_at, str):
+                            try:
+                                reactivated_time = datetime.strptime(reactivated_at, "%Y-%m-%d %H:%M:%S")
+                            except ValueError:
+                                try:
+                                    reactivated_time = datetime.strptime(reactivated_at, "%Y-%m-%d %H:%M:%S.%f")
+                                except ValueError:
+                                    reactivated_time = None
+                        elif isinstance(reactivated_at, datetime):
+                            reactivated_time = reactivated_at
+                        # (previous code had a duplicate ``elif isinstance(..., datetime)``
+                        # branch here — dead code, removed)
+
+                        if reactivated_time:
+                            seconds_since = (datetime.utcnow() - reactivated_time).total_seconds()
+                            if seconds_since < 300:  # 5 minutes
+                                print(f"🔄 Skipping reactivation of {root['id']} — cooldown active ({int(seconds_since)}s < 300s)")
+                                continue  # Skip this root, check next
+                    
+                    self.update_task_status(root["id"], "active")
+                    # Update reactivated_at timestamp AND bump the
+                    # reactivation counter in one statement so the cap
+                    # above actually has something to trip on.
+                    with self._get_connection() as conn:
+                        conn.execute(
+                            "UPDATE tasks "
+                            "SET reactivated_at = CURRENT_TIMESTAMP, "
+                            "    reactivation_count = COALESCE(reactivation_count, 0) + 1 "
+                            "WHERE id = ?",
+                            (root["id"],),
+                        )
+                        conn.commit()
+                    self.save_message("system", f"Project reactivated: Root task {root['id']} was marked as done but has incomplete children. Status changed back to active.", root["id"])
+                    print(f"⚠️  Reactivated root task {root['id']} — has incomplete children")
+                    return self.get_task(root["id"])
+
+        return None
+
+    def _get_goal_priority(self, goal_id: str) -> int:
+        """Get a goal's priority. Returns 0 if goal not found."""
+        if not goal_id:
+            return 0
+        with self._get_connection() as conn:
+            cursor = conn.execute("SELECT priority FROM goals WHERE id = ?", (goal_id,))
+            row = cursor.fetchone()
+            return row["priority"] if row else 0
+
+    def get_children(self, parent_id: str) -> list[dict]:
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "SELECT * FROM tasks WHERE parent_id = ? ORDER BY created_at ASC",
+                (parent_id,)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_scoped_project_state(self, root_id: str) -> list[dict]:
+        query = """
+            WITH RECURSIVE tree AS (
+                SELECT * FROM tasks WHERE id = ?
+                UNION ALL
+                SELECT t.* FROM tasks t
+                JOIN tree ON t.parent_id = tree.id
+            )
+            SELECT id, parent_id, goal_id, status, domain, goal, success_criteria,
+                   reviewer_verdict, result_summary, retry_of, attempt, stuck_iterations, reactivated_at
+            FROM tree
+            ORDER BY created_at ASC
+        """
+        with self._get_connection() as conn:
+            cursor = conn.execute(query, (root_id,))
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_pending_tasks_with_met_deps(self, root_id: Optional[str] = None) -> list[dict]:
+        if root_id:
+            tasks = self.get_scoped_project_state(root_id)
+            pending = [t for t in tasks if t["status"] == "pending"]
+        else:
+            with self._get_connection() as conn:
+                cursor = conn.execute(
+                    "SELECT * FROM tasks WHERE status = 'pending' ORDER BY created_at ASC"
+                )
+                pending = [dict(row) for row in cursor.fetchall()]
+
+        ready = []
+        for task in pending:
+            full_task = self.get_task(task["id"])
+            deps = json.loads(full_task.get("dependencies") or "[]")
+            if not deps:
+                ready.append(full_task)
+                continue
+            all_met = all(
+                (dep := self.get_task(dep_id)) and dep["status"] == "done"
+                for dep_id in deps
+            )
+            if all_met:
+                ready.append(full_task)
+
+        return ready
+
+    def get_executable_leaf_tasks(self, root_id: str) -> list[dict]:
+        all_ready = self.get_pending_tasks_with_met_deps(root_id)
+        return [t for t in all_ready if t.get("worker_prompt") and t["worker_prompt"].strip()]
+
+    def get_decomposition_tasks(self, root_id: str) -> list[dict]:
+        all_ready = self.get_pending_tasks_with_met_deps(root_id)
+        return [t for t in all_ready if not t.get("worker_prompt") or not t["worker_prompt"].strip()]
+
+    def has_incomplete_tasks(self, root_id: str) -> bool:
+        state = self.get_scoped_project_state(root_id)
+        children = [t for t in state if t["id"] != root_id]
+        if not children:
+            return False
+        return any(t["status"] not in ("done", "failed_resolved") for t in children)
+
+    def reset_stale_active_tasks(self):
+        """Crash recovery: reset active tasks to pending."""
+        query = "UPDATE tasks SET status = 'pending', updated_at = CURRENT_TIMESTAMP WHERE status = 'active'"
+        with self._get_connection() as conn:
+            cursor = conn.execute(query)
+            count = cursor.rowcount
+            conn.commit()
+        if count > 0:
+            print(f"⚠️  Crash recovery: reset {count} stale 'active' task(s) to 'pending'.")
+        return count
+
+    def search_tasks(self, search_query: str, limit: int = 10) -> list[dict]:
+        clean_query = sanitize_fts_query(search_query)
+        if not clean_query:
+            return []
+        query = """
+            SELECT tasks.* FROM tasks
+            JOIN tasks_fts ON tasks.rowid = tasks_fts.rowid
+            WHERE tasks_fts MATCH ?
+            ORDER BY rank
+            LIMIT ?
+        """
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.execute(query, (clean_query, limit))
+                return [dict(row) for row in cursor.fetchall()]
+        except Exception as e:
+            print(f"⚠️  Task search failed for '{clean_query}': {e}")
+            return []
+
+    def increment_stuck_iterations(self, root_id: str):
+        """Increment stuck_iterations on a root task. Called when P4 assessment
+        produces no new work."""
+        print(f"[DEBUG DB] increment_stuck_iterations called for {root_id}")
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "UPDATE tasks SET stuck_iterations = stuck_iterations + 1, "
+                "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (root_id,)
+            )
+            conn.commit()
+            print(f"[DEBUG DB] Rows affected: {cursor.rowcount}")
+        # Verify the update
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "SELECT stuck_iterations FROM tasks WHERE id = ?",
+                (root_id,)
+            )
+            row = cursor.fetchone()
+            if row:
+                print(f"[DEBUG DB] stuck_iterations after increment: {row[0]}")
+            else:
+                print(f"[DEBUG DB] WARNING: Task {root_id} not found!")
+
+    def reset_stuck_iterations(self, root_id: str):
+        """Reset stuck_iterations to 0. Called when progress is made."""
+        print(f"[DEBUG DB] reset_stuck_iterations called for {root_id}")
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "UPDATE tasks SET stuck_iterations = 0, "
+                "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (root_id,)
+            )
+            conn.commit()
+            print(f"[DEBUG DB] Reset rows affected: {cursor.rowcount}")
+
+    def get_stuck_iterations(self, root_id: str) -> int:
+        """Get the current stuck_iterations count for a root task."""
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "SELECT stuck_iterations FROM tasks WHERE id = ?",
+                (root_id,)
+            )
+            row = cursor.fetchone()
+            return row[0] if row else 0
+
+    def get_retry_chain(self, task_id: str) -> list[dict]:
+        """Get the chain of retry attempts for a task, ordered by attempt."""
+        # Find the original task (the one with no retry_of pointing to it)
+        task = self.get_task(task_id)
+        if not task:
+            return []
+
+        # Walk back to the original
+        original_id = task_id
+        while task and task.get("retry_of"):
+            original_id = task["retry_of"]
+            task = self.get_task(original_id)
+
+        # Now find all tasks in the chain
+        chain = [self.get_task(original_id)]
+        with self._get_connection() as conn:
+            # Find all retries of the original, and retries of retries
+            cursor = conn.execute("""
+                WITH RECURSIVE retry_chain AS (
+                    SELECT * FROM tasks WHERE id = ?
+                    UNION ALL
+                    SELECT t.* FROM tasks t
+                    JOIN retry_chain rc ON t.retry_of = rc.id
+                )
+                SELECT * FROM retry_chain ORDER BY attempt ASC
+            """, (original_id,))
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_task_trajectory(self, task_id: str) -> Optional[str]:
+        """Retrieve just the trajectory_log field for a specific task.
+        
+        Returns None if task not found or has no trajectory.
+        """
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "SELECT trajectory_log FROM tasks WHERE id = ?",
+                (task_id,)
+            )
+            row = cursor.fetchone()
+            if row is None or row["trajectory_log"] is None:
+                return None
+            return row["trajectory_log"]
+
+    def get_failed_tasks_with_trajectories(self, limit: int = 10) -> list[dict]:
+        """Get failed tasks (status='failed' or 'stuck') that have trajectory logs.
+        
+        Returns list of dicts with: id, goal, status, created_at, trajectory_preview
+        (trajectory_preview is truncated to first 500 chars).
+        Ordered by created_at DESC.
+        """
+        with self._get_connection() as conn:
+            cursor = conn.execute("""
+                SELECT id, goal, status, created_at, trajectory_log
+                FROM tasks
+                WHERE status IN ('failed', 'stuck')
+                  AND trajectory_log IS NOT NULL
+                ORDER BY created_at DESC
+                LIMIT ?
+            """, (limit,))
+            results = []
+            for row in cursor.fetchall():
+                trajectory = row["trajectory_log"] or ""
+                preview = trajectory[:500] + "..." if len(trajectory) > 500 else trajectory
+                results.append({
+                    "id": row["id"],
+                    "goal": row["goal"],
+                    "status": row["status"],
+                    "created_at": row["created_at"],
+                    "trajectory_preview": preview
+                })
+            return results
+
+    def get_recent_trajectories(self, limit: int = 10) -> list[dict]:
+        """Get recent tasks (any status) that have trajectory logs.
+        
+        Returns list of dicts with: id, goal, status, created_at, trajectory_preview
+        (trajectory_preview is first 500 chars).
+        Ordered by created_at DESC.
+        """
+        with self._get_connection() as conn:
+            cursor = conn.execute("""
+                SELECT id, goal, status, created_at, trajectory_log
+                FROM tasks
+                WHERE trajectory_log IS NOT NULL
+                ORDER BY created_at DESC
+                LIMIT ?
+            """, (limit,))
+            results = []
+            for row in cursor.fetchall():
+                trajectory = row["trajectory_log"] or ""
+                preview = trajectory[:500] + "..." if len(trajectory) > 500 else trajectory
+                results.append({
+                    "id": row["id"],
+                    "goal": row["goal"],
+                    "status": row["status"],
+                    "created_at": row["created_at"],
+                    "trajectory_preview": preview
+                })
+            return results
+
+
+    def get_other_projects_summary(self, exclude_root_id: Optional[str] = None) -> list[dict]:
+        """Get one-line summaries of all non-current root tasks for the brainstormer."""
+        query = """
+            SELECT id, goal, status, goal_id, stuck_iterations, reactivated_at
+            FROM tasks
+            WHERE parent_id IS NULL
+              AND status IN ('active', 'pending', 'paused', 'awaiting_human')
+        """
+        params = []
+        if exclude_root_id:
+            query += " AND id != ?"
+            params.append(exclude_root_id)
+        query += " ORDER BY created_at DESC"
+        with self._get_connection() as conn:
+            cursor = conn.execute(query, params)
+            return [dict(row) for row in cursor.fetchall()]
+
+    # =====================================================================
+    # MESSAGE METHODS (existing, unchanged)
+    # =====================================================================
+
+    def save_message(self, sender: str, content: str, task_id: Optional[str] = None):
+        if sender == "system":
+            if self._is_recent_duplicate(content):
+                return
+        query = "INSERT INTO messages (sender, content, task_id) VALUES (?, ?, ?)"
+        with self._get_connection() as conn:
+            conn.execute(query, (sender, content, task_id))
+            conn.commit()
+
+    def _is_recent_duplicate(self, content: str, lookback: int = 5) -> bool:
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "SELECT content FROM messages WHERE sender = 'system' ORDER BY created_at DESC LIMIT ?",
+                (lookback,)
+            )
+            recent = [row["content"] for row in cursor.fetchall()]
+            return content in recent
+
+    def get_unread_messages(self) -> list[dict]:
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "SELECT * FROM messages WHERE read = 0 AND sender IN ('jason', 'system') ORDER BY created_at ASC"
+            )
+            messages = [dict(row) for row in cursor.fetchall()]
+
+            if messages:
+                ids = [str(m['id']) for m in messages]
+                placeholders = ','.join('?' * len(ids))
+                conn.execute(
+                    f"UPDATE messages SET read = 1 WHERE id IN ({placeholders})", ids
+                )
+                conn.commit()
+
+            return messages
+
+    def get_recent_messages(self, limit: int = 5) -> list[dict]:
+        """Get recent messages for conversation context.
+        Default reduced from 50 to 5 — older context comes from memory_entries now."""
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "SELECT * FROM messages ORDER BY created_at DESC LIMIT ?",
+                (limit,)
+            )
+            messages = [dict(row) for row in cursor.fetchall()]
+            return messages[::-1]
+
+    # =====================================================================
+    # GOAL METHODS (new in v2.3)
+    # =====================================================================
+
+    def create_goal(
+        self,
+        goal_id: str,
+        description: str,
+        priority: int = 0,
+        edges: Optional[list[dict]] = None,
+    ) -> dict:
+        """Create a goal node and optionally add edges.
+
+        Args:
+            goal_id: Unique goal identifier
+            description: What this goal represents
+            priority: Higher = more important (default 0)
+            edges: List of {"to_goal": "id", "relation": "contributes_to|requires|related"}
+        """
+        with self._get_connection() as conn:
+            conn.execute(
+                "INSERT INTO goals (id, description, priority) VALUES (?, ?, ?)",
+                (goal_id, description, priority)
+            )
+            conn.commit()
+        print(f"[DB] Created goal {goal_id}: {description[:60]}")
+
+        if edges:
+            for edge in edges:
+                self.add_goal_edge(goal_id, edge["to_goal"], edge["relation"])
+
+        return self.get_goal(goal_id)
+
+    def get_goal(self, goal_id: str) -> Optional[dict]:
+        with self._get_connection() as conn:
+            cursor = conn.execute("SELECT * FROM goals WHERE id = ?", (goal_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def update_goal_status(self, goal_id: str, status: str):
+        with self._get_connection() as conn:
+            conn.execute(
+                "UPDATE goals SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (status, goal_id)
+            )
+            conn.commit()
+
+    def add_goal_edge(self, from_goal: str, to_goal: str, relation: str):
+        """Add a directed edge between goals. Checks for cycles before inserting."""
+        if from_goal == to_goal:
+            raise ValueError("Cannot create self-edge on a goal")
+
+        # Cycle check: can to_goal already reach from_goal?
+        if self._goal_can_reach(to_goal, from_goal):
+            raise ValueError(
+                f"Adding edge {from_goal} → {to_goal} would create a cycle"
+            )
+
+        with self._get_connection() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO goal_edges (from_goal, to_goal, relation) VALUES (?, ?, ?)",
+                (from_goal, to_goal, relation)
+            )
+            conn.commit()
+        print(f"[DB] Goal edge: {from_goal} --{relation}--> {to_goal}")
+
+    def _goal_can_reach(self, start_id: str, target_id: str) -> bool:
+        """Check if start_id can reach target_id via existing edges. Used for cycle detection."""
+        with self._get_connection() as conn:
+            cursor = conn.execute("""
+                WITH RECURSIVE reachable AS (
+                    SELECT to_goal FROM goal_edges WHERE from_goal = ?
+                    UNION
+                    SELECT e.to_goal FROM goal_edges e
+                    JOIN reachable r ON e.from_goal = r.to_goal
+                )
+                SELECT 1 FROM reachable WHERE to_goal = ? LIMIT 1
+            """, (start_id, target_id))
+            return cursor.fetchone() is not None
+
+    def get_goal_neighborhood(self, goal_id: str, max_hops: int = 3) -> dict:
+        """Get the goal DAG neighborhood around a goal.
+
+        Returns {"goals": [...], "edges": [...]} containing all goals and edges
+        within max_hops of the given goal (expanding in both directions).
+        """
+        with self._get_connection() as conn:
+            # Expand outward from goal_id via all edges, both directions
+            cursor = conn.execute("""
+                WITH RECURSIVE neighborhood(id, depth) AS (
+                    SELECT ?, 0
+                    UNION
+                    SELECT e.to_goal, n.depth + 1
+                    FROM goal_edges e JOIN neighborhood n ON e.from_goal = n.id
+                    WHERE n.depth < ?
+                    UNION
+                    SELECT e.from_goal, n.depth + 1
+                    FROM goal_edges e JOIN neighborhood n ON e.to_goal = n.id
+                    WHERE n.depth < ?
+                )
+                SELECT DISTINCT g.* FROM goals g
+                JOIN neighborhood n ON g.id = n.id
+            """, (goal_id, max_hops, max_hops))
+            goals = [dict(row) for row in cursor.fetchall()]
+
+            goal_ids = [g["id"] for g in goals]
+            if not goal_ids:
+                return {"goals": [], "edges": []}
+
+            placeholders = ','.join('?' * len(goal_ids))
+            cursor = conn.execute(f"""
+                SELECT * FROM goal_edges
+                WHERE from_goal IN ({placeholders}) AND to_goal IN ({placeholders})
+            """, goal_ids + goal_ids)
+            edges = [dict(row) for row in cursor.fetchall()]
+
+        return {"goals": goals, "edges": edges}
+
+    def get_actionable_goals(self) -> list[dict]:
+        """Get goals that are active and have all 'requires' dependencies met."""
+        with self._get_connection() as conn:
+            cursor = conn.execute("""
+                SELECT g.* FROM goals g
+                WHERE g.status = 'active'
+                AND NOT EXISTS (
+                    SELECT 1 FROM goal_edges e
+                    JOIN goals dep ON dep.id = e.to_goal
+                    WHERE e.from_goal = g.id
+                      AND e.relation = 'requires'
+                      AND dep.status != 'done'
+                )
+                ORDER BY g.priority DESC
+            """)
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_projects_for_goal(self, goal_id: str) -> list[dict]:
+        """Get all root tasks (projects) linked to a goal."""
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "SELECT * FROM tasks WHERE parent_id IS NULL AND goal_id = ? ORDER BY created_at DESC",
+                (goal_id,)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    # =====================================================================
+    # MEMORY ENTRY METHODS (new in v2.3)
+    # =====================================================================
+
+
+    def _compute_jaccard_similarity(self, text1: str, text2: str) -> float:
+        """Compute Jaccard similarity between two texts.
+        
+        Jaccard similarity = |A ∩ B| / |A ∪ B|
+        where A and B are sets of words from each text.
+        """
+        import re
+        # Extract words (alphanumeric, 3+ chars)
+        words1 = set(w.lower() for w in re.findall(r'[a-zA-Z0-9]{3,}', text1))
+        words2 = set(w.lower() for w in re.findall(r'[a-zA-Z0-9]{3,}', text2))
+        
+        if not words1 or not words2:
+            return 0.0
+        
+        intersection = len(words1 & words2)
+        union = len(words1 | words2)
+        
+        if union == 0:
+            return 0.0
+        
+        return intersection / union
+
+    def _find_similar_memories(self, content: str, threshold: float = 0.8) -> List[Tuple[str, float]]:
+        """Find existing memories similar to the given content.
+        
+        Uses FTS5 for efficient candidate retrieval, then computes
+        Jaccard similarity on candidates.
+        
+        Returns list of (memory_id, similarity) tuples above threshold,
+        sorted by similarity descending.
+        """
+        import re
+        # Build FTS5 query from content words (3+ chars only)
+        words = [w for w in re.findall(r'[a-zA-Z0-9]{3,}', content)]
+        if len(words) < 3:
+            return []
+        
+        fts_query = " OR ".join(words[:20])  # Limit to first 20 words for performance
+        
+        candidates = []
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "SELECT id, content FROM memory_entries WHERE id IN (SELECT id FROM memory_entries_fts WHERE memory_entries_fts MATCH ?)",
+                (fts_query,)
+            )
+            for row in cursor.fetchall():
+                similarity = self._compute_jaccard_similarity(content, row["content"])
+                if similarity >= threshold:
+                    candidates.append((row["id"], similarity))
+        
+        # Sort by similarity descending
+        candidates.sort(key=lambda x: x[1], reverse=True)
+        return candidates
+
+    def create_memory_entry(
+        self,
+        content: str,
+        category: str,
+        tags: str,
+        source_refs: str = "",
+        source_timestamp: Optional[str] = None,
+        weight: float = 1.0,
+        supersedes: Optional[str] = None,
+        check_duplicates: bool = True,
+    ) -> dict:
+        """Create a memory entry. Returns dict with id, is_duplicate, existing_id.
+
+        Args:
+            source_timestamp: When the original event happened (not when this
+                entry was created). Populated from the chronicle batch timestamps.
+            supersedes: If set, marks the old entry as superseded.
+            check_duplicates: If True, check for similar existing entries before inserting.
+        
+        Returns:
+            dict with keys: "id" (str), "is_duplicate" (bool), "existing_id" (Optional[str])
+        """
+        import re
+        
+        # Check for duplicates if enabled and content is long enough
+        if check_duplicates:
+            word_count = len(re.findall(r'\b[a-zA-Z0-9]{3,}\b', content))
+            if word_count >= 10:
+                similar = self._find_similar_memories(content, threshold=0.8)
+                if similar:
+                    existing_id, similarity = similar[0]
+                    # Bump weight of existing entry
+                    self.bump_memory_weight(existing_id, amount=0.5)
+                    print(f"[DB] Duplicate detected, skipping (similarity: {similarity:.2f}) -> {existing_id}")
+                    return {"id": existing_id, "is_duplicate": True, "existing_id": existing_id}
+        
+        mem_id = make_id("mem")
+
+        with self._get_connection() as conn:
+            conn.execute(
+                """INSERT INTO memory_entries
+                   (id, content, category, tags, source_refs, source_timestamp, weight, status)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'active')""",
+                (mem_id, content, category, tags, source_refs, source_timestamp, weight)
+            )
+
+            if supersedes:
+                conn.execute(
+                    """UPDATE memory_entries
+                       SET status = 'superseded', superseded_by = ?
+                       WHERE id = ? AND status = 'active'""",
+                    (mem_id, supersedes)
+                )
+                print(f"[DB] Memory {supersedes} superseded by {mem_id}")
+
+            conn.commit()
+
+        print(f"[DB] Created memory {mem_id} [{category}]: {content[:60]}")
+        return {"id": mem_id, "is_duplicate": False, "existing_id": None}
+
+    def get_memory_entry(self, mem_id: str) -> Optional[dict]:
+        with self._get_connection() as conn:
+            cursor = conn.execute("SELECT * FROM memory_entries WHERE id = ?", (mem_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def search_memories(self, query: str, limit: int = 10, active_only: bool = True) -> list[dict]:
+        """FTS5 search on memory entries. Returns ranked results."""
+        clean_query = sanitize_fts_query(query)
+        if not clean_query:
+            return []
+
+        status_filter = "AND m.status = 'active'" if active_only else ""
+        sql = f"""
+            SELECT m.*, rank FROM memory_entries m
+            JOIN memory_entries_fts ON m.rowid = memory_entries_fts.rowid
+            WHERE memory_entries_fts MATCH ?
+            {status_filter}
+            ORDER BY (rank * m.weight) ASC
+            LIMIT ?
+        """
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.execute(sql, (clean_query, limit))
+                return [dict(row) for row in cursor.fetchall()]
+        except Exception as e:
+            print(f"⚠️  Memory search failed for '{clean_query}': {e}")
+            return []
+
+    def get_pinned_memories(self) -> list[dict]:
+        """Get all pinned memory entries."""
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "SELECT * FROM memory_entries WHERE pinned = 1 AND status = 'active' ORDER BY created_at ASC"
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def pin_memory(self, mem_id: str) -> bool:
+        """Pin a memory entry. Returns False if pin budget exceeded (max 8)."""
+        current_pins = self.get_pinned_memories()
+        if len(current_pins) >= 8:
+            print(f"⚠️  Pin budget exceeded (max 8). Unpin something first.")
+            return False
+
+        with self._get_connection() as conn:
+            conn.execute(
+                "UPDATE memory_entries SET pinned = 1 WHERE id = ? AND status = 'active'",
+                (mem_id,)
+            )
+            conn.commit()
+        print(f"[DB] Pinned memory {mem_id}")
+        return True
+
+    def unpin_memory(self, mem_id: str):
+        """Unpin a memory entry."""
+        with self._get_connection() as conn:
+            conn.execute(
+                "UPDATE memory_entries SET pinned = 0 WHERE id = ?",
+                (mem_id,)
+            )
+            conn.commit()
+        print(f"[DB] Unpinned memory {mem_id}")
+
+    def touch_memory(self, mem_id: str):
+        """Update access tracking for a memory entry (retrieved or recalled)."""
+        with self._get_connection() as conn:
+            conn.execute(
+                """UPDATE memory_entries
+                   SET access_count = access_count + 1,
+                       last_accessed = CURRENT_TIMESTAMP
+                   WHERE id = ?""",
+                (mem_id,)
+            )
+            conn.commit()
+
+    def bump_memory_weight(self, mem_id: str, amount: float = 0.5):
+        """Increase weight of a memory entry (e.g., when re-extracted from chronicle)."""
+        with self._get_connection() as conn:
+            conn.execute(
+                "UPDATE memory_entries SET weight = weight + ? WHERE id = ?",
+                (amount, mem_id)
+            )
+            conn.commit()
+
+    # =====================================================================
+    # CONSOLIDATION METHODS (new in v2.3)
+    # =====================================================================
+
+    def get_consolidation_cursor(self) -> dict:
+        """Get the current consolidation cursor position."""
+        with self._get_connection() as conn:
+            cursor = conn.execute("SELECT * FROM consolidation_state WHERE id = 1")
+            row = cursor.fetchone()
+            return dict(row) if row else {"last_message_id": 0, "last_task_updated_at": "1970-01-01 00:00:00"}
+
+    def get_unconsolidated_messages(self, limit: int = 10) -> list[dict]:
+        """Get messages not yet processed by consolidation."""
+        cursor_state = self.get_consolidation_cursor()
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "SELECT * FROM messages WHERE id > ? ORDER BY id ASC LIMIT ?",
+                (cursor_state["last_message_id"], limit)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_unconsolidated_tasks(self, limit: int = 5) -> list[dict]:
+        """Get completed/failed tasks not yet processed by consolidation."""
+        cursor_state = self.get_consolidation_cursor()
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                """SELECT id, goal, result_summary, reviewer_verdict, status,
+                          context_blob, updated_at
+                   FROM tasks
+                   WHERE status IN ('done', 'failed', 'stuck')
+                     AND updated_at > ?
+                   ORDER BY updated_at ASC
+                   LIMIT ?""",
+                (cursor_state["last_task_updated_at"], limit)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def advance_consolidation_cursor(self, last_message_id: int, last_task_updated_at: str):
+        """Advance the cursor after successful consolidation."""
+        with self._get_connection() as conn:
+            conn.execute(
+                """UPDATE consolidation_state
+                   SET last_message_id = MAX(last_message_id, ?),
+                       last_task_updated_at = MAX(last_task_updated_at, ?)
+                   WHERE id = 1""",
+                (last_message_id, last_task_updated_at)
+            )
+            conn.commit()
+
+    def has_unconsolidated_data(self) -> bool:
+        """Quick check: is there anything to consolidate?"""
+        msgs = self.get_unconsolidated_messages(limit=1)
+        if msgs:
+            return True
+        tasks = self.get_unconsolidated_tasks(limit=1)
+        return bool(tasks)
+
+    # =====================================================================
+    # AGENT CONTEXT LOGGING METHODS (new in v2.4)
+    # =====================================================================
+
+    def log_agent_context(self, agent_type: str, task_id: Optional[str], 
+                          invocation_type: str, context_sections: dict,
+                          total_tokens: int, full_context_text: str) -> str:
+        """Log the context sent to an agent for diagnostic purposes.
+        
+        Args:
+            agent_type: Type of agent ('brainstormer', 'worker', 'reviewer')
+            task_id: Associated task ID (nullable)
+            invocation_type: Specific invocation type (e.g., 'brainstormer_full', 'worker_execution')
+            context_sections: Dict with section names as keys, each containing {content_preview: str, tokens: int}
+            total_tokens: Total token count
+            full_context_text: Complete context text sent to agent
+            
+        Returns:
+            log_id: The ID of the created log entry
+        """
+        import os
+        # Check if logging is disabled
+        if os.environ.get("MINI_LOG_AGENT_CONTEXT", "true").lower() == "false":
+            return ""
+        
+        log_id = make_id("ctxlog")
+        context_sections_json = json.dumps(context_sections)
+        
+        with self._get_connection() as conn:
+            conn.execute(
+                """INSERT INTO agent_context_logs 
+                   (id, agent_type, task_id, invocation_type, context_sections, total_tokens, full_context_text)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (log_id, agent_type, task_id, invocation_type, context_sections_json, total_tokens, full_context_text)
+            )
+            conn.commit()
+        return log_id
+
+    def get_agent_context_logs(self, agent_type: Optional[str] = None, 
+                               task_id: Optional[str] = None, limit: int = 100) -> list[dict]:
+        """Retrieve agent context logs with optional filtering.
+        
+        Args:
+            agent_type: Filter by agent type (optional)
+            task_id: Filter by task ID (optional)
+            limit: Maximum number of logs to return
+            
+        Returns:
+            List of log entries as dictionaries
+        """
+        query = "SELECT * FROM agent_context_logs WHERE 1=1"
+        params = []
+        
+        if agent_type:
+            query += " AND agent_type = ?"
+            params.append(agent_type)
+        if task_id:
+            query += " AND task_id = ?"
+            params.append(task_id)
+        
+        query += " ORDER BY timestamp DESC LIMIT ?"
+        params.append(limit)
+        
+        with self._get_connection() as conn:
+            cursor = conn.execute(query, params)
+            rows = cursor.fetchall()
+            result = []
+            for row in rows:
+                row_dict = dict(row)
+                # Parse JSON context_sections
+                if row_dict.get("context_sections"):
+                    try:
+                        row_dict["context_sections"] = json.loads(row_dict["context_sections"])
+                    except json.JSONDecodeError:
+                        pass
+                result.append(row_dict)
+            return result
+
+    def get_context_log_stats(self) -> dict:
+        """Get summary statistics for agent context logs.
+        
+        Returns:
+            Dict with total logs, breakdown by agent_type, and average context size
+        """
+        with self._get_connection() as conn:
+            # Total count
+            cursor = conn.execute("SELECT COUNT(*) as total FROM agent_context_logs")
+            total = cursor.fetchone()["total"]
+            
+            # Count by agent_type
+            cursor = conn.execute(
+                """SELECT agent_type, COUNT(*) as count, 
+                   AVG(total_tokens) as avg_tokens,
+                   MAX(total_tokens) as max_tokens,
+                   MIN(total_tokens) as min_tokens
+                   FROM agent_context_logs 
+                   GROUP BY agent_type"""
+            )
+            by_agent = {}
+            for row in cursor.fetchall():
+                by_agent[row["agent_type"]] = {
+                    "count": row["count"],
+                    "avg_tokens": round(row["avg_tokens"] or 0, 2),
+                    "max_tokens": row["max_tokens"],
+                    "min_tokens": row["min_tokens"]
+                }
+            
+            # Overall average
+            cursor = conn.execute("SELECT AVG(total_tokens) as avg FROM agent_context_logs")
+            overall_avg = round(cursor.fetchone()["avg"] or 0, 2)
+            
+            return {
+                "total_logs": total,
+                "by_agent_type": by_agent,
+                "overall_avg_tokens": overall_avg
+            }
+
+    # =====================================================================
+    # HEARTBEAT METHODS (new in v2.3 - watchdog heartbeat tracking)
+    # =====================================================================
+
+    def write_heartbeat(self, component: str, task_id: Optional[str] = None, metadata: Optional[dict] = None):
+        """Write a heartbeat timestamp for a component.
+        
+        Args:
+            component: Component name (e.g., 'cognitive_pipeline', 'watchdog')
+            task_id: Optional current task being processed
+            metadata: Optional dict of additional metadata
+        """
+        meta_dict = metadata or {}
+        if task_id:
+            meta_dict["task_id"] = task_id
+        meta_json = json.dumps(meta_dict) if meta_dict else None
+        with self._get_connection() as conn:
+            conn.execute(
+                """INSERT INTO system_heartbeats (id, component, last_beat, metadata)
+                   VALUES (?, ?, CURRENT_TIMESTAMP, ?)
+                   ON CONFLICT(id) DO UPDATE SET
+                       last_beat = CURRENT_TIMESTAMP,
+                       metadata = excluded.metadata""",
+                (component, component, meta_json)
+            )
+            conn.commit()
+
+    def get_heartbeat_age_seconds(self, component: str) -> int:
+        """Get how many seconds since the last heartbeat for a component.
+        
+        Returns:
+            Seconds since last heartbeat, or 999999 if no heartbeat found
+        """
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                """SELECT strftime('%s', last_beat) as last_beat_ts
+                   FROM system_heartbeats
+                   WHERE id = ?""",
+                (component,)
+            )
+            row = cursor.fetchone()
+            if not row or not row["last_beat_ts"]:
+                return 999999
+            
+            cursor = conn.execute("SELECT strftime('%s', 'now') as now_ts")
+            now_ts = cursor.fetchone()["now_ts"]
+            return int(now_ts) - int(row["last_beat_ts"])
+
+    def get_heartbeat(self, component: str) -> Optional[dict]:
+        """Get the full heartbeat record for a component."""
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "SELECT * FROM system_heartbeats WHERE id = ?",
+                (component,)
+            )
+            row = cursor.fetchone()
+            if row:
+                result = dict(row)
+                if result.get("metadata"):
+                    try:
+                        result["metadata"] = json.loads(result["metadata"])
+                    except json.JSONDecodeError:
+                        pass
+                return result
+            return None
+
+    def heartbeat_table_exists(self) -> bool:
+        """Check if the system_heartbeats table exists."""
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='system_heartbeats'"
+            )
+            return cursor.fetchone() is not None

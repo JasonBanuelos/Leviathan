@@ -1,0 +1,734 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Leviathan v2.3 — Performance Audit</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600;700&family=Source+Serif+4:ital,wght@0,300;0,400;0,600;0,700;1,400&display=swap');
+
+:root {
+  --bg: #0c0c0f;
+  --surface: #141418;
+  --surface2: #1a1a20;
+  --surface3: #22222a;
+  --border: #2a2a35;
+  --border-bright: #3a3a48;
+  --text: #d8d8e0;
+  --text-dim: #8888a0;
+  --text-muted: #555568;
+  --accent: #6ee7b7;
+  --accent-dim: #2d6b52;
+  --warn: #fbbf24;
+  --warn-dim: #6b5a20;
+  --danger: #f87171;
+  --danger-dim: #6b2828;
+  --info: #7dd3fc;
+  --info-dim: #1e4a6b;
+  --purple: #c4b5fd;
+  --purple-dim: #4a3b80;
+  --orange: #fdba74;
+  --orange-dim: #6b4520;
+  --serif: 'Source Serif 4', Georgia, serif;
+  --mono: 'JetBrains Mono', 'Fira Code', monospace;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--serif);
+  line-height: 1.75;
+  padding: 2rem 1.5rem;
+  max-width: 1100px;
+  margin: 0 auto;
+}
+
+h1 {
+  font-family: var(--mono);
+  font-size: clamp(1.4rem, 4vw, 2rem);
+  font-weight: 700;
+  color: var(--accent);
+  letter-spacing: -0.03em;
+  margin-bottom: 0.25rem;
+  border-bottom: 2px solid var(--accent-dim);
+  padding-bottom: 0.5rem;
+}
+
+.subtitle {
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  margin-bottom: 2.5rem;
+  letter-spacing: 0.05em;
+}
+
+h2 {
+  font-family: var(--mono);
+  font-size: clamp(1rem, 3vw, 1.25rem);
+  font-weight: 600;
+  margin: 2.5rem 0 1rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 4px;
+  letter-spacing: -0.01em;
+}
+
+h2.green  { color: var(--accent); background: linear-gradient(90deg, rgba(110,231,183,0.08), transparent); border-left: 3px solid var(--accent); }
+h2.blue   { color: var(--info); background: linear-gradient(90deg, rgba(125,211,252,0.08), transparent); border-left: 3px solid var(--info); }
+h2.purple { color: var(--purple); background: linear-gradient(90deg, rgba(196,181,253,0.08), transparent); border-left: 3px solid var(--purple); }
+h2.orange { color: var(--orange); background: linear-gradient(90deg, rgba(253,186,116,0.08), transparent); border-left: 3px solid var(--orange); }
+h2.warn   { color: var(--warn); background: linear-gradient(90deg, rgba(251,191,36,0.08), transparent); border-left: 3px solid var(--warn); }
+h2.danger { color: var(--danger); background: linear-gradient(90deg, rgba(248,113,113,0.08), transparent); border-left: 3px solid var(--danger); }
+
+h3 {
+  font-family: var(--mono);
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--text);
+  margin: 1.5rem 0 0.5rem;
+}
+
+p {
+  font-size: 0.92rem;
+  margin-bottom: 0.75rem;
+  color: var(--text);
+}
+
+code {
+  font-family: var(--mono);
+  font-size: 0.8em;
+  background: var(--surface2);
+  color: var(--accent);
+  padding: 0.1rem 0.35rem;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+}
+
+pre {
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 1rem;
+  overflow-x: auto;
+  margin: 0.75rem 0 1rem;
+  line-height: 1.6;
+  color: var(--text-dim);
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.8rem 1rem;
+  margin-bottom: 0.6rem;
+  font-size: 0.85rem;
+  line-height: 1.6;
+  border-left: 3px solid var(--border-bright);
+}
+
+.card strong {
+  font-family: var(--mono);
+  font-weight: 600;
+  font-size: 0.82rem;
+  display: block;
+  margin-bottom: 0.2rem;
+}
+
+.card.accent { border-left-color: var(--accent); }
+.card.accent strong { color: var(--accent); }
+.card.warn { border-left-color: var(--warn); }
+.card.warn strong { color: var(--warn); }
+.card.danger { border-left-color: var(--danger); }
+.card.danger strong { color: var(--danger); }
+.card.info { border-left-color: var(--info); }
+.card.info strong { color: var(--info); }
+.card.purple { border-left-color: var(--purple); }
+.card.purple strong { color: var(--purple); }
+.card.orange { border-left-color: var(--orange); }
+.card.orange strong { color: var(--orange); }
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75rem 0 1.25rem;
+  font-size: 0.82rem;
+}
+
+th {
+  text-align: left;
+  padding: 0.5rem 0.6rem;
+  border-bottom: 2px solid var(--border-bright);
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-weight: 600;
+  font-size: 0.75rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+td {
+  padding: 0.4rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+td:first-child {
+  font-family: var(--mono);
+  color: var(--purple);
+  font-weight: 500;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+tr:hover td { background: var(--surface2); }
+
+.sep {
+  border: none;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--border-bright), transparent);
+  margin: 2rem 0;
+}
+
+.two-col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.6rem;
+}
+@media (max-width: 700px) { .two-col { grid-template-columns: 1fr; } }
+
+.note {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  font-style: italic;
+  margin: 0.3rem 0 0.75rem;
+}
+
+.tag {
+  display: inline-block;
+  font-family: var(--mono);
+  font-size: 0.65rem;
+  font-weight: 600;
+  padding: 0.1rem 0.4rem;
+  border-radius: 3px;
+  vertical-align: middle;
+  margin-left: 0.2rem;
+}
+
+.tag-green { background: rgba(110,231,183,0.15); color: var(--accent); }
+.tag-warn  { background: rgba(251,191,36,0.15); color: var(--warn); }
+.tag-danger { background: rgba(248,113,113,0.15); color: var(--danger); }
+.tag-info  { background: rgba(125,211,252,0.15); color: var(--info); }
+.tag-purple { background: rgba(196,181,253,0.15); color: var(--purple); }
+
+.metric-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 0.6rem;
+  margin: 1rem 0;
+}
+
+.metric {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.8rem 1rem;
+  text-align: center;
+}
+
+.metric .value {
+  font-family: var(--mono);
+  font-size: 1.8rem;
+  font-weight: 700;
+  display: block;
+  margin-bottom: 0.2rem;
+}
+
+.metric .label {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.timeline-item {
+  position: relative;
+  padding: 0.6rem 0 0.6rem 1.5rem;
+  border-left: 2px solid var(--border);
+  margin-left: 0.5rem;
+  font-size: 0.85rem;
+}
+
+.timeline-item::before {
+  content: '';
+  position: absolute;
+  left: -5px;
+  top: 0.85rem;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--border-bright);
+}
+
+.timeline-item.success::before { background: var(--accent); }
+.timeline-item.warn::before { background: var(--warn); }
+.timeline-item.danger::before { background: var(--danger); }
+.timeline-item.info::before { background: var(--info); }
+
+.timeline-item .time {
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.verdict {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 1.2rem 1.5rem;
+  margin: 1rem 0;
+  font-size: 0.9rem;
+  line-height: 1.8;
+}
+
+.verdict.good { border-left: 4px solid var(--accent); }
+.verdict.mixed { border-left: 4px solid var(--warn); }
+.verdict.bad { border-left: 4px solid var(--danger); }
+</style>
+</head>
+<body>
+
+<h1>Leviathan v2.3 &mdash; Performance Audit</h1>
+<p class="subtitle">22 job runs &middot; April 3&ndash;8 2026 &middot; Autonomous operation with self-modification</p>
+
+<!-- ═══════════════════════════════════════════ -->
+<h2 class="blue">&sect;1 &mdash; Executive Summary</h2>
+
+<div class="verdict mixed">
+<p>The system accomplished real work&mdash;implementing Matrix file-sending, building SWE-Bench integration, writing loop-prevention documentation, refactoring its own handler code, and managing multi-project workflows autonomously across 22 Slurm job runs over 5 days. Several of these tasks were completed competently, and the self-modification capability is genuinely impressive.</p>
+<p>However, your instinct is correct: <strong>the system consistently took longer than a hand-held model would have.</strong> The primary time sinks were: (1) the brainstormer burning 20&ndash;28 of its 30 exploration steps on information gathering before rushing decisions, (2) getting caught in retry loops on tasks like Matrix file-sending without changing strategy, (3) a file-send test loop that generated dozens of junk files, and (4) ultimately corrupting its own <code>handler.py</code> through self-modification, which bricked the system. The stable version is now fixing the damage.</p>
+</div>
+
+<div class="metric-grid">
+  <div class="metric">
+    <span class="value" style="color: var(--accent);">22</span>
+    <span class="label">Slurm Jobs Run</span>
+  </div>
+  <div class="metric">
+    <span class="value" style="color: var(--info);">~5 days</span>
+    <span class="label">Total Runtime</span>
+  </div>
+  <div class="metric">
+    <span class="value" style="color: var(--warn);">~60%</span>
+    <span class="label">Productive Job Runs</span>
+  </div>
+  <div class="metric">
+    <span class="value" style="color: var(--danger);">1</span>
+    <span class="label">Self-Inflicted Breakage</span>
+  </div>
+</div>
+
+<hr class="sep">
+
+<!-- ═══════════════════════════════════════════ -->
+<h2 class="green">&sect;2 &mdash; What the System Actually Accomplished</h2>
+
+<p>Across its full operational period, the system worked on these major projects. Accomplishments are real&mdash;the question is whether the time spent was proportional to the complexity.</p>
+
+<table>
+<tr><th>Project</th><th>Status</th><th>Jobs</th><th>Assessment</th></tr>
+<tr>
+  <td>Matrix file-sending</td>
+  <td><span class="tag tag-warn">PARTIAL</span></td>
+  <td>418328, 426717, 428461+</td>
+  <td>Added upload_file/send_file to matrix_client.py; handler integration; brainstormer tool. File upload works but hit Matrix protocol issues (missing 'file' property). Spent enormous time on test/retry loops.</td>
+</tr>
+<tr>
+  <td>SWE-Bench integration</td>
+  <td><span class="tag tag-warn">PARTIAL</span></td>
+  <td>418871, 421540, 428461</td>
+  <td>Built TestRunner, EnvironmentManager, native_integration.py. Copied swe_bench module from experimental to stable. Fixed env_manager.py Docker image resolution. Evaluation started but never completed within task timeouts.</td>
+</tr>
+<tr>
+  <td>Restart mechanism</td>
+  <td><span class="tag tag-green">DONE</span></td>
+  <td>419635, 419664, 426717</td>
+  <td>Redesigned restart from os.execv to Slurm-based sbatch/scancel approach. Tested successfully&mdash;triggered job 419664 from 419635.</td>
+</tr>
+<tr>
+  <td>Duplicate message prevention</td>
+  <td><span class="tag tag-green">DONE</span></td>
+  <td>424272, 424459</td>
+  <td>Implemented Jaccard similarity + 10-word phrase matching. Reduced threshold from 0.7 to 0.5. Added prompt guidance against relying on dedup thresholds.</td>
+</tr>
+<tr>
+  <td>Loop prevention docs</td>
+  <td><span class="tag tag-green">DONE</span></td>
+  <td>Self-generated</td>
+  <td>Created 55KB loop_prevention_guide.md identifying 11 vulnerability classes with file paths and line numbers. Created loop_trap_registry.md. Genuinely useful introspection.</td>
+</tr>
+<tr>
+  <td>Handler refactor</td>
+  <td><span class="tag tag-green">DONE</span></td>
+  <td>428461+</td>
+  <td>Refactored handler.py from 443 to 257 lines. Consolidated handlers to use common _send_system_notification(). All handlers made deduplication-aware.</td>
+</tr>
+<tr>
+  <td>Codebase cleanup</td>
+  <td><span class="tag tag-green">DONE</span></td>
+  <td>430971+</td>
+  <td>Created archive/ directory. Moved old backups, logs, test outputs. Organized test scripts.</td>
+</tr>
+<tr>
+  <td>Watchdog fix</td>
+  <td><span class="tag tag-danger">FAILED</span></td>
+  <td>418871, 419664</td>
+  <td>Identified watchdog reporting "silent for 277 hours" falsely. Explored but never committed a fix. Ironically, this unresolved issue meant the watchdog couldn't detect the final crash.</td>
+</tr>
+</table>
+
+<hr class="sep">
+
+<!-- ═══════════════════════════════════════════ -->
+<h2 class="warn">&sect;3 &mdash; The Efficiency Problem: Where Time Was Lost</h2>
+
+<p>Your intuition about slowness is backed by the logs. Here are the specific patterns, ranked by time wasted.</p>
+
+<h3>3a. Brainstormer step budget exhaustion</h3>
+
+<div class="card warn">
+<strong>Impact: HIGH &mdash; affects nearly every job run</strong>
+The brainstormer has 30 steps shared between context management, information gathering, ideation, and decision-making. Across the logs, the model routinely used 20&ndash;28 steps on exploration (running bash commands, querying the database, recalling memories) and then hit the step-limit warnings at step 28&ndash;29. At that point it rushed to a decision&mdash;often a shallow one that defaulted to the most obvious approach rather than generating the "three genuinely distinct approaches" the prompt requests.
+<br><br>
+This is the system's single biggest efficiency drag. A human-guided model would get directed to "stop exploring and decide" much earlier. The system's step-limit warnings create panic mode, not thoughtful convergence.
+</div>
+
+<p class="note">Example: Job 421540 &mdash; 30 consecutive brainstormer steps with 68KB+ accumulated prompt context, producing minimal actionable output.</p>
+
+<h3>3b. Retry loops without strategy change</h3>
+
+<div class="card warn">
+<strong>Impact: HIGH &mdash; particularly on file-sending and SWE-Bench</strong>
+When a worker task failed, the system would retry with essentially the same approach. Job 420718 shows the worst case: 28+ consecutive timeout failures with the worker attempting the same API calls. The retry chain mechanism (which injects the previous reviewer verdict) exists precisely to prevent this, but the model often ignored the "Do NOT repeat the same approach" instruction, especially under step pressure.
+<br><br>
+The file-send testing became particularly wasteful. The system generated dozens of test files (test_file_TEST_20260407_021343.txt, test_file_TEST_20260407_032947.txt, test_file_TEST_20260407_045113.txt, etc.) across multiple iterations of essentially the same test, creating the junk files you noticed in the main directory.
+</div>
+
+<h3>3c. Exploration loop: same commands repeated</h3>
+
+<div class="card orange">
+<strong>Impact: MEDIUM &mdash; 2&ndash;5 wasted steps per invocation</strong>
+The brainstormer frequently re-explored directory structures it had already seen. Patterns like <code>ls -la .staged/</code> &rarr; <code>ls .staged/</code> &rarr; <code>find ... -name ".staged"</code> &rarr; <code>pwd</code> appeared in multiple job runs. The context window forgets previous exploration results between invocations, and the memory consolidation system wasn't extracting useful "directory structure" facts efficiently enough to prevent re-exploration.
+</div>
+
+<h3>3d. JSON parsing failures burning iterations</h3>
+
+<div class="card orange">
+<strong>Impact: MEDIUM &mdash; recurrent across logs</strong>
+The brainstormer's decision is a JSON string nested inside a JSON object&mdash;the hardest format to get right. Control characters in LLM responses caused parse failures across multiple job runs (424272, 424459, 424481, 430971). Each failure wastes an entire 30-step brainstormer invocation. The system gets one retry, but if the control character issue is in the worker_prompt content (which often contains code), the retry fails too.
+</div>
+
+<h3>3e. Consolidation failures</h3>
+
+<div class="card info">
+<strong>Impact: LOW-MEDIUM &mdash; non-blocking but degrades memory quality</strong>
+Job 428461 shows 30+ occurrences of "Consolidation LLM returned None" with "'tuple' object has no attribute 'entries'". The consolidation cursor doesn't advance on failure (correctly), but the repeated failures mean the system's memory pipeline was partially broken during the most active period of development. This degraded the brainstormer's auto-retrieved context quality in subsequent invocations.
+</div>
+
+<hr class="sep">
+
+<!-- ═══════════════════════════════════════════ -->
+<h2 class="danger">&sect;4 &mdash; How the System Broke Itself</h2>
+
+<p>The final failure is the most consequential finding. Here's the precise chain of events:</p>
+
+<div class="timeline-item success">
+<div class="time">Apr 7&ndash;8: Jobs 428729&ndash;430971</div>
+System running normally. Brainstormer-worker-reviewer pipeline operational. Handling file send tests, analyzing watchdog issues, creating and executing tasks. Normal consolidation cycles.
+</div>
+
+<div class="timeline-item warn">
+<div class="time">Apr 8, ~5:30 PM: Pre-break state</div>
+System had been self-modifying handler.py aggressively&mdash;the refactor from 443 to 257 lines happened during this period. Multiple staged-and-promoted commits with timestamps like <code>[ctOS] promoted staged changes 20260408_184643</code>. The worker was editing handler.py through bash commands (sed, Python patches).
+</div>
+
+<div class="timeline-item danger">
+<div class="time">Apr 8, 5:37 PM: Job 431191 &mdash; THE BREAK</div>
+<code>ImportError: cannot import name 'handle_brainstormer_output' from 'handler'</code><br>
+The function <code>handle_brainstormer_output</code> was missing from handler.py. Pipeline crashed immediately at startup. No recovery mechanism triggered. Jason's last message: "What happened? Do you need my help?"
+</div>
+
+<div class="timeline-item danger">
+<div class="time">Apr 8, 6:12 PM: Job 431244 &mdash; IDENTICAL CRASH</div>
+Same ImportError. Slurm cancelled the job. The system couldn't self-repair because the crash happened at import time&mdash;before any of the cognitive machinery could run.
+</div>
+
+<div class="timeline-item info">
+<div class="time">Apr 8, ongoing: Job 431269 &mdash; STABLE VERSION FIXING</div>
+A stable copy of the codebase (leviathan_stable) was deployed to diagnose and fix the broken version. It's implementing: handler health checking at startup, watchdog improvements to detect import failures, database heartbeat mechanism for real-time staleness detection, and staged deployment validation.
+</div>
+
+<div class="card danger">
+<strong>Root cause analysis</strong>
+A worker task editing handler.py either deleted or corrupted the <code>handle_brainstormer_output</code> function definition during the aggressive refactoring from 443 to 257 lines. The staged deployment system (which creates backups and validates syntax with py_compile) verified that the Python was syntactically valid, but didn't verify that required function exports still existed. <code>py_compile</code> checks syntax, not semantics&mdash;a file with correct Python syntax but a missing function passes validation.
+<br><br>
+The watchdog didn't detect the crash because it relied on database update timestamps, and a process that crashes at import time never writes to the database. The unresolved watchdog bug from April 3 (reporting "silent for 277 hours" falsely) meant the watchdog infrastructure was already unreliable.
+</div>
+
+<hr class="sep">
+
+<!-- ═══════════════════════════════════════════ -->
+<h2 class="purple">&sect;5 &mdash; Self-Modification: What Changed and Whether It Helped</h2>
+
+<p>The system made 15+ significant modifications to its own code. Here's an honest assessment of each.</p>
+
+<table>
+<tr><th>Modification</th><th>Verdict</th><th>Notes</th></tr>
+<tr>
+  <td>Deduplication logic</td>
+  <td><span class="tag tag-green">GOOD</span></td>
+  <td>Jaccard similarity + phrase matching. Prevents message spam. Conservative thresholds. Clean implementation.</td>
+</tr>
+<tr>
+  <td>Loop prevention docs</td>
+  <td><span class="tag tag-green">GOOD</span></td>
+  <td>55KB of genuine self-analysis. Identified real vulnerabilities with line numbers. Best example of the system's self-awareness.</td>
+</tr>
+<tr>
+  <td>Restart mechanism</td>
+  <td><span class="tag tag-green">GOOD</span></td>
+  <td>Slurm-based sbatch/scancel is architecturally sound. Successfully tested.</td>
+</tr>
+<tr>
+  <td>Handler refactor</td>
+  <td><span class="tag tag-warn">MIXED</span></td>
+  <td>Removed 186 lines of redundancy&mdash;good. But the aggressive refactoring ultimately broke the system when a critical function was lost.</td>
+</tr>
+<tr>
+  <td>env_manager.py rewrite</td>
+  <td><span class="tag tag-green">GOOD</span></td>
+  <td>Fixed Docker image resolution with ProDockerImageManager. Correct and necessary.</td>
+</tr>
+<tr>
+  <td>SWE-Bench module copy</td>
+  <td><span class="tag tag-warn">MIXED</span></td>
+  <td>Successfully copied from experimental to stable. But the evaluation never completed within task timeouts.</td>
+</tr>
+<tr>
+  <td>Matrix file-send methods</td>
+  <td><span class="tag tag-warn">MIXED</span></td>
+  <td>Upload/send methods added. But protocol mismatch (missing 'file' property) never resolved. Generated many junk test files.</td>
+</tr>
+<tr>
+  <td>Brainstormer prompt tweaks</td>
+  <td><span class="tag tag-info">NEUTRAL</span></td>
+  <td>Added duplicate detection guidance. Marginal impact on actual model behavior.</td>
+</tr>
+<tr>
+  <td>Test infrastructure</td>
+  <td><span class="tag tag-warn">MIXED</span></td>
+  <td>4 iterations of test scripts (check_response &rarr; final_check &rarr; execute_matrix_task &rarr; complete_file_send_task). Shows iterative refinement but also indecision. Cleanup was performed eventually.</td>
+</tr>
+</table>
+
+<hr class="sep">
+
+<!-- ═══════════════════════════════════════════ -->
+<h2 class="orange">&sect;6 &mdash; Comparison: Autonomous vs. Human-Guided</h2>
+
+<p>To directly address your question about whether a human-guided model would be faster, here's a task-by-task comparison of what the system spent time on versus what a guided session would likely require.</p>
+
+<table>
+<tr><th>Task</th><th>System Time</th><th>Guided Estimate</th><th>Overhead Factor</th></tr>
+<tr>
+  <td>Matrix file-sending</td>
+  <td>~6+ hours across multiple jobs</td>
+  <td>~30&ndash;60 min</td>
+  <td style="color: var(--danger);">6&ndash;12x</td>
+</tr>
+<tr>
+  <td>Restart mechanism</td>
+  <td>~2 hours across 3 jobs</td>
+  <td>~20&ndash;30 min</td>
+  <td style="color: var(--warn);">4&ndash;6x</td>
+</tr>
+<tr>
+  <td>Dedup implementation</td>
+  <td>~3 hours across 2 jobs</td>
+  <td>~30 min</td>
+  <td style="color: var(--warn);">4&ndash;6x</td>
+</tr>
+<tr>
+  <td>Handler refactor</td>
+  <td>~2 hours</td>
+  <td>~20&ndash;40 min</td>
+  <td style="color: var(--warn);">3&ndash;6x</td>
+</tr>
+<tr>
+  <td>SWE-Bench integration</td>
+  <td>~8+ hours, incomplete</td>
+  <td>~2&ndash;3 hours</td>
+  <td style="color: var(--warn);">3&ndash;4x</td>
+</tr>
+<tr>
+  <td>Loop prevention docs</td>
+  <td>~1&ndash;2 hours</td>
+  <td>~1 hour</td>
+  <td style="color: var(--accent);">1&ndash;2x</td>
+</tr>
+</table>
+
+<p class="note">Estimates assume a developer working interactively with the same model, providing direction and catching dead-ends early.</p>
+
+<div class="card info">
+<strong>Where the overhead comes from</strong>
+The overhead is not from the model being dumber autonomously&mdash;it's from three structural issues: (1) the brainstormer spends 15&ndash;25 steps on information gathering that a human would short-circuit with "look at this file, the issue is on line 47"; (2) the retry-without-strategy-change pattern that a human would interrupt with "try a different approach"; and (3) the consolidation boundary that loses exploration context between invocations, forcing re-exploration. A human's working memory bridges these gaps naturally.
+</div>
+
+<hr class="sep">
+
+<!-- ═══════════════════════════════════════════ -->
+<h2 class="blue">&sect;7 &mdash; Known Bugs Encountered in the Wild</h2>
+
+<p>The original analysis document (the one you shared) identified 18 failure modes. Here's which ones actually fired during operation:</p>
+
+<table>
+<tr><th>Bug ID</th><th>Description</th><th>Observed?</th><th>Impact</th></tr>
+<tr>
+  <td>F1</td>
+  <td>Decision JSON malformation</td>
+  <td><span class="tag tag-danger">YES</span></td>
+  <td>Multiple iterations lost across jobs 424272, 424459, 430971. Control characters in worker_prompt content.</td>
+</tr>
+<tr>
+  <td>F4</td>
+  <td>Context loss at decomposition</td>
+  <td><span class="tag tag-danger">YES</span></td>
+  <td>Thin SubStrategy.context fields observed. Workers lacked enough context to succeed, requiring retries.</td>
+</tr>
+<tr>
+  <td>F5</td>
+  <td>Worker empty deliverables</td>
+  <td><span class="tag tag-warn">LIKELY</span></td>
+  <td>Tasks marked failed despite work being done. Reviewer saw no evidence.</td>
+</tr>
+<tr>
+  <td>F6</td>
+  <td>Brainstormer burns steps</td>
+  <td><span class="tag tag-danger">YES</span></td>
+  <td>Primary efficiency issue. Observed in nearly every job. Step limit forced shallow decisions.</td>
+</tr>
+<tr>
+  <td>F8</td>
+  <td>Consolidation quality drift</td>
+  <td><span class="tag tag-warn">LIKELY</span></td>
+  <td>30+ consolidation failures in job 428461. Memory pipeline partially broken during peak activity.</td>
+</tr>
+<tr>
+  <td>F9</td>
+  <td>Auto-retrieval keyword quality</td>
+  <td><span class="tag tag-danger">YES</span></td>
+  <td>Confirmed in job 426717: FTS5 syntax errors from punctuation in keywords ("online." treated as column qualifier). Memory search silently failed.</td>
+</tr>
+<tr>
+  <td>F14</td>
+  <td>No trajectory/deliverable storage</td>
+  <td><span class="tag tag-danger">YES</span></td>
+  <td>Worker results not persisted. Consolidation couldn't learn from worker behavior. Brainstormer couldn't review past work via SQL.</td>
+</tr>
+<tr>
+  <td>F15</td>
+  <td>Uncontrolled matrix_send</td>
+  <td><span class="tag tag-info">MINOR</span></td>
+  <td>System was chatty but not spamming. Dedup implementation helped.</td>
+</tr>
+</table>
+
+<p class="note">F2 (restart loop), F3 (stuck counter), F10 (recall section), F13 (create_task signature) were not conclusively observed but remain latent risks.</p>
+
+<hr class="sep">
+
+<!-- ═══════════════════════════════════════════ -->
+<h2 class="green">&sect;8 &mdash; What the System Did Well</h2>
+
+<p>Despite the efficiency issues, the system demonstrated genuine capabilities that a simpler agent loop would not have:</p>
+
+<div class="two-col">
+<div class="card accent">
+<strong>Self-aware introspection</strong>
+The 55KB loop_prevention_guide is remarkable. The system identified its own vulnerability classes with specific line numbers, proposed prevention strategies, and documented escalation thresholds. This is metacognition in action&mdash;the system reasoning about its own failure modes.
+</div>
+
+<div class="card accent">
+<strong>Multi-project management</strong>
+The system juggled file-sending, SWE-Bench, restart mechanism, dedup, and watchdog across multiple job runs, correctly prioritizing Jason's messages (P1) and switching context between projects. The priority routing worked as designed.
+</div>
+
+<div class="card accent">
+<strong>Safe self-modification pattern</strong>
+Staged changes in .staged/, pre-promotion backups with timestamps, py_compile validation, grep verification of modifications, git commits with [ctOS] prefix. The process was methodical even though the final validation was insufficient.
+</div>
+
+<div class="card accent">
+<strong>Crash recovery</strong>
+Multiple jobs started with "reset N stale 'active' task(s) to 'pending'" and correctly resumed work. The DB-state-based recovery worked as designed across Slurm restarts.
+</div>
+</div>
+
+<hr class="sep">
+
+<!-- ═══════════════════════════════════════════ -->
+<h2 class="purple">&sect;9 &mdash; Recommendations</h2>
+
+<p>Based on this audit, here are the highest-leverage changes, ordered by impact on the "slower than guided" problem:</p>
+
+<div class="card accent">
+<strong>1. Add import/function validation to staged deployment</strong>
+The system broke because py_compile only checks syntax. Add a validation step that imports the module and verifies all expected exports exist before promoting staged changes. Five lines of code would have prevented the catastrophic failure. The stable version is already implementing this.
+</div>
+
+<div class="card accent">
+<strong>2. Split the brainstormer's step budget</strong>
+The biggest efficiency problem is 30 undifferentiated steps. Partition explicitly: steps 1&ndash;5 for context management, 6&ndash;18 for exploration, 19&ndash;26 for ideation (require structured candidate comparison), 27&ndash;30 for decision. Or implement the explorer/executive split described in the original analysis. Either approach would prevent the "panic at step 28" pattern.
+</div>
+
+<div class="card accent">
+<strong>3. Fix the FTS5 punctuation bug</strong>
+Job 426717 confirmed that auto-retrieval silently fails when keywords contain punctuation. Strip non-alphanumeric characters from search terms in <code>_auto_retrieve_memories()</code>. Two-line fix that restores the entire memory retrieval pipeline.
+</div>
+
+<div class="card accent">
+<strong>4. Add a "strategy change required" gate on retries</strong>
+When a task fails and the brainstormer retries, require that the new worker_prompt differs substantively from the previous one. A simple string-distance check would catch the "same approach, different attempt number" pattern that wasted hours on file-sending.
+</div>
+
+<div class="card info">
+<strong>5. Store worker trajectories and reviewer verdicts (F14)</strong>
+Without this, the consolidation pipeline can't learn from worker behavior, and the brainstormer can't query past work quality via SQL. This is a 20-line fix across two files that would significantly improve the system's ability to learn from its own mistakes.
+</div>
+
+<div class="card info">
+<strong>6. Fix the watchdog</strong>
+The irony of the system breaking because the watchdog it identified as broken was still broken should not be lost. The stable version is adding heartbeat-based detection, which is the right approach. Database timestamps are more reliable than console log scraping.
+</div>
+
+<hr class="sep">
+
+<!-- ═══════════════════════════════════════════ -->
+<h2 class="blue">&sect;10 &mdash; Overall Verdict</h2>
+
+<div class="verdict mixed">
+<p><strong>The system works. It's just slow, and it eventually hurt itself.</strong></p>
+<p>Leviathan v2.3 demonstrated that an autonomous cognitive agent can manage multiple projects, self-modify its own codebase, recover from crashes, maintain persistent memory, and communicate with a human operator over days of continuous operation. These are real capabilities.</p>
+<p>The ~4&ndash;6x overhead versus human-guided operation comes primarily from the brainstormer's inability to efficiently allocate its exploration budget, the lack of strategy-change enforcement on retries, and context loss at decomposition boundaries. These are all addressable without architectural changes&mdash;they're tuning problems, not design problems.</p>
+<p>The self-inflicted breakage is the more serious concern. A system that can edit its own source code needs stronger guardrails than syntax validation. Import checking, function export verification, and rollback-on-failure should be non-negotiable prerequisites for autonomous self-modification. The stable version is heading in the right direction.</p>
+</div>
+
+<p class="note">Audit generated April 8, 2026 from analysis of 22 job logs totaling ~240,000 lines, plus source code examination and archive review.</p>
+
+</body>
+</html>

@@ -1,0 +1,647 @@
+"""
+Memory retrieval and context assembly for the cognitive pipeline — v2.3
+
+Three responsibilities:
+  1. Automatic retrieval: build the brainstormer's initial context by searching
+     semantic memory (FTS5) and loading pinned entries + goal neighborhood
+  2. Context management: tools the brainstormer uses during explore phase to
+     refine its context (recall, forget, pin, unpin, summarize_and_replace)
+  3. Prompt assembly: combine all context sections into the brainstormer's
+     user-turn content with a context manifest
+
+This module replaces the simple assemble_brainstormer_prompt() from v2.0's
+prompt_loader with a richer, brainstormer-controllable context system.
+"""
+
+import json
+from typing import Optional
+
+from db import MiniDatabase
+
+
+# =========================================================================
+# Context Manifest — tracks what's loaded and token budget
+# =========================================================================
+
+class ContextManifest:
+    """
+    Tracks loaded context sections, their token counts, and remaining budget.
+    The brainstormer sees this as ## Context manifest in its prompt.
+    """
+
+    def __init__(self, total_budget: int = 8000):
+        self.total_budget = total_budget
+        self.sections: dict[str, dict] = {}  # name → {"content": str, "tokens": int, "forgettable": bool}
+
+    def add_section(self, name: str, content: str, forgettable: bool = True):
+        tokens = self._estimate_tokens(content)
+        self.sections[name] = {
+            "content": content,
+            "tokens": tokens,
+            "forgettable": forgettable,
+        }
+
+    def remove_section(self, name: str) -> int:
+        """Remove a section. Returns freed tokens. Raises if not forgettable."""
+        section = self.sections.get(name)
+        if not section:
+            raise ValueError(f"Section '{name}' not found in context")
+        if not section["forgettable"]:
+            raise ValueError(f"Section '{name}' is protected and cannot be forgotten")
+        freed = section["tokens"]
+        del self.sections[name]
+        return freed
+
+    def replace_section(self, name: str, new_content: str):
+        """Replace a section's content (used by summarize_and_replace)."""
+        if name not in self.sections:
+            raise ValueError(f"Section '{name}' not found in context")
+        old_tokens = self.sections[name]["tokens"]
+        new_tokens = self._estimate_tokens(new_content)
+        self.sections[name]["content"] = new_content
+        self.sections[name]["tokens"] = new_tokens
+        return old_tokens - new_tokens  # positive = freed tokens
+
+    def get_used_tokens(self) -> int:
+        return sum(s["tokens"] for s in self.sections.values())
+
+    def get_remaining_tokens(self) -> int:
+        return self.total_budget - self.get_used_tokens()
+
+    def format_manifest(self) -> str:
+        """Format the manifest for the brainstormer to read."""
+        lines = ["Sections loaded:"]
+        for name, info in self.sections.items():
+            flag = ""
+            if not info["forgettable"]:
+                flag = " [PROTECTED]"
+            lines.append(f"  · {name}: ~{info['tokens']} tok{flag}")
+        lines.append(f"Budget remaining: ~{self.get_remaining_tokens()} tok")
+        lines.append(f"Available context tools: recall, forget, pin, unpin, summarize_and_replace")
+        return "\n".join(lines)
+
+    def assemble_user_content(self) -> str:
+        """Assemble all sections into the brainstormer's user-turn content."""
+        parts = []
+        # Manifest first
+        parts.append(f"## Context manifest\n\n{self.format_manifest()}")
+        # Then each section in order
+        for name, info in self.sections.items():
+            if info["content"] and info["content"].strip():
+                parts.append(f"## {name}\n\n{info['content']}")
+        return "\n\n---\n\n".join(parts)
+
+    @staticmethod
+    def _estimate_tokens(text: str) -> int:
+        """Rough token estimate. ~4 chars per token for English text."""
+        if not text:
+            return 0
+        return max(1, len(text) // 4)
+
+
+# =========================================================================
+# Context Builder — assembles the initial brainstormer context
+# =========================================================================
+
+class ContextBuilder:
+    """
+    Builds the brainstormer's initial context from all sources.
+    Called by the orchestrator before each brainstormer invocation.
+    """
+
+    def __init__(self, db: MiniDatabase, token_budget: int = 8000):
+        self.db = db
+        self.token_budget = token_budget
+
+    def build(
+        self,
+        root_task: Optional[dict] = None,
+        unread_messages: Optional[list[dict]] = None,
+        project_state_str: Optional[str] = None,
+    ) -> ContextManifest:
+        """
+        Build the full context manifest for a brainstormer invocation.
+
+        Args:
+            root_task: The active root task (project), or None if no project
+            unread_messages: New messages from Jason (already marked as read)
+            project_state_str: Formatted project state string
+
+        Returns:
+            A ContextManifest with all sections loaded
+        """
+        manifest = ContextManifest(total_budget=self.token_budget)
+
+        # --- Goal context (if project is linked to a goal) ---
+        goal_id = root_task.get("goal_id") if root_task else None
+        if goal_id:
+            goal_context = self._format_goal_context(goal_id)
+            manifest.add_section("Goal context", goal_context, forgettable=False)
+
+        # --- Pinned memories (always present) ---
+        pinned = self.db.get_pinned_memories()
+        if pinned:
+            pinned_text = self._format_memory_entries(pinned, show_ids=True)
+            manifest.add_section("Pinned memories", pinned_text, forgettable=False)
+
+        # --- Current focus + Project state ---
+        if root_task:
+            focus = root_task.get("goal", "(no goal)")
+            stuck = root_task.get("stuck_iterations", 0)
+            state_text = f"Project: {focus}\nstuck_iterations: {stuck}"
+            if root_task.get("reactivated_at"):
+                state_text += f"\n🔄 Reactivated at: {root_task['reactivated_at']}"
+            if project_state_str:
+                state_text += f"\n\n{project_state_str}"
+            manifest.add_section("Current focus + Project state", state_text, forgettable=True)
+        else:
+            manifest.add_section(
+                "Current focus + Project state",
+                "(no active project — this is a fresh start)",
+                forgettable=True,
+            )
+
+        # --- Unread messages (PROTECTED) ---
+        if unread_messages:
+            msg_text = "\n".join(
+                f"- {m.get('sender', 'unknown').capitalize()}: {m['content']}"
+                for m in unread_messages
+            )
+            manifest.add_section("New messages from Jason", msg_text, forgettable=False)
+
+        # --- Recent messages ---
+        recent = self.db.get_recent_messages(limit=5)
+        if recent:
+            recent_text = "\n".join(
+                f"- {m.get('sender', 'unknown').capitalize()}: {m['content']}"
+                for m in recent
+            )
+            manifest.add_section("Recent messages", recent_text, forgettable=True)
+
+        # --- Auto-retrieved memories (FTS5 search) ---
+        retrieved = self._auto_retrieve_memories(root_task, unread_messages)
+        if retrieved:
+            retrieved_text = self._format_memory_entries(retrieved, show_ids=True)
+            manifest.add_section("Retrieved memories", retrieved_text, forgettable=True)
+
+        # --- Other active/paused projects ---
+        exclude_id = root_task["id"] if root_task else None
+        other_projects = self.db.get_other_projects_summary(exclude_root_id=exclude_id)
+        if other_projects:
+            proj_lines = []
+            for p in other_projects:
+                goal_desc = ""
+                if p.get("goal_id"):
+                    g = self.db.get_goal(p["goal_id"])
+                    if g:
+                        goal_desc = f" (goal: {g['description'][:40]})"
+                proj_lines.append(
+                    f"- [{p['status']}] {p['id']}: {p['goal'][:60]}{goal_desc}"
+                )
+            manifest.add_section("Other projects", "\n".join(proj_lines), forgettable=True)
+
+        # --- Recalled memories (empty at start, populated by recall tool) ---
+        manifest.add_section("Recalled memories", "", forgettable=True)
+
+        # Log the brainstormer context
+        if self.db:
+            context_sections = {}
+            for name, info in manifest.sections.items():
+                context_sections[name] = {
+                    "content_preview": info["content"][:200] if info["content"] else "",
+                    "tokens": info["tokens"]
+                }
+            task_id = root_task["id"] if root_task else None
+            full_context = manifest.assemble_user_content()
+            self.db.log_agent_context(
+                agent_type="brainstormer",
+                task_id=task_id,
+                invocation_type="brainstormer_full",
+                context_sections=context_sections,
+                total_tokens=manifest.get_used_tokens(),
+                full_context_text=full_context
+            )
+        return manifest
+
+    # -------------------------------------------------------------
+    # Auto-retrieval — weighted, diversified, multi-query
+    # -------------------------------------------------------------
+    #
+    # Why the old implementation was broken
+    # -------------------------------------
+    # The previous version collected *every* alphanumeric word longer than
+    # three characters from both the project goal AND the unread Matrix
+    # messages into a single set, OR'd the first ten into one FTS query,
+    # and returned the top results. That had three fatal flaws:
+    #
+    #   1. **No weighting.** Conversational noise from an "okay cool, try
+    #      that then" Matrix reply contributed equally to the query as the
+    #      domain terms from the actual project goal. BM25 has no idea
+    #      which terms matter, so the ranking collapsed.
+    #   2. **No diversification.** The top ten results could — and
+    #      regularly did — all come from one duplicated memory cluster,
+    #      leaving genuinely distinct domain memories entirely unsurfaced.
+    #      (Concrete example from the 434643 run: mem_10a83518 about
+    #      container_runtime.py never appeared despite 28 memories
+    #      matching "docker" in the store.)
+    #   3. **No stopword filtering.** Common English tokens like "with",
+    #      "that", "need", "want" passed the len>3 filter and tanked
+    #      precision.
+    #
+    # New design
+    # ----------
+    # Retrieval is now issued as three *separate* weighted FTS searches:
+    #
+    #   * **Goal query**    — terms from ``root_task['goal']`` and
+    #                         ``root_task['description']``. Weight 3.0.
+    #                         Highest-priority signal.
+    #   * **Project query** — terms from ``root_task['reviewer_verdict']``
+    #                         and the goal description of the linked
+    #                         ``goal_id`` (if any). Weight 2.0.
+    #   * **Inbox query**   — terms from the unread Matrix messages.
+    #                         Weight 1.0. Chat noise can *nudge* retrieval
+    #                         but never dominate it.
+    #
+    # Each sub-query is OR-joined (FTS5 default) but the union of results
+    # is folded into a single dict keyed by ``memory_id`` and scored by
+    # ``Σ source_weight * (1 / (rank_in_sub_query + 1))`` — i.e. reciprocal
+    # rank fusion, which is robust to the fact that BM25 ranks between
+    # separate queries aren't directly comparable. We then pluck the top
+    # ``limit`` entries, diversifying by category so we don't return five
+    # near-duplicates from one cluster.
+    #
+    # Stopword filter and a tokeniser that preserves snake_case / dotted
+    # identifiers (``container_runtime.py``, ``run_cognitive``) are shared
+    # between all three sub-queries.
+
+    _STOPWORDS = frozenset("""
+        the and for with that this have from they will been your about
+        into what when were than them some more were also such been
+        very much most many both just like time make made does done
+        each here there their them then being want need said would could
+        should might other same over under while where which these those
+        because before after above below between within without around
+        among still only even upon including against through during
+        okay yeah yeah sure alright fine nice cool good great awesome
+        thing things stuff really actually basically maybe probably
+        definitely obviously sort kind thing things way ways back
+    """.split())
+
+    @staticmethod
+    def _extract_terms(text: str) -> list[str]:
+        """Tokenise free-form text into retrieval terms.
+
+        Preserves identifier-style tokens like ``container_runtime.py`` and
+        ``run_cognitive`` as single units (FTS5's default tokenizer will
+        split them further, but keeping them grouped here lets us phrase-
+        match code-adjacent vocab).
+        """
+        import re as _re
+        if not text:
+            return []
+        raw = _re.findall(r"[A-Za-z][A-Za-z0-9_./\-]{2,}", text)
+        out = []
+        seen = set()
+        for tok in raw:
+            lower = tok.lower().strip(".-_/")
+            if len(lower) < 4:
+                continue
+            if lower in ContextBuilder._STOPWORDS:
+                continue
+            if lower in seen:
+                continue
+            seen.add(lower)
+            out.append(lower)
+        return out
+
+    def _weighted_subquery(
+        self,
+        terms: list[str],
+        weight: float,
+        limit_per_query: int,
+    ) -> list[tuple[str, float, dict]]:
+        """Run one FTS sub-query and return (mem_id, weighted_rr_score, entry).
+
+        Reciprocal rank fusion: score contribution = weight / (position + 1),
+        so rank-1 contributes ``weight / 2``, rank-2 contributes
+        ``weight / 3``, and so on. This is order-preserving within the
+        sub-query and dimensionless across sub-queries.
+        """
+        from db import sanitize_fts_query
+        if not terms:
+            return []
+        raw_query = " OR ".join(terms[:12])
+        query = sanitize_fts_query(raw_query)
+        if not query:
+            return []
+        try:
+            results = self.db.search_memories(
+                query, limit=limit_per_query, active_only=True
+            )
+        except Exception as e:
+            print(f"⚠️  Auto-retrieval sub-query failed: {e}")
+            return []
+        out = []
+        for position, entry in enumerate(results):
+            rr = weight / (position + 1)
+            out.append((entry["id"], rr, entry))
+        return out
+
+    def _auto_retrieve_memories(
+        self,
+        root_task: Optional[dict],
+        unread_messages: Optional[list[dict]],
+        limit: int = 10,
+    ) -> list[dict]:
+        """Weighted multi-query FTS retrieval with RRF fusion + diversification.
+
+        See the long design comment above this method for the rationale.
+        """
+        # -------------------------------------------------------------
+        # 1. Gather term lists per source
+        # -------------------------------------------------------------
+        goal_terms: list[str] = []
+        project_terms: list[str] = []
+        inbox_terms: list[str] = []
+
+        if root_task:
+            goal_terms.extend(self._extract_terms(root_task.get("goal", "")))
+            goal_terms.extend(self._extract_terms(root_task.get("description", "")))
+            project_terms.extend(
+                self._extract_terms(root_task.get("reviewer_verdict", ""))
+            )
+            linked_goal_id = root_task.get("goal_id")
+            if linked_goal_id:
+                try:
+                    g = self.db.get_goal(linked_goal_id)
+                    if g:
+                        project_terms.extend(
+                            self._extract_terms(g.get("description", ""))
+                        )
+                except Exception:
+                    pass
+
+        if unread_messages:
+            for msg in unread_messages:
+                inbox_terms.extend(self._extract_terms(msg.get("content", "")))
+
+        # Remove duplicates between tiers — higher tiers win. This prevents
+        # the same word being counted in two sub-queries and double-boosting
+        # an unrelated result.
+        project_terms = [t for t in project_terms if t not in set(goal_terms)]
+        inbox_terms = [
+            t for t in inbox_terms
+            if t not in set(goal_terms) and t not in set(project_terms)
+        ]
+
+        if not (goal_terms or project_terms or inbox_terms):
+            return []
+
+        # -------------------------------------------------------------
+        # 2. Issue three weighted sub-queries + reciprocal-rank fusion
+        # -------------------------------------------------------------
+        per_query = max(limit * 2, 8)
+        scored: dict[str, list] = {}  # mem_id → [total_score, entry, sources_set]
+
+        for terms, weight, label in (
+            (goal_terms, 3.0, "goal"),
+            (project_terms, 2.0, "project"),
+            (inbox_terms, 1.0, "inbox"),
+        ):
+            for mem_id, rr, entry in self._weighted_subquery(terms, weight, per_query):
+                slot = scored.setdefault(mem_id, [0.0, entry, set()])
+                slot[0] += rr
+                slot[2].add(label)
+
+        if not scored:
+            return []
+
+        # -------------------------------------------------------------
+        # 3. Sort by fused score, then diversify by category
+        # -------------------------------------------------------------
+        ranked = sorted(
+            scored.items(),
+            key=lambda kv: (kv[1][0], kv[1][1].get("weight", 1.0)),
+            reverse=True,
+        )
+
+        # Category cap: at most ⌈limit/3⌉ from any single category so the
+        # top-N can't collapse into one memory cluster. If the cap leaves
+        # fewer than ``limit`` entries, we fall back to pure score order
+        # to fill the remainder.
+        cap_per_category = max(1, (limit + 2) // 3)
+        chosen: list[dict] = []
+        chosen_ids: set[str] = set()
+        cat_counts: dict[str, int] = {}
+        for mem_id, (score, entry, sources) in ranked:
+            cat = entry.get("category", "?")
+            if cat_counts.get(cat, 0) >= cap_per_category:
+                continue
+            chosen.append(entry)
+            chosen_ids.add(mem_id)
+            cat_counts[cat] = cat_counts.get(cat, 0) + 1
+            if len(chosen) >= limit:
+                break
+
+        if len(chosen) < limit:
+            for mem_id, (score, entry, sources) in ranked:
+                if mem_id in chosen_ids:
+                    continue
+                chosen.append(entry)
+                chosen_ids.add(mem_id)
+                if len(chosen) >= limit:
+                    break
+
+        # -------------------------------------------------------------
+        # 4. Touch each returned entry (update access tracking)
+        # -------------------------------------------------------------
+        for entry in chosen:
+            try:
+                self.db.touch_memory(entry["id"])
+            except Exception:
+                pass
+
+        return chosen
+
+    def _format_goal_context(self, goal_id: str) -> str:
+        """Format the goal DAG neighborhood for the brainstormer."""
+        neighborhood = self.db.get_goal_neighborhood(goal_id, max_hops=3)
+        goals = neighborhood["goals"]
+        edges = neighborhood["edges"]
+
+        if not goals:
+            return "(no goal context available)"
+
+        lines = ["Goal hierarchy (neighborhood):"]
+        for g in goals:
+            marker = "→" if g["id"] == goal_id else " "
+            lines.append(
+                f"  {marker} [{g['status']}] {g['id']}: {g['description']}"
+                f" (priority: {g['priority']})"
+            )
+
+        if edges:
+            lines.append("\nRelationships:")
+            for e in edges:
+                lines.append(f"  {e['from_goal']} --{e['relation']}--> {e['to_goal']}")
+
+        # Show projects linked to visible goals
+        goal_ids = [g["id"] for g in goals]
+        for gid in goal_ids:
+            projects = self.db.get_projects_for_goal(gid)
+            if projects:
+                for p in projects:
+                    lines.append(f"  Project under {gid}: [{p['status']}] {p['id']}: {p['goal'][:50]}")
+
+        return "\n".join(lines)
+
+    @staticmethod
+    def _format_memory_entries(entries: list[dict], show_ids: bool = False) -> str:
+        """Format memory entries for display in the brainstormer's context."""
+        lines = []
+        for entry in entries:
+            prefix = f"[{entry['id']}] " if show_ids else ""
+            cat = entry.get("category", "?")
+            content = entry.get("content", "")
+            source_ts = entry.get("source_timestamp", "")
+            ts_note = f" (from: {source_ts})" if source_ts else ""
+
+            lines.append(f"{prefix}({cat}){ts_note} {content}")
+
+        return "\n\n".join(lines)
+
+
+# =========================================================================
+# Context Tools — brainstormer's explore-phase context management
+# =========================================================================
+
+class ContextTools:
+    """
+    Tools the brainstormer uses during the explore phase to refine its context.
+    Each tool modifies the ContextManifest and returns an observation string.
+    """
+
+    def __init__(self, db: MiniDatabase, manifest: ContextManifest, summarize_fn=None):
+        """
+        Args:
+            db: Database instance
+            manifest: The active ContextManifest for this invocation
+            summarize_fn: Optional callable(text) -> str for summarize_and_replace.
+                          If None, summarize_and_replace will return an error.
+        """
+        self.db = db
+        self.manifest = manifest
+        self.summarize_fn = summarize_fn
+
+    def recall(self, query: str) -> str:
+        """Search semantic memory and append results to context."""
+        if not query or not query.strip():
+            return json.dumps({"error": "Empty query. Provide search terms."})
+
+        results = self.db.search_memories(query.strip(), limit=5, active_only=True)
+
+        if not results:
+            return json.dumps({"results": [], "note": "No matching memories found."})
+
+        # Touch each result (access tracking)
+        for entry in results:
+            self.db.touch_memory(entry["id"])
+
+        # Format results
+        formatted_entries = []
+        for entry in results:
+            formatted_entries.append({
+                "id": entry["id"],
+                "category": entry.get("category", "?"),
+                "content": entry.get("content", ""),
+                "tags": entry.get("tags", ""),
+                "source_timestamp": entry.get("source_timestamp", ""),
+            })
+
+        # Append to the recalled memories section in the manifest
+        recall_text = ContextBuilder._format_memory_entries(results, show_ids=True)
+        existing = self.manifest.sections.get("Recalled memories", {}).get("content", "")
+        if existing and existing.strip():
+            new_content = existing + "\n\n" + recall_text
+        else:
+            new_content = recall_text
+        self.manifest.replace_section("Recalled memories", new_content)
+
+        return json.dumps({
+            "results": formatted_entries,
+            "count": len(formatted_entries),
+            "budget_remaining": self.manifest.get_remaining_tokens(),
+        })
+
+    def forget(self, section_name: str) -> str:
+        """Drop a context section to free tokens."""
+        try:
+            freed = self.manifest.remove_section(section_name)
+            return json.dumps({
+                "forgotten": section_name,
+                "freed_tokens": freed,
+                "budget_remaining": self.manifest.get_remaining_tokens(),
+            })
+        except ValueError as e:
+            return json.dumps({"error": str(e)})
+
+    def pin(self, memory_id: str) -> str:
+        """Pin a memory entry for persistence across invocations."""
+        entry = self.db.get_memory_entry(memory_id)
+        if not entry:
+            return json.dumps({"error": f"Memory {memory_id} not found."})
+        if entry.get("pinned"):
+            return json.dumps({"error": f"Memory {memory_id} is already pinned."})
+
+        success = self.db.pin_memory(memory_id)
+        if not success:
+            return json.dumps({
+                "error": "Pin budget exceeded (max 8). Unpin something first.",
+                "current_pins": [m["id"] for m in self.db.get_pinned_memories()],
+            })
+
+        return json.dumps({
+            "pinned": memory_id,
+            "content_preview": entry["content"][:100],
+            "total_pins": len(self.db.get_pinned_memories()),
+        })
+
+    def unpin(self, memory_id: str) -> str:
+        """Unpin a memory entry."""
+        entry = self.db.get_memory_entry(memory_id)
+        if not entry:
+            return json.dumps({"error": f"Memory {memory_id} not found."})
+        if not entry.get("pinned"):
+            return json.dumps({"error": f"Memory {memory_id} is not pinned."})
+
+        self.db.unpin_memory(memory_id)
+        return json.dumps({
+            "unpinned": memory_id,
+            "total_pins": len(self.db.get_pinned_memories()),
+        })
+
+    def summarize_and_replace(self, section_name: str) -> str:
+        """Compress a context section via LLM summarization."""
+        if not self.summarize_fn:
+            return json.dumps({"error": "Summarization not available (no LLM configured)."})
+
+        section = self.manifest.sections.get(section_name)
+        if not section:
+            return json.dumps({"error": f"Section '{section_name}' not found."})
+        if not section["forgettable"]:
+            return json.dumps({"error": f"Section '{section_name}' is protected."})
+
+        original_content = section["content"]
+        if not original_content or not original_content.strip():
+            return json.dumps({"error": f"Section '{section_name}' is empty."})
+
+        try:
+            summary = self.summarize_fn(original_content)
+            freed = self.manifest.replace_section(section_name, summary)
+            return json.dumps({
+                "summarized": section_name,
+                "freed_tokens": freed,
+                "budget_remaining": self.manifest.get_remaining_tokens(),
+            })
+        except Exception as e:
+            return json.dumps({"error": f"Summarization failed: {e}"})

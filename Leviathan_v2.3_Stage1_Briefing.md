@@ -1,0 +1,422 @@
+# Leviathan v2.3 — Stage 1 Implementation Briefing
+
+*For a Claude Code session beginning Stage 1 work*
+*Prepared by Claude (Cowork mode) for Jason, 2026-04-17*
+
+This document is the authoritative guide for Stage 1 implementation. It is self-contained: you do not need to read the original Stage 1 Handoff document to begin work, though it exists on disk as `Leviathan_v2.3_Stage1_Handoff.docx` if you want the full audit methodology or Stage 0 details. Where this document and the original disagree, **this document wins** — it incorporates design decisions made after the original was written.
+
+Companion artifacts on disk:
+
+- `STAGE_0_OVERHAUL_NOTES.md` — canonical record of what Stage 0 shipped, with file-level detail
+- `Leviathan_v2.3_Stage1_Handoff.docx` — the original Stage 1 design brief (Sections 1-11), written at end of Stage 0
+- `leviathan_api_optimization_brief.html` — API usage analysis from a prior session
+- `INCIDENT_REPORT.md` — the 2026-04-09 messages-table corruption incident and fix
+
+
+---
+
+## 1. What Leviathan is
+
+Leviathan v2.3 is Jason's autonomous multi-agent cognitive pipeline. It runs under Slurm on a machine Jason controls directly. The core loop: a **brainstormer** that plans, a **worker** that executes, a **reviewer** that critiques, and a **consolidator** that distills episodic activity into persistent semantic memory. The memory layer is SQLite with an FTS5 text index. Tasks live in a recursive tree keyed on `parent_id` and optionally linked to a goal DAG. A watchdog script monitors pipeline liveness via a heartbeat row.
+
+Jason brought the pipeline offline for a hands-on overhaul. **Stage 0** (bug fixes, tactical in-place improvements) has shipped. **Stage 1** (architectural work) is what this document plans.
+
+
+---
+
+## 2. Where we are
+
+- Pipeline is OFFLINE. Watchdog is stopped. Safe to edit live files directly.
+- All Stage 0 changes are verified, syntax-clean on Python 3.10.12. Some are live, some in `.staged/`. See `STAGE_0_OVERHAUL_NOTES.md` for the manifest.
+- Stage 0 bring-up has NOT happened yet. Stage 1 work should not begin until Stage 0 has been observed stable for at least one overnight cycle. If Jason has not confirmed this, ask before touching anything.
+- The codebase is now in a **GitHub repo**. Jason is using Claude Code for Stage 1 implementation.
+
+
+---
+
+## 3. The numbers that matter
+
+These come from an audit of 416 brainstormer runs across 6 runtime logs (18.6 hours of brainstormer API wall-clock) and the API optimization brief. They are the factual backbone of every design decision below.
+
+### Brainstormer workload
+
+| Category | Steps | % steps | % time | Avg s/step |
+|---|---|---|---|---|
+| Retrieval (bash, DB query, recall, explore) | 6,224 | 90.4% | 73.4% | 7.9 |
+| Successful decision (mode=... emit) | 403 | 5.9% | 13.5% | 22.4 |
+| Failed decision (F1 JSON crash) | 257 | 3.7% | 13.1% | 34.0 |
+| Context-management tool calls | 0 | 0.0% | 0.0% | — |
+
+90% of steps are mechanical retrieval. Only 5.9% are actual decisions. The context-management tools (pin, unpin, forget, summarize_and_replace) were called **zero times** across the entire sample.
+
+### Phase compliance
+
+59% of brainstormer runs finish before the prompt's designated ideation phase even begins. The median run terminates at step 16 (mid Phase 2 of a 4-phase rhythm). The "compare 3 distinct approaches" rhythm almost never executes as separate thinking; it collapses into the single decide step.
+
+### Context bloat
+
+The brainstormer's message history grows from ~23,000 chars at step 1 to ~302,000 chars at peak — 13x growth inside one invocation with zero pruning. Stage 0's message pruning addresses this partially; the scout delegation pattern in Stage 1 is the other half.
+
+### API budget constraints
+
+| Metric | Value |
+|---|---|
+| Sustained rate ceiling | 16.7 req/min (1,000/hour) |
+| Burst ceiling | 30 req/min |
+| 3-hour ceiling | 3,000/3h |
+| Current observed rate | 5.7 req/min (34% utilization) |
+| Hard ceiling on parallel speedup | 2.9x sustained |
+| Input-to-output token asymmetry | ~67:1 |
+
+The two numbers that matter most: **2.9x sustained parallelism ceiling** and **67:1 input-output token asymmetry**. They together explain why the scout pattern is both a latency fix AND a cost fix.
+
+### Retrieval failure
+
+The retrieval layer had the right memories in the DB but was not surfacing them. Example: `mem_10a83518` is a clean distillation of `container_runtime.py` architecture. That single memory is the entire payload of steps 4, 12, 13, and 14 of the SWE-Bench run — if auto-retrieval had surfaced it, those steps would have been unnecessary. Stage 0 fixed the keyword weighting; Stage 1 adds adaptive re-retrieval and goal-scoped filtering.
+
+
+---
+
+## 4. What Stage 0 solved vs. what Stage 1 must solve
+
+### Solved by Stage 0
+
+- WAL connection leak (contextmanager + pragmas)
+- F1 JSON control-character crashes (sanitizer at 5 call sites)
+- Watchdog false-positive kills (per-step heartbeats)
+- Brainstormer in-invocation prompt growth (message pruning)
+- Auto-retrieval keyword noise (weighted multi-query with RRF)
+- Project state render bloat (3500-char budget)
+- Infinite reactivation loops (MAX_REACTIVATIONS=5)
+- Several narrower bugs: active_root UnboundLocalError, consolidation None.split crash, classify_and_route None-coerce, Python 3.10 f-string SyntaxError
+
+### NOT solved — Stage 1 scope
+
+- Multi-agent parallelism (workers run serially; 66% of rate budget unused)
+- Scout delegation / fanout (brainstormer does its own bash reads inline)
+- Persistent scratchpad (brainstormer rebuilds its mental model every cycle)
+- Tactical vs. strategic brainstormer split (30-step loop for everything)
+- Goal DAG enforcement (goal_id still optional on tasks in schema)
+- Adaptive retrieval during exploration (retrieval runs once at step 0)
+- Goal-tagged / lineage-scoped retrieval
+- Per-project cheatsheet (unified with scratchpad)
+- Cross-project conversational context (brainstormer has tunnel vision on active project)
+- Classification fast-path crash ROOT CAUSE (surface symptom patched, real cause unknown)
+
+
+---
+
+## 5. The consolidated Stage 1 design
+
+Read this section end to end before touching code. The pieces are interdependent.
+
+### 5.1 The central insight: scouts are a compression primitive
+
+Because of the 67:1 input-to-output token ratio, a brainstormer that reads a file inline pays for that file's raw content in every subsequent step's prompt. A brainstormer that delegates the read to a scout pays only for the scout's distilled report — typically ~500 tokens instead of 10,000+.
+
+Scouts are worth doing EVEN IF THEY RUN SERIALLY. The parallelism is a second, compounding benefit. The primary value is that scouts isolate raw exploration cost into throwaway child contexts that never contaminate the parent's message history.
+
+The clean separation: scouts do raw information gathering, the parent brainstormer does thinking, the scratchpad carries intent across invocations, semantic memory carries distilled knowledge across projects.
+
+### 5.2 The two-axis brainstormer split
+
+Two different splits, addressing different problems. Both are needed.
+
+**Axis 1 — tactical vs. strategic (routing):** A cheap upstream classifier decides whether an incoming event needs a full strategic brainstormer or can be handled tactically in 6-8 steps. ~60-70% of cycles are casual reply, obvious leaf dispatch, or no-op.
+
+**Axis 2 — explorer vs. executive (within-invocation):** Inside a strategic run, exploration fans out to scouts; the executive synthesizes scout reports, maintains the scratchpad, and commits to a plan.
+
+These compose: tactical/strategic routes events; the strategic path uses explorer/executive internal structure.
+
+**The tactical brainstormer doubles as the communicator.** When Jason talks to the system, he should be talking to a singular entity that remembers everything and can reason across all projects. The tactical brainstormer serves this role by loading a **cross-project context template** — broad goal/project overview instead of one project's deep task tree. When it determines a message requires strategic planning or task creation, it escalates to the strategic brainstormer with a pre-digested summary. This means the tactical path needs a fundamentally different context builder configuration: summaries of all active goals and projects, recent conversation history, and access to the full memory pool — optimized for understanding Jason and the big picture rather than for deep task execution.
+
+### 5.3 The scout primitive
+
+A new kind of sub-agent. Unlike a worker (executes end-to-end) or reviewer (critiques), a scout answers ONE question, cheap and fast.
+
+- **Budget:** 3-5 steps. Hard cap. No recursive scout spawning (this is confirmed — hard cap at one level of delegation).
+- **Toolkit:** run_bash_readonly, recall, database_query, web_search. No decide, no matrix_send, no task creation.
+- **Input:** One question (string) + tiny scoped context (~1,000 tokens).
+- **Output:** Structured record: `{ question, answer_summary, confidence, sources, tokens_used }`. Target ~500 tokens.
+- **Invocation:** `spawn_scouts(questions: list[str])` tool on the strategic brainstormer, fanning out up to N in parallel via the rate-aware scheduler.
+- **Scratchpad access:** Scouts do NOT write to the scratchpad. They return structured reports; the parent decides what lands on the pad. Strict hierarchy — simpler, avoids write-ordering headaches.
+
+### 5.4 The persistent scratchpad
+
+Jason's idea, and the right answer. A freeform editable scratchpad that persists across brainstormer invocations.
+
+Why it's strictly better than the alternatives:
+- Editing forces distillation (implicit summarize-and-replace)
+- Persists across invocations (longer deliberation via the temporal axis)
+- Natural home for "considered and rejected" approaches
+- Couples tactical and strategic layers (strategic writes plans, tactical reads them)
+- Unifies with per-project cheatsheet (mature facts get lifted to a cheatsheet subsection)
+
+**Mechanics:**
+- Stored in a `scratchpads` table keyed on **goal_id** (not root_task_id — confirmed by Jason). This requires goal enforcement to be done first.
+- Always loaded into the strategic brainstormer's context as a protected, forgettable=False section.
+- Tools: `scratchpad_write(content)` for full rewrite, `scratchpad_append(text)` for the common case. No delete (delete = write with section removed).
+- Hard cap 1,500-2,000 tokens. Exceeding returns an error — the forcing function that makes the brainstormer choose what to keep.
+- Only the parent strategic brainstormer writes. Scouts do not.
+- Consolidation: when a project transitions to done, consolidator reads the pad, distills durable facts into memory entries, clears the pad.
+
+### 5.5 Retrieval layer
+
+| # | Option | Status | Notes |
+|---|---|---|---|
+| 1 | Weighted keyword extraction | DONE Stage 0 | |
+| 2 | Diversified multi-query (RRF) | DONE Stage 0 | |
+| 3 | Goal-tagged / lineage-scoped memories | Stage 1 | Schema migration. Pairs with goal DAG enforcement. |
+| 4 | Per-project cheatsheet | Unified w/ scratchpad | Falls out of 5.4 for free |
+| 5 | Adaptive retrieval during exploration | Stage 1 | Re-retrieve every N steps using recent command history. Implemented as a scout kind. |
+| 6 | Semantic embeddings (sqlite-vec) | Stage 2 | Deferred. Re-evaluate after two weeks of Stage 1 running. |
+| 7 | Force explicit recall() before bash | Prompt-only | Zero cost to try; data suggests weak adherence without tool enforcement |
+
+**Stage 1 retrieval package:** 3 + 5 + 7. Sequencing: do 3 first (schema change) because 5 can use the goal_id filter when it reruns.
+
+### 5.6 Goal DAG enforcement and construction
+
+**This is the most important sub-stage and has been significantly expanded from the original plan.**
+
+The goal DAG infrastructure already exists in the codebase: `set_goal` decision mode creates goals with edges, `mark_goal_done` completes them, `new_project` enforces goal_id (added during a prior session), `add_goal_edge` has cycle detection, `get_goal_neighborhood` does 3-hop traversal. The tools are real. The problem is that the brainstormer never used them meaningfully.
+
+The fix is a **forcing function, not a capability addition.** If every task must have a goal, and goals must be explicitly created with relations, then the brainstormer is forced to think about goal structure every time it creates work.
+
+**Schema changes:**
+- `goal_id` becomes NOT NULL on tasks (with temporary default during migration)
+- `memory_entries` gets a nullable `goal_id` column for goal-scoped retrieval
+
+**Missing tooling to add:**
+- `update_task_goal(task_id, goal_id)` in db.py — needed so existing tasks can be reassigned to goals
+- Fix `link_current_project` flag in the `set_goal` handler — currently parsed but not implemented (there's a comment in handler.py admitting this)
+
+**Goal DAG construction pass (migration):** Instead of backfilling existing tasks to a `goal_unrouted` sentinel, the system should analyze the existing task tree and construct a real goal DAG. This is a series of brainstormer runs with a special-purpose prompt:
+1. First batch of cycles: brainstormer reads the full task tree, reasons about what objectives the work serves, creates goals with appropriate `contributes_to`/`requires`/`related` edges
+2. Second batch: assigns every existing task to its inferred goal via the new `update_task_goal` method
+3. The goal DAG itself serves as persistent state between runs — each cycle queries what's been built so far
+
+Jason has unlimited API calls, so the number of cycles is not a constraint. The prompt for this pass should explicitly instruct the brainstormer to query the full task and goal state via `database_query` since the default context only shows a 3-hop neighborhood.
+
+**After migration:** Make NOT NULL constraint live with no default. Verify every code path that creates tasks either requires explicit goal_id or inherits from a parent that has one. Goal-less tasks become structurally impossible. A safety net in the brainstormer prompt for goal-less tasks can exist as defense-in-depth but should never fire.
+
+### 5.7 Rate-aware scheduler
+
+Every parallel primitive depends on this. It must be built before scouts or parallel workers.
+
+- Tracks rolling 60-minute request count (use existing counter in db.py)
+- Before any fanout: `remaining_budget = 1000 - rolling_count`
+- Caps concurrency: `min(desired, remaining_budget / expected_calls_per_child)`
+- Supports short bursts to 30 req/min when rolling-hour budget has been banked
+- Same primitive gates both `spawn_scouts` and worker dispatch
+
+Gating heuristic:
+```
+remaining = 1000 - rolling_hour_count
+max_scouts = min(5, remaining // expected_scout_calls)
+if remaining < expected_scout_calls * 2:
+    defer or reduce fanout
+if rolling_hour_count < 700 and last_burst_age > 60s:
+    allow burst up to 30 req/min briefly
+```
+
+### 5.8 Parallel workers via claim-based task assignment
+
+The biggest wall-clock win available. 2.9x max parallel speedup, currently at 34% utilization.
+
+- **Implementation: in-process threading** (not Slurm). Jason's decision. Rationale: Slurm-level isolation doesn't actually eliminate the concurrent-write problem (separate processes hitting the same SQLite file are still concurrent writers), and it adds significant operational overhead (job-submission latency, array-job orchestration, queue contention). The concurrency safety comes from the database access patterns — `busy_timeout=5000`, the `_get_connection` contextmanager — not from process isolation. Those work identically for threads and processes.
+- **Key addition needed:** Per-thread connection discipline in db.py. Each worker thread must get its own connection and never share one across threads.
+- Atomic claim: `UPDATE tasks SET status='active', claimed_by=? WHERE id=? AND status='pending'` — use affected-row count to detect losing the race
+- Scheduler in run_cognitive.py maintains N worker slots; rate-aware scheduler gates N
+- Dependency respect: do not claim a task whose dependency edges include an active or pending task
+- Do LAST in Stage 1. Own soak test before declaring done.
+
+
+---
+
+## 6. Resolved open questions
+
+All open questions from the original handoff have been answered by Jason. For questions 1-5, 8, and 9, Jason agrees with the stated lean but notes they would be better answered by empirical observation of the running system. Treat the leans as defaults to be overridden by data.
+
+### Stage 0 questions
+
+| # | Question | Resolution |
+|---|---|---|
+| — | Watchdog threshold | Lean 120s. Provisional — adjust based on observed behavior. |
+| — | Watchdog rollback policy | Leave at 3 consecutive crashes. Provisional. |
+| — | Reactivation cap | Keep at 5. Provisional. |
+| — | Message pruning window | Keep at keep_recent_pairs=6 (12 messages). Provisional. |
+
+### Stage 1 questions
+
+| # | Question | Resolution |
+|---|---|---|
+| 1 | Scratchpad persistence scope | **goal_id.** Requires goal enforcement first (sub-stage 1a). |
+| 2 | Tactical classifier location | **Upstream cheap classifier.** The 67:1 token asymmetry makes the extra ~2k-token call cheaper than a full brainstormer context load on trivial events. Provisional — validate empirically. |
+| 3 | Strategic brainstormer pipelining | **Yes, but only after 1f soak tests are clean.** Provisional. |
+| 4 | Scout write access to scratchpad | **Strict hierarchy.** Scouts return reports; parent decides what lands on the pad. |
+| 5 | Scout recursion | **No.** Hard cap at one level of delegation. Revisit only if demonstrably needed. |
+| 6 | Worker pool implementation | **In-process threading.** Not Slurm. See Section 5.8 for full rationale. Slurm isolation doesn't eliminate concurrent-write risk (separate processes are still concurrent writers on the same SQLite file), and the real protection is the Stage 0 contextmanager + busy_timeout pattern. In-process is simpler operationally. Add per-thread connection discipline. |
+| 7 | Goal DAG backfill policy | **Construct a real goal DAG.** No sentinel backfill. The system should analyze the existing task tree, build goals with proper relations, and assign tasks to them. Goal-less tasks should be structurally impossible going forward; a brainstormer safety net for them is defense-in-depth only. See Section 5.6 for full design. |
+| 8 | Stage 2 embeddings | **Defer.** Re-evaluate after two weeks of Stage 1 running. |
+| 9 | Classification fast-path crash | **Start Stage 1, fix when the next log surfaces the real traceback.** The traceback-logging change is in place. Diagnose before or during sub-stage 1c (the tactical/strategic split depends on classification working). |
+
+
+---
+
+## 7. Implementation sequencing
+
+Six sub-stages in strict order. Do not compress or reorder.
+
+### Sub-stage 1a — Goal DAG enforcement + construction (biggest sub-stage)
+
+**DB tooling first:**
+1. Add `update_task_goal(task_id, goal_id)` method to db.py
+2. Fix the `link_current_project` flag in `_handle_set_goal` (handler.py) — currently parsed but not implemented
+3. Add NOT NULL constraint on tasks.goal_id with a temporary default to allow migration
+4. Add nullable `goal_id` column to `memory_entries` for goal-scoped retrieval
+5. Wire goal_id filtering into context.py retrieval (filter by active goal lineage first, global fallback)
+
+**Goal construction pass:**
+6. Design a special-purpose brainstormer prompt for goal DAG construction
+7. Run brainstormer cycles to build the goal DAG from existing task tree
+8. Run brainstormer cycles to assign existing tasks to goals
+
+**Lock it down:**
+9. Make NOT NULL constraint live (remove temporary default)
+10. Verify all task-creation code paths require or inherit goal_id
+11. Smoke test: one brainstormer cycle on a task, confirm goal_assign works and persists
+
+### Sub-stage 1b — Scratchpad
+
+1. New `scratchpads` table in db.py, keyed on goal_id
+2. DB accessors: get, write, append
+3. New context section in context.py (protected, forgettable=False, 1500-char cap)
+4. `scratchpad_write` and `scratchpad_append` tools added to AgentRunner
+5. Tool dispatcher wiring in agents.py
+6. Consolidator: on project done, read pad, distill to memory, clear pad
+7. Smoke test: brainstormer writes to pad in cycle 1, cycle 2 confirms pad content in context
+
+### Sub-stage 1c — Tactical/strategic split
+
+1. Tactical brainstormer as a separate AgentRunner with distinct max_steps (6), tool restrictions, and **cross-project context template** (broad goal/project overview, conversation history, full memory access — designed for conversational understanding, not task execution)
+2. Upstream cheap classifier (~2k tokens) routes incoming events
+3. Strategic path triggered by tactical's "need strategic brainstorm" output OR when tactical has produced the same action twice in a row
+4. Diagnose classification fast-path crash before or during this sub-stage
+5. Smoke test: "hi" routes tactical, finishes in <3 API calls; "design X from scratch" routes strategic
+
+### Sub-stage 1d — Rate-aware scheduler
+
+1. Rolling-hour request counter in db.py (may already exist — verify)
+2. `budget_check(expected_calls) -> (allowed, max_concurrency)` helper
+3. Burst detector (allow 30 req/min for short windows when budget is ahead)
+4. Smoke test: simulate 50 concurrent fanout requests against mocked API; verify <=16.7/min steady state
+
+### Sub-stage 1e — Scout primitive and fanout
+
+1. New ScoutRunner class (subclass of AgentRunner): 3-5 step cap, restricted toolkit, structured output schema
+2. `spawn_scouts(questions: list[str])` tool on the strategic brainstormer
+3. Dispatcher fans out via rate-aware scheduler's concurrency cap
+4. Scout reports aggregated into single structured observation, injected to parent's run
+5. Parent's message pruning treats aggregated scout reports as first-class observations (same cap/gist rules)
+6. Adaptive retrieval (option 5) implemented as a "memory_recall" scout kind
+7. Smoke test: a run that previously made 18 sequential bash calls now makes 3-5 scout fanouts in significantly fewer wall-clock seconds
+
+### Sub-stage 1f — Parallel workers
+
+1. Atomic claim query in db.py: `get_and_claim_executable_leaf(worker_id)`
+2. Worker pool manager in run_cognitive.py: N worker slots, rate-gated
+3. In-process threading with per-thread connection discipline (each thread gets own connection via `_get_connection`, never shares)
+4. Dependency edge respect in claim query
+5. Smoke test: 4 independent leaf tasks run in ~1x the time of the longest, not 4x
+6. **Soak test: 24 hours under normal load before declaring Stage 1 complete**
+
+
+---
+
+## 8. Floating fixes (do anytime)
+
+These are independent of the sub-stage sequence:
+
+- **Fix "missing olm session..." repeating log noise** — these messages keep growing in size in the logs. Track down the source and suppress or fix.
+- **Fix `link_current_project` flag** — in `_handle_set_goal` (handler.py), the flag is parsed but the handler doesn't actually update the task. Needs a db method to set goal_id on an existing task. (This overlaps with sub-stage 1a's `update_task_goal` work.)
+
+
+---
+
+## 9. Hard rate constraints
+
+These bind every parallel primitive. Non-negotiable.
+
+| Constraint | Value |
+|---|---|
+| Sustained ceiling | 16.7 req/min = 1,000/hr |
+| Burst ceiling | 30 req/min |
+| 3-hour ceiling | 3,000/3h |
+| Parallel speedup hard cap | 2.9x over serial |
+| Input-output token ratio | ~67:1 |
+
+
+---
+
+## 10. Key files
+
+### Live files
+- `db.py` (1455 lines) — memory, tasks, heartbeats, rolling counters, goal operations
+- `context.py` (647 lines) — ContextBuilder, _auto_retrieve_memories, _extract_terms, _format_goal_context
+- `handler.py` — decision mode handlers including _handle_set_goal, _handle_new_project
+
+### Staged (awaiting promotion)
+- `.staged/agents.py` (899 lines) — AgentRunner, BrainstormerOutput schema, _sanitize_json_string, _prune_messages
+- `.staged/run_cognitive.py` (1230 lines) — main loop, classify_and_route, format_project_state, heartbeat closure
+- `.staged/consolidation.py` (370 lines) — episodic to semantic distillation
+- `.staged/prompts/brainstormer.yaml` — brainstormer prompt, phase structure, tool manifest
+
+### Current goal/task DAG capabilities (already implemented)
+
+| Operation | Function | Status |
+|---|---|---|
+| Create goal with edges | `db.create_goal()` | Working |
+| Get goal neighborhood (3 hops) | `db.get_goal_neighborhood()` | Working |
+| Get actionable goals (respects deps) | `db.get_actionable_goals()` | Working |
+| Get projects for goal | `db.get_projects_for_goal()` | Working |
+| Update goal status | `db.update_goal_status()` | Working |
+| Add goal edge (with cycle detection) | `db.add_goal_edge()` | Working |
+| Reparent task | — | **Missing** |
+| Change task's goal_id | — | **Missing** |
+| Link existing project to goal | `link_current_project` flag | **Parsed but not implemented** |
+| Delete goal or edge | — | **Missing** |
+
+
+---
+
+## 11. Project conventions
+
+- **Python 3.10.12** is the deployment target. Do not use 3.12-only syntax (nested quotes in f-strings caused a Stage 0 bug).
+- **Database:** SQLite in WAL mode. Always use `db.py`'s `_get_connection` contextmanager — never open raw `sqlite3.connect()`.
+- **Heartbeats:** Any new agent loop must call heartbeat at the top of every step. The 300s watchdog threshold will kill anything that doesn't.
+- **JSON output:** Always run through `_sanitize_json_string` before pydantic validation.
+- **Syntax gate:** Run `python3 -m py_compile` on every modified file as part of your test loop, not just at the end.
+- **File hygiene:** `.staged/` is the promotion queue. Changes land there first. Before replacing any live file, write a timestamped backup (`<file>.pre-<change>.<unix_epoch>`). Never modify `archive/`.
+- **Watchdog:** Lives on Jason's real machine, not in the workspace. Pipeline-side code cannot reach it. If Stage 1 requires watchdog changes, Jason will have to edit it directly.
+
+
+---
+
+## 12. Working notes about Jason
+
+- Jason thinks out loud and expects back-and-forth. Yes/no questions are almost never actually yes/no — he wants reasoning laid out so he can push back on specifics.
+- He is willing to be corrected and will correct you directly. Treat pushback as signal, not friction.
+- He authors some of the best ideas in this project himself. The persistent scratchpad is his. When he offers an idea in passing, take it seriously.
+- He likes concrete numbers and grounded reasoning. Vague "this will be faster" gets pushed on. Have measurable expected impact ready.
+- He will use autopilot mode when tired or stepping away. Under that mode, be thorough but SAVE WORK incrementally — do not lose it to context compaction.
+- When a problem looks like it has an obvious local fix, ask Jason once: "Is there a more architectural framing here?" The framings that pull toward exploration: "propose three solutions from different design philosophies," "what would a skeptic argue for," "what would someone who'd never seen this code say is missing."
+
+
+---
+
+## 13. Key memories in the DB
+
+- `mem_91f3c106` — the tactical/strategic split proposal (Jason's own prior thinking)
+- `mem_e96ccf1c` — orchestrator duplicate-invocation bug; relevant to tactical-classifier decision
+- `mem_55d5fba4` — "past tasks have been false failures due to step-limit exhaustion"; why the reactivation cap was added
+- `mem_10a83518` — container_runtime.py architecture distillation; the canonical example of retrieval failure (should have been surfaced during SWE-Bench, wasn't)
