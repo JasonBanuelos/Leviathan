@@ -417,12 +417,36 @@ class ContextBuilder:
             return []
 
         # -------------------------------------------------------------
-        # 3. Sort by fused score, then diversify by category
+        # 3. Sort by fused score, then diversify by category.
+        #    Goal-scoped filtering: if the active root has a goal, prefer
+        #    memories tagged with a goal in that lineage; pad with global
+        #    (NULL goal_id) memories up to ``limit``. Memories tagged with
+        #    an out-of-lineage goal sink to the last tier, used only if
+        #    nothing else fills the slot.
         # -------------------------------------------------------------
+        lineage: set = set()
+        if root_task and root_task.get("goal_id"):
+            try:
+                lineage = self.db.get_goal_lineage(root_task["goal_id"])
+            except Exception as e:
+                print(f"⚠️  goal lineage lookup failed: {e}")
+
+        def _tier(entry_goal_id):
+            if not lineage:
+                return 0
+            if entry_goal_id in lineage:
+                return 0
+            if entry_goal_id is None:
+                return 1
+            return 2
+
         ranked = sorted(
             scored.items(),
-            key=lambda kv: (kv[1][0], kv[1][1].get("weight", 1.0)),
-            reverse=True,
+            key=lambda kv: (
+                _tier(kv[1][1].get("goal_id")),
+                -kv[1][0],
+                -kv[1][1].get("weight", 1.0),
+            ),
         )
 
         # Category cap: at most ⌈limit/3⌉ from any single category so the

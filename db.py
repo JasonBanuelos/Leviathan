@@ -32,6 +32,15 @@ def make_id(prefix: str = "id") -> str:
     return f"{prefix}_{uuid.uuid4().hex[:8]}"
 
 
+# Sentinel goal used by the Stage 1 migration as a temporary default for
+# tasks that have not yet been assigned a real goal. Tasks with this goal_id
+# are the queue for the goal-DAG construction pass. Once the migration
+# completes (every real task reassigned via update_task_goal), this goal
+# should be marked 'done' and the NOT NULL constraint on tasks.goal_id can
+# be tightened with no default.
+MIGRATION_DEFAULT_GOAL_ID = "goal_migration_default"
+
+
 def sanitize_fts_query(query: str) -> str:
     """Sanitize a query string for FTS5 MATCH.
     
@@ -298,9 +307,9 @@ class MiniDatabase:
         """Handle schema migrations for existing databases."""
         with self._get_connection() as conn:
             cursor = conn.execute("PRAGMA table_info(tasks)")
-            columns = {row["name"] for row in cursor.fetchall()}
+            task_columns = {row["name"] for row in cursor.fetchall()}
 
-            migrations = {
+            task_migrations = {
                 "worker_prompt": "ALTER TABLE tasks ADD COLUMN worker_prompt TEXT",
                 "goal_id": "ALTER TABLE tasks ADD COLUMN goal_id TEXT REFERENCES goals(id)",
                 "retry_of": "ALTER TABLE tasks ADD COLUMN retry_of TEXT REFERENCES tasks(id)",
@@ -318,11 +327,46 @@ class MiniDatabase:
                 "reactivation_count": "ALTER TABLE tasks ADD COLUMN reactivation_count INT DEFAULT 0",
             }
 
-            for col, sql in migrations.items():
-                if col not in columns:
+            for col, sql in task_migrations.items():
+                if col not in task_columns:
                     conn.execute(sql)
                     print(f"📦 Migration: added {col} column to tasks")
 
+            # Stage 1: goal_id on memory_entries for goal-scoped retrieval.
+            # Nullable — existing memories have no goal provenance, and
+            # memories consolidated from cross-project context genuinely
+            # apply globally. The context builder treats NULL as "global"
+            # and pads goal-matched results with globals up to the limit.
+            cursor = conn.execute("PRAGMA table_info(memory_entries)")
+            mem_columns = {row["name"] for row in cursor.fetchall()}
+            mem_migrations = {
+                "goal_id": "ALTER TABLE memory_entries ADD COLUMN goal_id TEXT REFERENCES goals(id)",
+            }
+            for col, sql in mem_migrations.items():
+                if col not in mem_columns:
+                    conn.execute(sql)
+                    print(f"📦 Migration: added {col} column to memory_entries")
+
+            conn.commit()
+
+            # Stage 1: seed the migration sentinel goal and backfill any
+            # task whose goal_id is NULL. This is the application-level
+            # NOT-NULL enforcement. Schema-level NOT NULL is deferred to
+            # sub-stage 1a step 9 (after the construction pass has run).
+            conn.execute(
+                """INSERT OR IGNORE INTO goals (id, description, status, priority)
+                   VALUES (?, ?, 'active', -999)""",
+                (MIGRATION_DEFAULT_GOAL_ID,
+                 "Sentinel goal used during the Stage 1 goal-DAG migration. "
+                 "Tasks assigned to this goal are the queue for the construction "
+                 "pass. Remove once migration completes.")
+            )
+            backfill = conn.execute(
+                "UPDATE tasks SET goal_id = ? WHERE goal_id IS NULL",
+                (MIGRATION_DEFAULT_GOAL_ID,)
+            )
+            if backfill.rowcount:
+                print(f"📦 Migration: backfilled {backfill.rowcount} tasks to {MIGRATION_DEFAULT_GOAL_ID}")
             conn.commit()
 
             # Check if best_practices still exists (needs migration to memory_entries)
@@ -374,6 +418,19 @@ class MiniDatabase:
         print(f"[DB] Creating task {task_id} in {os.path.abspath(self.db_path)}")
         deps_json = json.dumps(dependencies or [])
 
+        # Stage 1: no task should exist without a goal. If the caller does
+        # not supply one, inherit from the parent; failing that, route to
+        # the migration sentinel so the construction pass picks it up.
+        # Schema-level NOT NULL ships in sub-stage 1a step 9.
+        if goal_id is None:
+            if parent_id:
+                parent = self.get_task(parent_id)
+                if parent and parent.get("goal_id"):
+                    goal_id = parent["goal_id"]
+            if goal_id is None:
+                print(f"⚠️  create_task({task_id}): no goal_id supplied and no parent goal; routing to {MIGRATION_DEFAULT_GOAL_ID}")
+                goal_id = MIGRATION_DEFAULT_GOAL_ID
+
         # If this is a retry, compute the attempt number
         attempt = 1
         if retry_of:
@@ -404,6 +461,27 @@ class MiniDatabase:
         with self._get_connection() as conn:
             conn.execute(query, (status, task_id))
             conn.commit()
+
+    def update_task_goal(self, task_id: str, goal_id: Optional[str]):
+        """Reassign a task to a different goal (or clear the link with None).
+
+        Used by the Stage 1 goal-DAG migration pass to assign existing tasks
+        to inferred goals, and by the ``link_current_project`` flag on
+        ``set_goal`` to attach the active root task to a newly-created goal.
+        Validates that the target goal exists (when not None) so we fail
+        loudly instead of leaving a dangling reference.
+        """
+        if goal_id is not None:
+            if self.get_goal(goal_id) is None:
+                raise ValueError(f"Cannot assign task {task_id} to nonexistent goal {goal_id}")
+        query = "UPDATE tasks SET goal_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+        with self._get_connection() as conn:
+            cursor = conn.execute(query, (goal_id, task_id))
+            conn.commit()
+        if cursor.rowcount == 0:
+            print(f"⚠️  update_task_goal: no task with id={task_id}")
+        else:
+            print(f"[DB] Task {task_id} goal_id -> {goal_id}")
 
     def update_task_result(
         self,
@@ -976,6 +1054,34 @@ class MiniDatabase:
             edges = [dict(row) for row in cursor.fetchall()]
 
         return {"goals": goals, "edges": edges}
+
+    def get_goal_lineage(self, goal_id: str, max_hops: int = 4) -> set:
+        """Return {goal_id} ∪ goals reachable outward via contributes_to/requires.
+
+        Used for goal-scoped memory retrieval: a memory tagged with any goal
+        in the lineage of the current task's goal is considered in-scope.
+        Excludes 'related' edges because 'related' is thematic, not a
+        structural ancestor relation. ``max_hops`` prevents runaway walks
+        on dense graphs; 4 is enough for any sane project tree.
+        """
+        if not goal_id:
+            return set()
+        lineage = {goal_id}
+        with self._get_connection() as conn:
+            cursor = conn.execute("""
+                WITH RECURSIVE lineage(id, depth) AS (
+                    SELECT ?, 0
+                    UNION
+                    SELECT e.to_goal, l.depth + 1
+                    FROM goal_edges e JOIN lineage l ON e.from_goal = l.id
+                    WHERE e.relation IN ('contributes_to', 'requires')
+                      AND l.depth < ?
+                )
+                SELECT DISTINCT id FROM lineage
+            """, (goal_id, max_hops))
+            for row in cursor.fetchall():
+                lineage.add(row["id"])
+        return lineage
 
     def get_actionable_goals(self) -> list[dict]:
         """Get goals that are active and have all 'requires' dependencies met."""

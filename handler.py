@@ -501,9 +501,10 @@ def _handle_set_goal(output, db, matrix, worker_runner, reviewer_runner, loader,
         
         # Link to current project if requested
         if output.link_current_project and active_root:
-            # Update the task to link to this goal
-            # Note: This would need a method in db to update goal_id
-            pass
+            try:
+                db.update_task_goal(active_root["id"], goal_id)
+            except Exception as e:
+                print(f"⚠️  Failed to link current project {active_root['id']} to goal {goal_id}: {e}")
         
         msg = f"🎯 Created goal: {goal_id}"
         # Use deduplication
