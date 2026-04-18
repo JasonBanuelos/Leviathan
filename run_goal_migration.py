@@ -1,0 +1,465 @@
+"""
+Goal DAG Migration Runner — Sub-stage 1a of Leviathan v2.3 Stage 1.
+
+Architecture: runner-builds-context, agent-emits-structured-action.
+Each cycle the runner queries the DB for a state header + task sample,
+passes it to the agent via run_single_turn, parses a MigrationAction
+Pydantic payload, and dispatches each operation against the DB.
+
+Two phases:
+  Phase 1 (goal_migration_phase_1) — create_goal + add_goal_edge.
+  Phase 2 (goal_migration_phase_2) — assign_task. May emit a
+    request_phase_1_reopen status, which flips the runner back to
+    Phase 1 for one more pass before resuming Phase 2.
+
+This is intentionally a one-off script. It is NOT part of the live
+cognitive loop. Run it once (or a few times if you want to iterate
+on the prompts) and then the pipeline can start normally.
+
+Usage:
+  python3 run_goal_migration.py              # auto: phase 1, then phase 2
+  python3 run_goal_migration.py --phase 1    # only phase 1
+  python3 run_goal_migration.py --phase 2    # only phase 2
+  python3 run_goal_migration.py --dry-run    # print ops without applying
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import time
+from typing import Literal, Optional, Union
+
+from pydantic import BaseModel, Field
+
+sys.stdout.reconfigure(line_buffering=True)
+sys.stderr.reconfigure(line_buffering=True)
+
+from db import MiniDatabase, MIGRATION_DEFAULT_GOAL_ID, make_id
+from prompt_loader import PromptLoader
+from agents import AgentRunner
+
+
+DB_PATH = os.environ.get("MINI_DB_PATH", "cognitive_run.db")
+PROMPTS_DIR = os.environ.get("MINI_PROMPTS_DIR", "prompts")
+
+PHASE1_CYCLE_CAP = 50
+PHASE2_CYCLE_CAP = 200
+PHASE1_MAX_NEW_GOALS = 3
+PHASE1_MAX_NEW_EDGES = 3
+PHASE2_MAX_ASSIGNS = 15
+SAMPLE_SIZE = 25
+REASONING_TAIL = 400
+
+
+# =====================================================================
+# Pydantic schemas for MigrationAction
+# =====================================================================
+
+class CreateGoalOp(BaseModel):
+    op: Literal["create_goal"]
+    goal_description: str
+    goal_priority: int = 0
+
+
+class AddGoalEdgeOp(BaseModel):
+    op: Literal["add_goal_edge"]
+    from_goal: str
+    to_goal: str
+    relation: Literal["contributes_to", "requires", "related"]
+
+
+class AssignTaskOp(BaseModel):
+    op: Literal["assign_task"]
+    task_id: str
+    goal_id: str
+
+
+MigrationOp = Union[CreateGoalOp, AddGoalEdgeOp, AssignTaskOp]
+
+
+class MigrationAction(BaseModel):
+    reasoning: str
+    operations: list[MigrationOp] = Field(default_factory=list)
+    status: Literal["continue", "done", "request_phase_1_reopen"] = "continue"
+    status_note: Optional[str] = None
+
+
+# =====================================================================
+# State-header + task-sample builders
+# =====================================================================
+
+def _list_real_goals(db: MiniDatabase) -> list[dict]:
+    """Every goal except the sentinel, ordered by priority desc then id."""
+    with db._get_connection() as conn:
+        cur = conn.execute(
+            """
+            SELECT id, description, priority, status
+            FROM goals
+            WHERE id != ?
+            ORDER BY priority DESC, id ASC
+            """,
+            (MIGRATION_DEFAULT_GOAL_ID,),
+        )
+        return [dict(r) for r in cur.fetchall()]
+
+
+def _count_edges(db: MiniDatabase) -> int:
+    with db._get_connection() as conn:
+        cur = conn.execute("SELECT COUNT(*) AS n FROM goal_edges")
+        return cur.fetchone()["n"]
+
+
+def _count_sentinel_tasks(db: MiniDatabase) -> int:
+    with db._get_connection() as conn:
+        cur = conn.execute(
+            "SELECT COUNT(*) AS n FROM tasks WHERE goal_id = ?",
+            (MIGRATION_DEFAULT_GOAL_ID,),
+        )
+        return cur.fetchone()["n"]
+
+
+def _sample_sentinel_tasks(db: MiniDatabase, limit: int) -> list[dict]:
+    """Random sample of sentinel tasks, annotated with parent goal_id."""
+    with db._get_connection() as conn:
+        cur = conn.execute(
+            """
+            SELECT
+                t.id,
+                t.goal AS goal_text,
+                t.domain,
+                t.status,
+                t.parent_id,
+                p.goal_id AS parent_goal_id,
+                p.goal   AS parent_goal_text
+            FROM tasks t
+            LEFT JOIN tasks p ON p.id = t.parent_id
+            WHERE t.goal_id = ?
+            ORDER BY RANDOM()
+            LIMIT ?
+            """,
+            (MIGRATION_DEFAULT_GOAL_ID, limit),
+        )
+        return [dict(r) for r in cur.fetchall()]
+
+
+def _format_goal_list(goals: list[dict]) -> str:
+    if not goals:
+        return "  (no real goals yet)"
+    lines = []
+    for g in goals:
+        desc = g["description"]
+        if len(desc) > 120:
+            desc = desc[:117] + "..."
+        lines.append(f"  - {g['id']} [p={g['priority']} {g['status']}]: {desc}")
+    return "\n".join(lines)
+
+
+def _format_task_sample(tasks: list[dict]) -> str:
+    if not tasks:
+        return "  (no sentinel tasks sampled)"
+    lines = []
+    for t in tasks:
+        goal_text = (t["goal_text"] or "").replace("\n", " ")
+        if len(goal_text) > 160:
+            goal_text = goal_text[:157] + "..."
+        parent_bits = ""
+        if t.get("parent_id"):
+            parent_bits = (
+                f" parent={t['parent_id']}"
+                f" parent_goal={t.get('parent_goal_id') or '-'}"
+            )
+        lines.append(
+            f"  - {t['id']} [{t.get('domain') or '-'}/{t.get('status') or '-'}]"
+            f"{parent_bits}: {goal_text}"
+        )
+    return "\n".join(lines)
+
+
+def _build_phase1_user_content(
+    db: MiniDatabase, prev_reasoning: str, cycle: int
+) -> str:
+    goals = _list_real_goals(db)
+    sample = _sample_sentinel_tasks(db, SAMPLE_SIZE)
+    return (
+        f"CYCLE {cycle} — PHASE 1 (create goals)\n"
+        f"============================================================\n"
+        f"STATE HEADER\n"
+        f"  real_goals: {len(goals)}\n"
+        f"  goal_edges: {_count_edges(db)}\n"
+        f"  tasks_on_sentinel: {_count_sentinel_tasks(db)}\n"
+        f"\n"
+        f"EXISTING GOALS\n{_format_goal_list(goals)}\n"
+        f"\n"
+        f"SAMPLE OF SENTINEL TASKS (goal_id = {MIGRATION_DEFAULT_GOAL_ID})\n"
+        f"{_format_task_sample(sample)}\n"
+        f"\n"
+        f"PREVIOUS CYCLE REASONING TAIL\n  {prev_reasoning or '(none)'}\n"
+        f"\n"
+        f"Emit a MigrationAction. Up to {PHASE1_MAX_NEW_GOALS} create_goal and "
+        f"{PHASE1_MAX_NEW_EDGES} add_goal_edge ops. Use NEW_GOAL_N to reference "
+        f"a goal created earlier in this same operations list."
+    )
+
+
+def _build_phase2_user_content(
+    db: MiniDatabase, prev_reasoning: str, cycle: int
+) -> str:
+    goals = _list_real_goals(db)
+    sample = _sample_sentinel_tasks(db, SAMPLE_SIZE)
+    return (
+        f"CYCLE {cycle} — PHASE 2 (assign tasks)\n"
+        f"============================================================\n"
+        f"STATE HEADER\n"
+        f"  real_goals: {len(goals)}\n"
+        f"  tasks_on_sentinel: {_count_sentinel_tasks(db)}\n"
+        f"\n"
+        f"EXISTING GOALS\n{_format_goal_list(goals)}\n"
+        f"\n"
+        f"SENTINEL TASKS TO ASSIGN\n{_format_task_sample(sample)}\n"
+        f"\n"
+        f"PREVIOUS CYCLE REASONING TAIL\n  {prev_reasoning or '(none)'}\n"
+        f"\n"
+        f"Emit a MigrationAction with up to {PHASE2_MAX_ASSIGNS} assign_task ops. "
+        f"Only assign_task is valid this phase. Set status='request_phase_1_reopen' "
+        f"if you find a cluster of tasks that no existing goal fits."
+    )
+
+
+# =====================================================================
+# NEW_GOAL_N resolution
+# =====================================================================
+
+def _resolve_new_goal_refs(ops: list[MigrationOp], new_goal_ids: list[str]) -> list[MigrationOp]:
+    """Replace NEW_GOAL_N tokens in add_goal_edge ops with real ids.
+
+    NEW_GOAL_1 = new_goal_ids[0], etc. Raises ValueError on an invalid index.
+    """
+    def resolve(token: str) -> str:
+        if not token.startswith("NEW_GOAL_"):
+            return token
+        try:
+            idx = int(token.split("_")[-1]) - 1
+        except ValueError as e:
+            raise ValueError(f"Malformed NEW_GOAL token: {token}") from e
+        if idx < 0 or idx >= len(new_goal_ids):
+            raise ValueError(
+                f"NEW_GOAL_{idx+1} references a goal not created this cycle "
+                f"(only {len(new_goal_ids)} new goals in this batch)"
+            )
+        return new_goal_ids[idx]
+
+    resolved: list[MigrationOp] = []
+    for op in ops:
+        if isinstance(op, AddGoalEdgeOp):
+            resolved.append(
+                AddGoalEdgeOp(
+                    op="add_goal_edge",
+                    from_goal=resolve(op.from_goal),
+                    to_goal=resolve(op.to_goal),
+                    relation=op.relation,
+                )
+            )
+        else:
+            resolved.append(op)
+    return resolved
+
+
+# =====================================================================
+# Operation dispatchers
+# =====================================================================
+
+def _apply_phase1(
+    db: MiniDatabase, action: MigrationAction, dry_run: bool
+) -> tuple[int, int, int]:
+    """Apply a Phase-1 MigrationAction. Returns (created_goals, created_edges, rejected)."""
+    created_goals = 0
+    created_edges = 0
+    rejected = 0
+    new_goal_ids: list[str] = []
+
+    # First pass: create_goal ops (so NEW_GOAL_N tokens are resolvable)
+    goal_ops = [o for o in action.operations if isinstance(o, CreateGoalOp)]
+    other_ops = [o for o in action.operations if not isinstance(o, CreateGoalOp)]
+
+    if len(goal_ops) > PHASE1_MAX_NEW_GOALS:
+        print(f"⚠️  Rejecting cycle: {len(goal_ops)} create_goal ops exceeds cap of {PHASE1_MAX_NEW_GOALS}")
+        return 0, 0, len(action.operations)
+
+    for op in goal_ops:
+        goal_id = make_id("goal")
+        if dry_run:
+            print(f"  [dry-run] create_goal({goal_id}, p={op.goal_priority}): {op.goal_description}")
+            new_goal_ids.append(goal_id)
+            created_goals += 1
+            continue
+        try:
+            db.create_goal(goal_id, op.goal_description, priority=op.goal_priority)
+            new_goal_ids.append(goal_id)
+            created_goals += 1
+        except Exception as e:
+            print(f"⚠️  create_goal failed: {e}")
+            rejected += 1
+
+    # Resolve NEW_GOAL_N references in edge ops
+    try:
+        resolved = _resolve_new_goal_refs(other_ops, new_goal_ids)
+    except ValueError as e:
+        print(f"⚠️  Edge resolution failed: {e}")
+        return created_goals, 0, rejected + len(other_ops)
+
+    edge_ops = [o for o in resolved if isinstance(o, AddGoalEdgeOp)]
+    if len(edge_ops) > PHASE1_MAX_NEW_EDGES:
+        print(f"⚠️  Dropping {len(edge_ops) - PHASE1_MAX_NEW_EDGES} edge ops (cap: {PHASE1_MAX_NEW_EDGES})")
+        edge_ops = edge_ops[:PHASE1_MAX_NEW_EDGES]
+
+    for op in edge_ops:
+        if dry_run:
+            print(f"  [dry-run] add_goal_edge({op.from_goal} --{op.relation}--> {op.to_goal})")
+            created_edges += 1
+            continue
+        try:
+            db.add_goal_edge(op.from_goal, op.to_goal, op.relation)
+            created_edges += 1
+        except Exception as e:
+            print(f"⚠️  add_goal_edge failed ({op.from_goal} -> {op.to_goal}): {e}")
+            rejected += 1
+
+    for op in resolved:
+        if not isinstance(op, AddGoalEdgeOp):
+            print(f"⚠️  Phase 1 rejects non-goal op: {op.op}")
+            rejected += 1
+
+    return created_goals, created_edges, rejected
+
+
+def _apply_phase2(
+    db: MiniDatabase, action: MigrationAction, dry_run: bool
+) -> tuple[int, int]:
+    """Apply a Phase-2 MigrationAction. Returns (assigned, rejected)."""
+    assigned = 0
+    rejected = 0
+
+    assign_ops = [o for o in action.operations if isinstance(o, AssignTaskOp)]
+    non_assign = [o for o in action.operations if not isinstance(o, AssignTaskOp)]
+
+    for op in non_assign:
+        print(f"⚠️  Phase 2 rejects non-assign op: {op.op}")
+        rejected += 1
+
+    if len(assign_ops) > PHASE2_MAX_ASSIGNS:
+        print(f"⚠️  Dropping {len(assign_ops) - PHASE2_MAX_ASSIGNS} assign ops (cap: {PHASE2_MAX_ASSIGNS})")
+        assign_ops = assign_ops[:PHASE2_MAX_ASSIGNS]
+
+    for op in assign_ops:
+        if op.goal_id == MIGRATION_DEFAULT_GOAL_ID:
+            print(f"⚠️  Refusing to assign task {op.task_id} to the sentinel goal")
+            rejected += 1
+            continue
+        if dry_run:
+            print(f"  [dry-run] assign_task({op.task_id} -> {op.goal_id})")
+            assigned += 1
+            continue
+        try:
+            db.update_task_goal(op.task_id, op.goal_id)
+            assigned += 1
+        except Exception as e:
+            print(f"⚠️  assign_task failed ({op.task_id} -> {op.goal_id}): {e}")
+            rejected += 1
+
+    return assigned, rejected
+
+
+# =====================================================================
+# Phase loops
+# =====================================================================
+
+def run_phase(
+    phase: Literal[1, 2],
+    db: MiniDatabase,
+    loader: PromptLoader,
+    dry_run: bool,
+) -> str:
+    """Run one phase to completion. Returns the terminal status."""
+    role = f"goal_migration_phase_{phase}"
+    cap = PHASE1_CYCLE_CAP if phase == 1 else PHASE2_CYCLE_CAP
+    build_ctx = _build_phase1_user_content if phase == 1 else _build_phase2_user_content
+    apply = _apply_phase1 if phase == 1 else _apply_phase2
+
+    agent = AgentRunner(role=role, prompt_loader=loader)
+    prev_reasoning = ""
+
+    for cycle in range(1, cap + 1):
+        print(f"\n=== Phase {phase} / cycle {cycle}/{cap} ===")
+        user_content = build_ctx(db, prev_reasoning, cycle)
+        parsed, raw = agent.run_single_turn(user_content, MigrationAction)
+        if parsed is None:
+            print(f"⚠️  Cycle {cycle}: parse failed. Raw head: {raw[:200]}")
+            continue
+
+        print(f"  reasoning: {parsed.reasoning[:300]}")
+        result = apply(db, parsed, dry_run)
+        if phase == 1:
+            g, e, r = result
+            print(f"  applied: goals={g} edges={e} rejected={r}")
+        else:
+            a, r = result
+            print(f"  applied: assigned={a} rejected={r}")
+
+        prev_reasoning = parsed.reasoning[-REASONING_TAIL:]
+
+        if parsed.status == "done":
+            print(f"✅ Phase {phase} done (cycle {cycle}): {parsed.status_note or ''}")
+            return "done"
+        if parsed.status == "request_phase_1_reopen":
+            print(f"↩️  Phase {phase} requested reopen: {parsed.status_note or ''}")
+            return "request_phase_1_reopen"
+
+    print(f"⚠️  Phase {phase} hit cycle cap ({cap}). Stopping.")
+    return "cap_hit"
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Goal DAG migration runner")
+    parser.add_argument("--phase", type=int, choices=[1, 2], default=None,
+                        help="Run only a specific phase. Default: run 1 then 2.")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="Print operations without applying to DB.")
+    parser.add_argument("--allow-reopen", action="store_true", default=True,
+                        help="Allow Phase 2 to trigger a single Phase 1 reopen pass (default: on).")
+    parser.add_argument("--no-reopen", dest="allow_reopen", action="store_false",
+                        help="Disable the Phase 1 reopen escape hatch.")
+    args = parser.parse_args()
+
+    print("🚀 Goal DAG migration starting...")
+    print(f"  DB:      {DB_PATH}")
+    print(f"  Prompts: {PROMPTS_DIR}")
+    print(f"  Dry run: {args.dry_run}")
+
+    db = MiniDatabase(DB_PATH)
+    loader = PromptLoader(PROMPTS_DIR)
+
+    start = _count_sentinel_tasks(db)
+    print(f"  Sentinel tasks at start: {start}")
+
+    phases_to_run: list[int] = [1, 2] if args.phase is None else [args.phase]
+    reopened_once = False
+
+    i = 0
+    while i < len(phases_to_run):
+        phase = phases_to_run[i]
+        status = run_phase(phase, db, loader, args.dry_run)
+        if status == "request_phase_1_reopen" and args.allow_reopen and not reopened_once:
+            print("↩️  Reopening Phase 1 for one pass, then resuming Phase 2.")
+            reopened_once = True
+            # Re-run phase 1, then phase 2 again
+            phases_to_run = phases_to_run[:i] + [1, 2] + phases_to_run[i+1:]
+        i += 1
+
+    end = _count_sentinel_tasks(db)
+    print(f"\n📦 Migration complete. Sentinel tasks: {start} → {end}")
+
+
+if __name__ == "__main__":
+    main()

@@ -718,7 +718,15 @@ def _run_brainstormer_cycle(
 
         root_id = make_id("task")
         try:
-            db.create_task(root_id, goal=root_goal, domain="general")
+            # If the brainstormer named a goal for this project, honor it;
+            # otherwise create_task routes to the sentinel goal (backfilled
+            # later by run_goal_migration.py).
+            db.create_task(
+                root_id,
+                goal=root_goal,
+                domain="general",
+                goal_id=getattr(bs_output, "goal_id", None),
+            )
             db.update_task_status(root_id, "active")
             print(f"📝 Created new project: {root_goal[:60]}")
         except Exception as e:
