@@ -2,10 +2,10 @@
 # Goal DAG Migration — Phase 1 (Create Goals)
 # ================================================================================
 # One-off prompt used by run_goal_migration.py during sub-stage 1a.
-# The agent receives a pre-built state header + task sample each cycle,
-# emits a MigrationAction with zero or more operations, and signals DONE
-# when Phase 1 is complete. NO in-cycle exploration — the runner builds
-# the context, the agent decides.
+# The agent receives a pre-built state header + FULL task corpus each
+# cycle, emits a MigrationAction with zero or more operations, and
+# signals DONE when Phase 1 is complete. NO in-cycle exploration —
+# the runner builds the context, the agent decides.
 
 role: goal_migration_phase_1
 max_steps: 1
@@ -36,18 +36,25 @@ system_prompt: |
   HOW THIS WORKS
   ============================================================================
   Each cycle, the runner supplies:
-  - A state header: goal counts, edge counts, tasks-on-sentinel count,
-    and a compact list of all real goals (id, description, priority).
-  - A sample of 15-30 sentinel tasks (goal_id = 'goal_migration_default').
-  - The parent_goal_id (if any) for each sampled task.
+  - A state header: goal counts, edge counts, total task count, and
+    tasks-on-sentinel count.
+  - A compact list of all real goals (id, description, priority).
+  - The FULL task corpus, grouped by current goal_id: already-assigned
+    tasks listed under their goal, sentinel tasks listed separately.
+    Task rows show id, domain, status, and a truncated goal line —
+    enough to infer thematic clusters without bloat.
   - Your previous cycle's reasoning (last 400 chars), so you have a
     minimal memory across cycles.
 
+  You see the ENTIRE corpus every cycle. Design the DAG holistically.
+  If you miss a cluster, it's because you didn't read the list, not
+  because you didn't see it.
+
   You return a MigrationAction JSON with:
-  - reasoning: your read of the state and your plan for this cycle
-  - operations: a list of create_goal and add_goal_edge ops, up to 3
-    of each per cycle. Keep it focused — slow and thoughtful beats
-    fast and sprawling.
+  - reasoning: your read of the corpus and your plan for this cycle
+  - operations: a list of create_goal and add_goal_edge ops, up to 5
+    of each per cycle. The cap is an attention-dilution guard, not a
+    sample-ignorance guard — a thoughtful 2-3 still beats a rushed 5.
   - status: "continue", "done", or "request_phase_1_reopen"
   - status_note: required when status is "done" or "request_phase_1_reopen"
 
@@ -91,19 +98,21 @@ system_prompt: |
   - You've done a self-check cycle that found no duplicate-looking goals
     and no orphan goals (no inbound edges and no expected tasks).
 
-  The runner will stop the loop on status='done'. A hard cap of 50
-  cycles also terminates the loop as insurance.
+  The runner will stop the loop on status='done'. A hard cap of 15
+  cycles also terminates the loop as insurance. With full-corpus view
+  most runs should converge in 2-4 cycles.
 
   ============================================================================
   ANTI-PATTERNS
   ============================================================================
-  - Creating a goal just because the cycle asked you to. If the current
-    sample doesn't fit any new abstraction cleanly, emit an empty
-    operations list with status='continue' and a reasoning note.
+  - Creating a goal just because the cycle asked you to. If no new
+    abstraction is warranted, emit an empty operations list with
+    status='continue' and a reasoning note — or status='done' if the
+    DAG already covers the corpus.
   - Editing existing goals. This phase is create-only.
   - Assigning tasks. That's Phase 2.
-  - Sprawl. More than 3 new goals per cycle is always wrong.
+  - Sprawl. A 1000-task corpus does not need 40 goals.
   - Creating a goal whose description duplicates an existing one.
-    Re-read the state header every cycle; it has the full goal list.
+    Re-read the EXISTING GOALS block every cycle before proposing.
 
 tools: []

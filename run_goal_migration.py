@@ -44,10 +44,12 @@ from agents import AgentRunner
 DB_PATH = os.environ.get("MINI_DB_PATH", "cognitive_run.db")
 PROMPTS_DIR = os.environ.get("MINI_PROMPTS_DIR", "prompts")
 
-PHASE1_CYCLE_CAP = 50
-PHASE1_MAX_NEW_GOALS = 3
-PHASE1_MAX_NEW_EDGES = 3
-SAMPLE_SIZE = 25
+PHASE1_CYCLE_CAP = 15
+PHASE1_MAX_NEW_GOALS = 5
+PHASE1_MAX_NEW_EDGES = 5
+SAMPLE_SIZE = 25  # Phase 2 only
+PHASE1_TASK_GOAL_CHARS = 80
+PHASE1_MAX_CORPUS_CHARS = 80_000  # soft guard; ~20K tokens
 # Phase 2 can assign every task it sees — don't starve a cycle that
 # already has all the context it needs.
 PHASE2_MAX_ASSIGNS = SAMPLE_SIZE
@@ -191,29 +193,88 @@ def _format_task_sample(tasks: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def _list_all_tasks_compact(db: MiniDatabase) -> list[dict]:
+    """Every task with {id, domain, status, goal_text, goal_id}. Root-first order."""
+    with db._get_connection() as conn:
+        cur = conn.execute(
+            """
+            SELECT id, domain, status, goal, goal_id, parent_id
+            FROM tasks
+            ORDER BY (parent_id IS NULL) DESC, goal_id, id
+            """
+        )
+        return [dict(r) for r in cur.fetchall()]
+
+
+def _format_phase1_corpus(tasks: list[dict]) -> tuple[str, bool]:
+    """Render the whole task corpus grouped by current goal_id. Returns
+    (rendered_text, was_truncated)."""
+    by_goal: dict[Optional[str], list[dict]] = {}
+    for t in tasks:
+        by_goal.setdefault(t.get("goal_id"), []).append(t)
+
+    def fmt_task(t: dict) -> str:
+        g = (t.get("goal") or "").replace("\n", " ").strip()
+        if len(g) > PHASE1_TASK_GOAL_CHARS:
+            g = g[: PHASE1_TASK_GOAL_CHARS - 3] + "..."
+        return f"    - {t['id']} [{t.get('domain') or '-'}/{t.get('status') or '-'}]: {g}"
+
+    sections: list[str] = []
+
+    assigned_ids = [gid for gid in by_goal.keys()
+                    if gid and gid != MIGRATION_DEFAULT_GOAL_ID]
+    if assigned_ids:
+        sections.append("ALREADY ASSIGNED (grouped by goal):")
+        for gid in sorted(assigned_ids):
+            sections.append(f"  {gid}:")
+            sections.extend(fmt_task(t) for t in by_goal[gid])
+
+    sentinel_tasks = by_goal.get(MIGRATION_DEFAULT_GOAL_ID, [])
+    if sentinel_tasks:
+        sections.append(f"\nUNASSIGNED (on sentinel, {len(sentinel_tasks)} tasks):")
+        sections.extend(fmt_task(t) for t in sentinel_tasks)
+
+    null_tasks = by_goal.get(None, [])
+    if null_tasks:
+        sections.append(f"\nNULL goal_id ({len(null_tasks)} tasks, should be backfilled):")
+        sections.extend(fmt_task(t) for t in null_tasks)
+
+    text = "\n".join(sections) if sections else "  (no tasks in DB)"
+    truncated = False
+    if len(text) > PHASE1_MAX_CORPUS_CHARS:
+        text = text[:PHASE1_MAX_CORPUS_CHARS] + "\n  ... [TRUNCATED — corpus exceeds soft cap]"
+        truncated = True
+    return text, truncated
+
+
 def _build_phase1_user_content(
     db: MiniDatabase, prev_reasoning: str, cycle: int
 ) -> str:
     goals = _list_real_goals(db)
-    sample = _sample_sentinel_tasks(db, SAMPLE_SIZE)
+    tasks = _list_all_tasks_compact(db)
+    corpus, truncated = _format_phase1_corpus(tasks)
+    trunc_note = " (truncated — treat as representative)" if truncated else ""
     return (
         f"CYCLE {cycle} — PHASE 1 (create goals)\n"
         f"============================================================\n"
         f"STATE HEADER\n"
         f"  real_goals: {len(goals)}\n"
         f"  goal_edges: {_count_edges(db)}\n"
+        f"  total_tasks: {len(tasks)}\n"
         f"  tasks_on_sentinel: {_count_sentinel_tasks(db)}\n"
         f"\n"
         f"EXISTING GOALS\n{_format_goal_list(goals)}\n"
         f"\n"
-        f"SAMPLE OF SENTINEL TASKS (goal_id = {MIGRATION_DEFAULT_GOAL_ID})\n"
-        f"{_format_task_sample(sample)}\n"
+        f"FULL TASK CORPUS{trunc_note}\n{corpus}\n"
         f"\n"
         f"PREVIOUS CYCLE REASONING TAIL\n  {prev_reasoning or '(none)'}\n"
         f"\n"
-        f"Emit a MigrationAction. Up to {PHASE1_MAX_NEW_GOALS} create_goal and "
-        f"{PHASE1_MAX_NEW_EDGES} add_goal_edge ops. Use NEW_GOAL_N to reference "
-        f"a goal created earlier in this same operations list."
+        f"You see the full corpus every cycle — design holistically. "
+        f"Emit a MigrationAction with up to {PHASE1_MAX_NEW_GOALS} create_goal "
+        f"and {PHASE1_MAX_NEW_EDGES} add_goal_edge ops. Use NEW_GOAL_N to "
+        f"reference a goal created earlier in the same operations list. Set "
+        f"status='done' once the DAG is coherent and every sentinel task "
+        f"plausibly fits somewhere — Phase 2 handles actual assignment."
     )
 
 
