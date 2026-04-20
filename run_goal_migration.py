@@ -45,12 +45,26 @@ DB_PATH = os.environ.get("MINI_DB_PATH", "cognitive_run.db")
 PROMPTS_DIR = os.environ.get("MINI_PROMPTS_DIR", "prompts")
 
 PHASE1_CYCLE_CAP = 50
-PHASE2_CYCLE_CAP = 200
 PHASE1_MAX_NEW_GOALS = 3
 PHASE1_MAX_NEW_EDGES = 3
-PHASE2_MAX_ASSIGNS = 15
 SAMPLE_SIZE = 25
+# Phase 2 can assign every task it sees — don't starve a cycle that
+# already has all the context it needs.
+PHASE2_MAX_ASSIGNS = SAMPLE_SIZE
+# Phase 2's cap is sized to the corpus: minimum cycles needed is
+# ceil(N / MAX_ASSIGNS); ×3 covers partial cycles, reopens, and
+# tasks the agent legitimately leaves for later. Floor at 50 so tiny
+# corpora still get a few attempts, cap at 500 as a runaway guard.
+PHASE2_CYCLE_MIN = 50
+PHASE2_CYCLE_MAX = 500
+PHASE2_HEADROOM = 3
 REASONING_TAIL = 400
+
+
+def _phase2_cycle_cap(initial_sentinel_count: int) -> int:
+    import math
+    needed = math.ceil(initial_sentinel_count / max(PHASE2_MAX_ASSIGNS, 1))
+    return max(PHASE2_CYCLE_MIN, min(PHASE2_CYCLE_MAX, needed * PHASE2_HEADROOM))
 
 
 # =====================================================================
@@ -383,7 +397,11 @@ def run_phase(
 ) -> str:
     """Run one phase to completion. Returns the terminal status."""
     role = f"goal_migration_phase_{phase}"
-    cap = PHASE1_CYCLE_CAP if phase == 1 else PHASE2_CYCLE_CAP
+    if phase == 1:
+        cap = PHASE1_CYCLE_CAP
+    else:
+        cap = _phase2_cycle_cap(_count_sentinel_tasks(db))
+        print(f"  Phase 2 cycle cap sized to corpus: {cap}")
     build_ctx = _build_phase1_user_content if phase == 1 else _build_phase2_user_content
     apply = _apply_phase1 if phase == 1 else _apply_phase2
 
