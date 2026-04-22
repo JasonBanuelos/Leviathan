@@ -11,3 +11,12 @@ matrix_store/
 slurm-*.out
 *.egg-info/
 .env
+
+# Runtime data directory — everything here is ephemeral (DB files,
+# FUSE-hidden artifacts, recovery dumps, snapshots). Keep the folder
+# tracked via .gitkeep but never commit contents.
+data/*
+!data/.gitkeep
+
+# FUSE filesystem artifacts (appear on some HPC mounts)
+.fuse_hidden*
