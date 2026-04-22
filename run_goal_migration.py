@@ -36,6 +36,29 @@ from pydantic import BaseModel, Field
 sys.stdout.reconfigure(line_buffering=True)
 sys.stderr.reconfigure(line_buffering=True)
 
+
+def _load_dotenv(path: str = ".env") -> None:
+    """Populate os.environ from a KEY=value file. Shell-exported vars win.
+    Silent no-op if the file is missing."""
+    if not os.path.isfile(path):
+        return
+    with open(path) as f:
+        for raw in f:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:]
+            if "=" not in line:
+                continue
+            key, _, val = line.partition("=")
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            os.environ.setdefault(key, val)
+
+
+_load_dotenv()
+
 from db import MiniDatabase, MIGRATION_DEFAULT_GOAL_ID, make_id
 from prompt_loader import PromptLoader
 from agents import AgentRunner
