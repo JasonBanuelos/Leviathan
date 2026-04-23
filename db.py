@@ -984,6 +984,70 @@ class MiniDatabase:
             )
             conn.commit()
 
+    def update_goal_description(self, goal_id: str, description: str):
+        if goal_id == MIGRATION_DEFAULT_GOAL_ID:
+            raise ValueError("Refusing to edit the sentinel goal")
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                "UPDATE goals SET description = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (description, goal_id)
+            )
+            if cur.rowcount == 0:
+                raise ValueError(f"No goal found with id {goal_id}")
+            conn.commit()
+        print(f"[DB] Updated goal {goal_id} description: {description[:60]}")
+
+    def bulk_reassign_tasks(self, from_goal: str, to_goal: str) -> int:
+        """Move every task on from_goal to to_goal. Returns rows affected."""
+        if from_goal == to_goal:
+            return 0
+        if to_goal == MIGRATION_DEFAULT_GOAL_ID:
+            raise ValueError("Refusing to reassign tasks to the sentinel goal")
+        with self._get_connection() as conn:
+            cur = conn.execute("SELECT 1 FROM goals WHERE id = ?", (to_goal,))
+            if cur.fetchone() is None:
+                raise ValueError(f"Target goal {to_goal} does not exist")
+            cur = conn.execute(
+                "UPDATE tasks SET goal_id = ? WHERE goal_id = ?",
+                (to_goal, from_goal),
+            )
+            conn.commit()
+            count = cur.rowcount
+        if count:
+            print(f"[DB] Reassigned {count} tasks from {from_goal} -> {to_goal}")
+        return count
+
+    def delete_goal(self, goal_id: str, force: bool = False) -> None:
+        """Delete a goal. Refuses if any task still references it (unless force).
+        Removes all incident edges either way."""
+        if goal_id == MIGRATION_DEFAULT_GOAL_ID:
+            raise ValueError("Refusing to delete the sentinel goal")
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                "SELECT COUNT(*) AS n FROM tasks WHERE goal_id = ?", (goal_id,)
+            )
+            n_tasks = cur.fetchone()["n"]
+            if n_tasks and not force:
+                raise ValueError(
+                    f"Cannot delete goal {goal_id}: {n_tasks} tasks still reference it"
+                )
+            conn.execute(
+                "DELETE FROM goal_edges WHERE from_goal = ? OR to_goal = ?",
+                (goal_id, goal_id),
+            )
+            conn.execute("DELETE FROM goals WHERE id = ?", (goal_id,))
+            conn.commit()
+        print(f"[DB] Deleted goal {goal_id} (tasks reassigned: {n_tasks if force else 0})")
+
+    def count_tasks_per_goal(self) -> dict[str, int]:
+        """Return {goal_id: task_count} for every goal that has tasks."""
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                "SELECT goal_id, COUNT(*) AS n FROM tasks "
+                "WHERE goal_id IS NOT NULL GROUP BY goal_id"
+            )
+            return {r["goal_id"]: r["n"] for r in cur.fetchall()}
+
     def add_goal_edge(self, from_goal: str, to_goal: str, relation: str):
         """Add a directed edge between goals. Checks for cycles before inserting."""
         if from_goal == to_goal:

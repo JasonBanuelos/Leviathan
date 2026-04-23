@@ -84,48 +84,48 @@ def _build_migration_client() -> OpenAI:
         )
     return OpenAI(api_key=api_key, base_url=base_url, timeout=MIGRATION_API_TIMEOUT)
 
-PHASE1_CYCLE_CAP = 15
-PHASE1_MAX_NEW_GOALS = 5
-PHASE1_MAX_NEW_EDGES = 5
-SAMPLE_SIZE = 25  # Phase 2 only
-PHASE1_TASK_GOAL_CHARS_MAX = 60
-PHASE1_TASK_GOAL_CHARS_MIN = 25
-PHASE1_TARGET_CORPUS_CHARS = 45_000  # aims ~12K tokens — fast round-trip
-PHASE1_MAX_CORPUS_CHARS = 60_000     # hard ceiling; truncates above this
-# Phase 1 shows a rotating slice of sentinel tasks per cycle so each
-# prompt stays small enough that VT's openresty proxy (60-120s cap)
-# doesn't 504. All already-assigned goals are shown every cycle, so
-# coverage accumulates — the agent never loses context about what it
-# has already built, only rotates through fresh sentinel clusters.
-PHASE1_SENTINEL_CHUNK_SIZE = 150
+# --- Design pass (chunked: design goals + assign that chunk's tasks) ---
+DESIGN_MAX_NEW_GOALS = 5
+DESIGN_MAX_NEW_EDGES = 5
+DESIGN_TASK_GOAL_CHARS_MAX = 60
+DESIGN_TASK_GOAL_CHARS_MIN = 25
+DESIGN_TARGET_CORPUS_CHARS = 45_000  # aims ~12K tokens — fast round-trip
+DESIGN_MAX_CORPUS_CHARS = 60_000     # hard ceiling; truncates above this
+# A rotating slice of sentinel tasks per cycle keeps each prompt small
+# enough that VT's openresty proxy (60-120s cap) doesn't 504. All
+# already-assigned goals are shown every cycle, so coverage accumulates.
+DESIGN_SENTINEL_CHUNK_SIZE = 100  # smaller than before — collapsed pass
+                                   # has more to do per cycle, less room
+                                   # for raw task text
+DESIGN_MIN_CYCLES = 5  # never run fewer than this even on tiny corpora
+DESIGN_MAX_CYCLES = 30  # runaway guard
+DESIGN_RETRY_HEADROOM = 1.3  # extra cycles beyond strict slice count
+                              # to absorb retries and uneven progress
 
+# --- Review pass (no tasks shown, agent refactors the DAG) ---
+REVIEW_CYCLE_CAP = 3
+REVIEW_MAX_OPS = 8
 
-def _adaptive_task_chars(n_tasks: int) -> int:
-    """Pick a per-task goal-text budget so the rendered corpus aims
-    near PHASE1_TARGET_CORPUS_CHARS. Returns MIN..MAX clamped."""
-    if n_tasks <= 0:
-        return PHASE1_TASK_GOAL_CHARS_MAX
-    overhead_per_row = 35  # id + [domain/status] brackets + punctuation
-    header_overhead = 3_000
-    budget = (PHASE1_TARGET_CORPUS_CHARS - header_overhead) // n_tasks - overhead_per_row
-    return max(PHASE1_TASK_GOAL_CHARS_MIN, min(PHASE1_TASK_GOAL_CHARS_MAX, budget))
-# Phase 2 can assign every task it sees — don't starve a cycle that
-# already has all the context it needs.
-PHASE2_MAX_ASSIGNS = SAMPLE_SIZE
-# Phase 2's cap is sized to the corpus: minimum cycles needed is
-# ceil(N / MAX_ASSIGNS); ×3 covers partial cycles, reopens, and
-# tasks the agent legitimately leaves for later. Floor at 50 so tiny
-# corpora still get a few attempts, cap at 500 as a runaway guard.
-PHASE2_CYCLE_MIN = 50
-PHASE2_CYCLE_MAX = 500
-PHASE2_HEADROOM = 3
 REASONING_TAIL = 400
 
 
-def _phase2_cycle_cap(initial_sentinel_count: int) -> int:
+def _design_cycle_count(sentinel_count: int) -> int:
     import math
-    needed = math.ceil(initial_sentinel_count / max(PHASE2_MAX_ASSIGNS, 1))
-    return max(PHASE2_CYCLE_MIN, min(PHASE2_CYCLE_MAX, needed * PHASE2_HEADROOM))
+    if sentinel_count <= 0:
+        return 0
+    n_slices = math.ceil(sentinel_count / DESIGN_SENTINEL_CHUNK_SIZE)
+    return max(DESIGN_MIN_CYCLES, min(DESIGN_MAX_CYCLES, int(n_slices * DESIGN_RETRY_HEADROOM)))
+
+
+def _adaptive_task_chars(n_tasks: int) -> int:
+    """Per-task goal-text budget so the rendered corpus aims near
+    DESIGN_TARGET_CORPUS_CHARS. Clamped to MIN..MAX."""
+    if n_tasks <= 0:
+        return DESIGN_TASK_GOAL_CHARS_MAX
+    overhead_per_row = 35  # id + [domain/status] brackets + punctuation
+    header_overhead = 3_000
+    budget = (DESIGN_TARGET_CORPUS_CHARS - header_overhead) // n_tasks - overhead_per_row
+    return max(DESIGN_TASK_GOAL_CHARS_MIN, min(DESIGN_TASK_GOAL_CHARS_MAX, budget))
 
 
 # =====================================================================
@@ -151,13 +151,42 @@ class AssignTaskOp(BaseModel):
     goal_id: str
 
 
-MigrationOp = Union[CreateGoalOp, AddGoalEdgeOp, AssignTaskOp]
+class MergeGoalsOp(BaseModel):
+    """Review-pass only: absorb from_goal's tasks/edges into to_goal, then delete from_goal."""
+    op: Literal["merge_goals"]
+    from_goal: str
+    to_goal: str
+    reason: str
+
+
+class DeleteGoalOp(BaseModel):
+    """Review-pass only: remove a goal that has no tasks (use merge_goals if it does)."""
+    op: Literal["delete_goal"]
+    goal_id: str
+    reason: str
+
+
+class UpdateGoalDescriptionOp(BaseModel):
+    """Review-pass only: rephrase a goal's description for clarity."""
+    op: Literal["update_goal_description"]
+    goal_id: str
+    new_description: str
+
+
+MigrationOp = Union[
+    CreateGoalOp,
+    AddGoalEdgeOp,
+    AssignTaskOp,
+    MergeGoalsOp,
+    DeleteGoalOp,
+    UpdateGoalDescriptionOp,
+]
 
 
 class MigrationAction(BaseModel):
     reasoning: str
     operations: list[MigrationOp] = Field(default_factory=list)
-    status: Literal["continue", "done", "request_phase_1_reopen"] = "continue"
+    status: Literal["continue", "done"] = "continue"
     status_note: Optional[str] = None
 
 
@@ -195,30 +224,6 @@ def _count_sentinel_tasks(db: MiniDatabase) -> int:
         return cur.fetchone()["n"]
 
 
-def _sample_sentinel_tasks(db: MiniDatabase, limit: int) -> list[dict]:
-    """Random sample of sentinel tasks, annotated with parent goal_id."""
-    with db._get_connection() as conn:
-        cur = conn.execute(
-            """
-            SELECT
-                t.id,
-                t.goal AS goal_text,
-                t.domain,
-                t.status,
-                t.parent_id,
-                p.goal_id AS parent_goal_id,
-                p.goal   AS parent_goal_text
-            FROM tasks t
-            LEFT JOIN tasks p ON p.id = t.parent_id
-            WHERE t.goal_id = ?
-            ORDER BY RANDOM()
-            LIMIT ?
-            """,
-            (MIGRATION_DEFAULT_GOAL_ID, limit),
-        )
-        return [dict(r) for r in cur.fetchall()]
-
-
 def _format_goal_list(goals: list[dict]) -> str:
     if not goals:
         return "  (no real goals yet)"
@@ -228,27 +233,6 @@ def _format_goal_list(goals: list[dict]) -> str:
         if len(desc) > 120:
             desc = desc[:117] + "..."
         lines.append(f"  - {g['id']} [p={g['priority']} {g['status']}]: {desc}")
-    return "\n".join(lines)
-
-
-def _format_task_sample(tasks: list[dict]) -> str:
-    if not tasks:
-        return "  (no sentinel tasks sampled)"
-    lines = []
-    for t in tasks:
-        goal_text = (t["goal_text"] or "").replace("\n", " ")
-        if len(goal_text) > 160:
-            goal_text = goal_text[:157] + "..."
-        parent_bits = ""
-        if t.get("parent_id"):
-            parent_bits = (
-                f" parent={t['parent_id']}"
-                f" parent_goal={t.get('parent_goal_id') or '-'}"
-            )
-        lines.append(
-            f"  - {t['id']} [{t.get('domain') or '-'}/{t.get('status') or '-'}]"
-            f"{parent_bits}: {goal_text}"
-        )
     return "\n".join(lines)
 
 
@@ -265,10 +249,10 @@ def _list_all_tasks_compact(db: MiniDatabase) -> list[dict]:
         return [dict(r) for r in cur.fetchall()]
 
 
-def _format_phase1_corpus(
+def _format_design_corpus(
     tasks: list[dict],
     sentinel_slice: Optional[tuple[int, int]] = None,
-) -> tuple[str, bool, int]:
+) -> tuple[str, bool, int, list[str]]:
     """Render the task corpus grouped by current goal_id.
 
     If sentinel_slice=(start, end) is provided, only that slice of
@@ -276,7 +260,9 @@ def _format_phase1_corpus(
     goals are always rendered in full so the agent sees its accumulated
     coverage.
 
-    Returns (rendered_text, was_truncated, per_task_char_budget).
+    Returns (rendered_text, was_truncated, per_task_char_budget,
+    sentinel_chunk_task_ids). The chunk-task-ids list is what the
+    runner expects the agent to assign this cycle.
     """
     by_goal: dict[Optional[str], list[dict]] = {}
     for t in tasks:
@@ -327,38 +313,41 @@ def _format_phase1_corpus(
 
     text = "\n".join(sections) if sections else "  (no tasks in DB)"
     truncated = False
-    if len(text) > PHASE1_MAX_CORPUS_CHARS:
-        text = text[:PHASE1_MAX_CORPUS_CHARS] + "\n  ... [TRUNCATED — corpus exceeds hard ceiling]"
+    if len(text) > DESIGN_MAX_CORPUS_CHARS:
+        text = text[:DESIGN_MAX_CORPUS_CHARS] + "\n  ... [TRUNCATED — corpus exceeds hard ceiling]"
         truncated = True
-    return text, truncated, task_chars
+    chunk_ids = [t["id"] for t in sentinel_shown]
+    return text, truncated, task_chars, chunk_ids
 
 
-def _build_phase1_user_content(
+def _build_design_user_content(
     db: MiniDatabase, prev_reasoning: str, cycle: int
-) -> str:
+) -> tuple[str, list[str]]:
+    """Build the design-pass prompt and return (user_content, chunk_task_ids).
+    The runner uses chunk_task_ids to verify which tasks the agent must
+    address this cycle."""
     goals = _list_real_goals(db)
     tasks = _list_all_tasks_compact(db)
     sentinel_total = sum(1 for t in tasks if t.get("goal_id") == MIGRATION_DEFAULT_GOAL_ID)
 
-    # Rotate through sentinel tasks across cycles. Cycle 1 shows slice 0,
-    # cycle 2 shows slice 1, ... wrapping around at the end.
-    if PHASE1_SENTINEL_CHUNK_SIZE and sentinel_total > PHASE1_SENTINEL_CHUNK_SIZE:
-        n_slices = (sentinel_total + PHASE1_SENTINEL_CHUNK_SIZE - 1) // PHASE1_SENTINEL_CHUNK_SIZE
+    if DESIGN_SENTINEL_CHUNK_SIZE and sentinel_total > DESIGN_SENTINEL_CHUNK_SIZE:
+        n_slices = (sentinel_total + DESIGN_SENTINEL_CHUNK_SIZE - 1) // DESIGN_SENTINEL_CHUNK_SIZE
         slice_idx = (cycle - 1) % n_slices
-        start = slice_idx * PHASE1_SENTINEL_CHUNK_SIZE
-        end = min(start + PHASE1_SENTINEL_CHUNK_SIZE, sentinel_total)
+        start = slice_idx * DESIGN_SENTINEL_CHUNK_SIZE
+        end = min(start + DESIGN_SENTINEL_CHUNK_SIZE, sentinel_total)
         sentinel_slice = (start, end)
         slice_note = f"slice {slice_idx + 1}/{n_slices} (tasks {start}-{end-1})"
     else:
         sentinel_slice = None
         slice_note = "full sentinel set"
 
-    corpus, truncated, task_chars = _format_phase1_corpus(tasks, sentinel_slice)
+    corpus, truncated, task_chars, chunk_ids = _format_design_corpus(tasks, sentinel_slice)
     trunc_note = " (truncated — treat as representative)" if truncated else ""
-    print(f"  Phase 1 corpus: {slice_note}, "
-          f"per-task budget={task_chars} chars, total={len(corpus)} chars")
-    return (
-        f"CYCLE {cycle} — PHASE 1 (create goals)\n"
+    print(f"  Design corpus: {slice_note}, "
+          f"per-task budget={task_chars} chars, total={len(corpus)} chars, "
+          f"chunk={len(chunk_ids)} tasks to assign")
+    user_content = (
+        f"CYCLE {cycle} — DESIGN PASS (create goals + assign this slice)\n"
         f"============================================================\n"
         f"STATE HEADER\n"
         f"  real_goals: {len(goals)}\n"
@@ -366,6 +355,7 @@ def _build_phase1_user_content(
         f"  total_tasks: {len(tasks)}\n"
         f"  tasks_on_sentinel: {sentinel_total}\n"
         f"  showing: {slice_note}\n"
+        f"  chunk_size: {len(chunk_ids)} tasks to assign this cycle\n"
         f"\n"
         f"EXISTING GOALS\n{_format_goal_list(goals)}\n"
         f"\n"
@@ -373,39 +363,98 @@ def _build_phase1_user_content(
         f"\n"
         f"PREVIOUS CYCLE REASONING TAIL\n  {prev_reasoning or '(none)'}\n"
         f"\n"
-        f"This cycle shows a rotating slice of sentinel tasks; all goals "
-        f"you've already created are shown in full above. Across cycles "
-        f"the slice rotates through the entire sentinel set. Emit a "
-        f"MigrationAction with up to {PHASE1_MAX_NEW_GOALS} create_goal "
-        f"and {PHASE1_MAX_NEW_EDGES} add_goal_edge ops. Use NEW_GOAL_N to "
-        f"reference a goal created earlier in the same operations list. "
-        f"Set status='done' only after you've seen every slice at least "
-        f"once and every sentinel task plausibly fits somewhere — Phase 2 "
-        f"handles actual assignment."
+        f"DO TWO THINGS THIS CYCLE:\n"
+        f"  1. Create any new goals/edges this slice's themes demand. Up to "
+        f"{DESIGN_MAX_NEW_GOALS} create_goal and {DESIGN_MAX_NEW_EDGES} "
+        f"add_goal_edge ops. Use NEW_GOAL_N to reference a goal created "
+        f"earlier in the same operations list (incl. for assign_task ops).\n"
+        f"  2. Assign EVERY task in the current slice to a real goal — "
+        f"either an existing one shown above or one you create this cycle. "
+        f"Skip a task only if it genuinely fits no goal; the next cycle "
+        f"will see it again. There are {len(chunk_ids)} tasks in this slice.\n"
+        f"\n"
+        f"Across cycles the slice rotates through the full sentinel set. "
+        f"Set status='done' only after every slice has been processed and "
+        f"the goal list is coherent."
     )
+    return user_content, chunk_ids
 
 
-def _build_phase2_user_content(
+def _format_review_dag(db: MiniDatabase) -> str:
+    """Render the DAG for the review pass: every goal with task counts,
+    every edge. No task text — focus is structural critique."""
+    goals = _list_real_goals(db)
+    counts = db.count_tasks_per_goal()
+    lines = ["GOALS (id, priority, status, task_count, description):"]
+    for g in goals:
+        n = counts.get(g["id"], 0)
+        desc = g["description"]
+        if len(desc) > 200:
+            desc = desc[:197] + "..."
+        lines.append(
+            f"  - {g['id']} [p={g['priority']} {g['status']} tasks={n}]: {desc}"
+        )
+
+    with db._get_connection() as conn:
+        cur = conn.execute(
+            "SELECT from_goal, to_goal, relation FROM goal_edges "
+            "ORDER BY from_goal, to_goal"
+        )
+        edges = [dict(r) for r in cur.fetchall()]
+    if edges:
+        lines.append("")
+        lines.append("EDGES (from --relation--> to):")
+        for e in edges:
+            lines.append(f"  - {e['from_goal']} --{e['relation']}--> {e['to_goal']}")
+    else:
+        lines.append("")
+        lines.append("EDGES: (none)")
+
+    sentinel_count = _count_sentinel_tasks(db)
+    lines.append("")
+    lines.append(f"REMAINING ON SENTINEL: {sentinel_count} tasks")
+    if sentinel_count:
+        lines.append(
+            "  (these are tasks the design pass could not place; they will "
+            "stay on the sentinel unless the review surfaces a gap.)"
+        )
+    return "\n".join(lines)
+
+
+def _build_review_user_content(
     db: MiniDatabase, prev_reasoning: str, cycle: int
 ) -> str:
-    goals = _list_real_goals(db)
-    sample = _sample_sentinel_tasks(db, SAMPLE_SIZE)
+    dag = _format_review_dag(db)
     return (
-        f"CYCLE {cycle} — PHASE 2 (assign tasks)\n"
+        f"CYCLE {cycle}/{REVIEW_CYCLE_CAP} — REVIEW PASS (refactor the DAG)\n"
         f"============================================================\n"
-        f"STATE HEADER\n"
-        f"  real_goals: {len(goals)}\n"
-        f"  tasks_on_sentinel: {_count_sentinel_tasks(db)}\n"
+        f"The design pass is complete. Step back and audit the DAG you built.\n"
+        f"You see the goals + edges + per-goal task counts only — no task\n"
+        f"text. The job is structural critique, not assignment.\n"
         f"\n"
-        f"EXISTING GOALS\n{_format_goal_list(goals)}\n"
-        f"\n"
-        f"SENTINEL TASKS TO ASSIGN\n{_format_task_sample(sample)}\n"
+        f"{dag}\n"
         f"\n"
         f"PREVIOUS CYCLE REASONING TAIL\n  {prev_reasoning or '(none)'}\n"
         f"\n"
-        f"Emit a MigrationAction with up to {PHASE2_MAX_ASSIGNS} assign_task ops. "
-        f"Only assign_task is valid this phase. Set status='request_phase_1_reopen' "
-        f"if you find a cluster of tasks that no existing goal fits."
+        f"VALID OPERATIONS THIS PASS:\n"
+        f"  - merge_goals(from_goal, to_goal, reason): when two goals are\n"
+        f"    semantic duplicates or one is strictly subsumed by another.\n"
+        f"    Tasks/edges from from_goal move to to_goal, then from_goal\n"
+        f"    is deleted.\n"
+        f"  - delete_goal(goal_id, reason): only for goals with zero tasks.\n"
+        f"    Use when a goal turned out to be unnecessary.\n"
+        f"  - update_goal_description(goal_id, new_description): rephrase\n"
+        f"    a goal for clarity. Don't change its meaning, just sharpen it.\n"
+        f"  - add_goal_edge(from, to, relation): if you spot missing\n"
+        f"    structural relationships during the audit.\n"
+        f"\n"
+        f"create_goal and assign_task are NOT valid here — design pass is\n"
+        f"closed. Up to {REVIEW_MAX_OPS} ops total per cycle.\n"
+        f"\n"
+        f"Set status='done' when the DAG is internally clean (no obvious\n"
+        f"duplicates, no orphans, descriptions are sharp). If everything\n"
+        f"looks fine on cycle 1, status='done' immediately is the right\n"
+        f"answer."
     )
 
 
@@ -443,6 +492,14 @@ def _resolve_new_goal_refs(ops: list[MigrationOp], new_goal_ids: list[str]) -> l
                     relation=op.relation,
                 )
             )
+        elif isinstance(op, AssignTaskOp):
+            resolved.append(
+                AssignTaskOp(
+                    op="assign_task",
+                    task_id=op.task_id,
+                    goal_id=resolve(op.goal_id),
+                )
+            )
         else:
             resolved.append(op)
     return resolved
@@ -452,177 +509,271 @@ def _resolve_new_goal_refs(ops: list[MigrationOp], new_goal_ids: list[str]) -> l
 # Operation dispatchers
 # =====================================================================
 
-def _apply_phase1(
-    db: MiniDatabase, action: MigrationAction, dry_run: bool
-) -> tuple[int, int, int]:
-    """Apply a Phase-1 MigrationAction. Returns (created_goals, created_edges, rejected)."""
-    created_goals = 0
-    created_edges = 0
-    rejected = 0
+def _apply_design_cycle(
+    db: MiniDatabase,
+    action: MigrationAction,
+    dry_run: bool,
+    expected_chunk_ids: list[str],
+) -> dict:
+    """Apply a design-pass MigrationAction.
+
+    Order matters: create_goal first (so NEW_GOAL_N is resolvable), then
+    add_goal_edge, then assign_task. Returns a stats dict.
+    """
+    stats = {"goals": 0, "edges": 0, "assigned": 0, "rejected": 0}
     new_goal_ids: list[str] = []
 
-    # First pass: create_goal ops (so NEW_GOAL_N tokens are resolvable)
     goal_ops = [o for o in action.operations if isinstance(o, CreateGoalOp)]
     other_ops = [o for o in action.operations if not isinstance(o, CreateGoalOp)]
 
-    if len(goal_ops) > PHASE1_MAX_NEW_GOALS:
-        print(f"⚠️  Rejecting cycle: {len(goal_ops)} create_goal ops exceeds cap of {PHASE1_MAX_NEW_GOALS}")
-        return 0, 0, len(action.operations)
+    if len(goal_ops) > DESIGN_MAX_NEW_GOALS:
+        print(f"⚠️  Trimming {len(goal_ops) - DESIGN_MAX_NEW_GOALS} create_goal ops (cap: {DESIGN_MAX_NEW_GOALS})")
+        stats["rejected"] += len(goal_ops) - DESIGN_MAX_NEW_GOALS
+        goal_ops = goal_ops[:DESIGN_MAX_NEW_GOALS]
 
     for op in goal_ops:
         goal_id = make_id("goal")
         if dry_run:
             print(f"  [dry-run] create_goal({goal_id}, p={op.goal_priority}): {op.goal_description}")
             new_goal_ids.append(goal_id)
-            created_goals += 1
+            stats["goals"] += 1
             continue
         try:
             db.create_goal(goal_id, op.goal_description, priority=op.goal_priority)
             new_goal_ids.append(goal_id)
-            created_goals += 1
+            stats["goals"] += 1
         except Exception as e:
             print(f"⚠️  create_goal failed: {e}")
-            rejected += 1
+            stats["rejected"] += 1
 
-    # Resolve NEW_GOAL_N references in edge ops
     try:
         resolved = _resolve_new_goal_refs(other_ops, new_goal_ids)
     except ValueError as e:
-        print(f"⚠️  Edge resolution failed: {e}")
-        return created_goals, 0, rejected + len(other_ops)
+        print(f"⚠️  NEW_GOAL_N resolution failed: {e}")
+        stats["rejected"] += len(other_ops)
+        return stats
 
     edge_ops = [o for o in resolved if isinstance(o, AddGoalEdgeOp)]
-    if len(edge_ops) > PHASE1_MAX_NEW_EDGES:
-        print(f"⚠️  Dropping {len(edge_ops) - PHASE1_MAX_NEW_EDGES} edge ops (cap: {PHASE1_MAX_NEW_EDGES})")
-        edge_ops = edge_ops[:PHASE1_MAX_NEW_EDGES]
+    assign_ops = [o for o in resolved if isinstance(o, AssignTaskOp)]
+    bad_ops = [o for o in resolved
+               if not isinstance(o, (AddGoalEdgeOp, AssignTaskOp))]
+
+    for op in bad_ops:
+        print(f"⚠️  Design pass rejects op type: {op.op}")
+        stats["rejected"] += 1
+
+    if len(edge_ops) > DESIGN_MAX_NEW_EDGES:
+        print(f"⚠️  Trimming {len(edge_ops) - DESIGN_MAX_NEW_EDGES} edge ops (cap: {DESIGN_MAX_NEW_EDGES})")
+        stats["rejected"] += len(edge_ops) - DESIGN_MAX_NEW_EDGES
+        edge_ops = edge_ops[:DESIGN_MAX_NEW_EDGES]
 
     for op in edge_ops:
         if dry_run:
             print(f"  [dry-run] add_goal_edge({op.from_goal} --{op.relation}--> {op.to_goal})")
-            created_edges += 1
+            stats["edges"] += 1
             continue
         try:
             db.add_goal_edge(op.from_goal, op.to_goal, op.relation)
-            created_edges += 1
+            stats["edges"] += 1
         except Exception as e:
             print(f"⚠️  add_goal_edge failed ({op.from_goal} -> {op.to_goal}): {e}")
-            rejected += 1
+            stats["rejected"] += 1
 
-    for op in resolved:
-        if not isinstance(op, AddGoalEdgeOp):
-            print(f"⚠️  Phase 1 rejects non-goal op: {op.op}")
-            rejected += 1
-
-    return created_goals, created_edges, rejected
-
-
-def _apply_phase2(
-    db: MiniDatabase, action: MigrationAction, dry_run: bool
-) -> tuple[int, int]:
-    """Apply a Phase-2 MigrationAction. Returns (assigned, rejected)."""
-    assigned = 0
-    rejected = 0
-
-    assign_ops = [o for o in action.operations if isinstance(o, AssignTaskOp)]
-    non_assign = [o for o in action.operations if not isinstance(o, AssignTaskOp)]
-
-    for op in non_assign:
-        print(f"⚠️  Phase 2 rejects non-assign op: {op.op}")
-        rejected += 1
-
-    if len(assign_ops) > PHASE2_MAX_ASSIGNS:
-        print(f"⚠️  Dropping {len(assign_ops) - PHASE2_MAX_ASSIGNS} assign ops (cap: {PHASE2_MAX_ASSIGNS})")
-        assign_ops = assign_ops[:PHASE2_MAX_ASSIGNS]
-
+    expected_set = set(expected_chunk_ids)
     for op in assign_ops:
         if op.goal_id == MIGRATION_DEFAULT_GOAL_ID:
-            print(f"⚠️  Refusing to assign task {op.task_id} to the sentinel goal")
-            rejected += 1
+            print(f"⚠️  Refusing assign_task({op.task_id} -> sentinel)")
+            stats["rejected"] += 1
             continue
+        if expected_set and op.task_id not in expected_set:
+            print(f"⚠️  assign_task({op.task_id}) — task not in this slice; applying anyway")
         if dry_run:
             print(f"  [dry-run] assign_task({op.task_id} -> {op.goal_id})")
-            assigned += 1
+            stats["assigned"] += 1
             continue
         try:
             db.update_task_goal(op.task_id, op.goal_id)
-            assigned += 1
+            stats["assigned"] += 1
         except Exception as e:
             print(f"⚠️  assign_task failed ({op.task_id} -> {op.goal_id}): {e}")
-            rejected += 1
+            stats["rejected"] += 1
 
-    return assigned, rejected
+    placed = sum(1 for op in assign_ops if op.task_id in expected_set)
+    skipped = max(0, len(expected_chunk_ids) - placed)
+    if skipped:
+        print(f"  ℹ️  {skipped}/{len(expected_chunk_ids)} slice tasks left for a later cycle")
+
+    return stats
+
+
+def _apply_review_cycle(
+    db: MiniDatabase, action: MigrationAction, dry_run: bool
+) -> dict:
+    """Apply a review-pass MigrationAction.
+
+    Valid ops: merge_goals, delete_goal, update_goal_description, add_goal_edge.
+    Anything else is rejected.
+    """
+    stats = {"merged": 0, "deleted": 0, "updated": 0, "edges": 0, "rejected": 0}
+    ops = action.operations
+    if len(ops) > REVIEW_MAX_OPS:
+        print(f"⚠️  Trimming {len(ops) - REVIEW_MAX_OPS} ops (cap: {REVIEW_MAX_OPS})")
+        stats["rejected"] += len(ops) - REVIEW_MAX_OPS
+        ops = ops[:REVIEW_MAX_OPS]
+
+    for op in ops:
+        if isinstance(op, MergeGoalsOp):
+            if dry_run:
+                print(f"  [dry-run] merge_goals({op.from_goal} -> {op.to_goal}): {op.reason}")
+                stats["merged"] += 1
+                continue
+            try:
+                db.bulk_reassign_tasks(op.from_goal, op.to_goal)
+                with db._get_connection() as conn:
+                    conn.execute(
+                        "UPDATE goal_edges SET from_goal = ? "
+                        "WHERE from_goal = ? AND to_goal != ?",
+                        (op.to_goal, op.from_goal, op.to_goal),
+                    )
+                    conn.execute(
+                        "UPDATE OR IGNORE goal_edges SET to_goal = ? "
+                        "WHERE to_goal = ? AND from_goal != ?",
+                        (op.to_goal, op.from_goal, op.to_goal),
+                    )
+                    conn.commit()
+                db.delete_goal(op.from_goal, force=False)
+                stats["merged"] += 1
+            except Exception as e:
+                print(f"⚠️  merge_goals failed ({op.from_goal} -> {op.to_goal}): {e}")
+                stats["rejected"] += 1
+        elif isinstance(op, DeleteGoalOp):
+            if dry_run:
+                print(f"  [dry-run] delete_goal({op.goal_id}): {op.reason}")
+                stats["deleted"] += 1
+                continue
+            try:
+                db.delete_goal(op.goal_id, force=False)
+                stats["deleted"] += 1
+            except Exception as e:
+                print(f"⚠️  delete_goal failed ({op.goal_id}): {e}")
+                stats["rejected"] += 1
+        elif isinstance(op, UpdateGoalDescriptionOp):
+            if dry_run:
+                print(f"  [dry-run] update_goal_description({op.goal_id}): {op.new_description[:60]}")
+                stats["updated"] += 1
+                continue
+            try:
+                db.update_goal_description(op.goal_id, op.new_description)
+                stats["updated"] += 1
+            except Exception as e:
+                print(f"⚠️  update_goal_description failed ({op.goal_id}): {e}")
+                stats["rejected"] += 1
+        elif isinstance(op, AddGoalEdgeOp):
+            if dry_run:
+                print(f"  [dry-run] add_goal_edge({op.from_goal} --{op.relation}--> {op.to_goal})")
+                stats["edges"] += 1
+                continue
+            try:
+                db.add_goal_edge(op.from_goal, op.to_goal, op.relation)
+                stats["edges"] += 1
+            except Exception as e:
+                print(f"⚠️  add_goal_edge failed ({op.from_goal} -> {op.to_goal}): {e}")
+                stats["rejected"] += 1
+        else:
+            print(f"⚠️  Review pass rejects op type: {op.op}")
+            stats["rejected"] += 1
+
+    return stats
 
 
 # =====================================================================
-# Phase loops
+# Pass loops
 # =====================================================================
 
-def run_phase(
-    phase: Literal[1, 2],
+def run_design_pass(
     db: MiniDatabase,
     loader: PromptLoader,
     dry_run: bool,
     client: Optional[OpenAI] = None,
 ) -> str:
-    """Run one phase to completion. Returns the terminal status."""
-    role = f"goal_migration_phase_{phase}"
-    if phase == 1:
-        cap = PHASE1_CYCLE_CAP
-    else:
-        cap = _phase2_cycle_cap(_count_sentinel_tasks(db))
-        print(f"  Phase 2 cycle cap sized to corpus: {cap}")
-    build_ctx = _build_phase1_user_content if phase == 1 else _build_phase2_user_content
-    apply = _apply_phase1 if phase == 1 else _apply_phase2
+    """Run the design pass: rotating slices, each cycle creates needed
+    goals/edges and assigns the slice's tasks. Returns terminal status."""
+    sentinel_count = _count_sentinel_tasks(db)
+    cap = _design_cycle_count(sentinel_count)
+    print(f"  Design pass cap sized to corpus ({sentinel_count} sentinel): {cap} cycles")
 
-    agent = AgentRunner(role=role, prompt_loader=loader, client=client)
+    agent = AgentRunner(role="goal_migration_design", prompt_loader=loader, client=client)
     prev_reasoning = ""
 
     for cycle in range(1, cap + 1):
-        print(f"\n=== Phase {phase} / cycle {cycle}/{cap} ===")
-        user_content = build_ctx(db, prev_reasoning, cycle)
+        print(f"\n=== Design / cycle {cycle}/{cap} ===")
+        user_content, chunk_ids = _build_design_user_content(db, prev_reasoning, cycle)
         parsed, raw = agent.run_single_turn(user_content, MigrationAction)
         if parsed is None:
             print(f"⚠️  Cycle {cycle}: parse failed. Raw head: {raw[:200]}")
             continue
 
         print(f"  reasoning: {parsed.reasoning[:300]}")
-        result = apply(db, parsed, dry_run)
-        if phase == 1:
-            g, e, r = result
-            print(f"  applied: goals={g} edges={e} rejected={r}")
-        else:
-            a, r = result
-            print(f"  applied: assigned={a} rejected={r}")
-
+        stats = _apply_design_cycle(db, parsed, dry_run, chunk_ids)
+        print(f"  applied: goals={stats['goals']} edges={stats['edges']} "
+              f"assigned={stats['assigned']} rejected={stats['rejected']}")
         prev_reasoning = parsed.reasoning[-REASONING_TAIL:]
 
         if parsed.status == "done":
-            print(f"✅ Phase {phase} done (cycle {cycle}): {parsed.status_note or ''}")
+            print(f"✅ Design pass done (cycle {cycle}): {parsed.status_note or ''}")
             return "done"
-        if parsed.status == "request_phase_1_reopen":
-            print(f"↩️  Phase {phase} requested reopen: {parsed.status_note or ''}")
-            return "request_phase_1_reopen"
 
-    print(f"⚠️  Phase {phase} hit cycle cap ({cap}). Stopping.")
+    print(f"⚠️  Design pass hit cycle cap ({cap}). Stopping.")
+    return "cap_hit"
+
+
+def run_review_pass(
+    db: MiniDatabase,
+    loader: PromptLoader,
+    dry_run: bool,
+    client: Optional[OpenAI] = None,
+) -> str:
+    """Run the review pass: agent sees the DAG (no tasks), proposes
+    refactors. Up to REVIEW_CYCLE_CAP cycles."""
+    agent = AgentRunner(role="goal_migration_review", prompt_loader=loader, client=client)
+    prev_reasoning = ""
+
+    for cycle in range(1, REVIEW_CYCLE_CAP + 1):
+        print(f"\n=== Review / cycle {cycle}/{REVIEW_CYCLE_CAP} ===")
+        user_content = _build_review_user_content(db, prev_reasoning, cycle)
+        parsed, raw = agent.run_single_turn(user_content, MigrationAction)
+        if parsed is None:
+            print(f"⚠️  Cycle {cycle}: parse failed. Raw head: {raw[:200]}")
+            continue
+
+        print(f"  reasoning: {parsed.reasoning[:300]}")
+        stats = _apply_review_cycle(db, parsed, dry_run)
+        print(f"  applied: merged={stats['merged']} deleted={stats['deleted']} "
+              f"updated={stats['updated']} edges={stats['edges']} "
+              f"rejected={stats['rejected']}")
+        prev_reasoning = parsed.reasoning[-REASONING_TAIL:]
+
+        if parsed.status == "done":
+            print(f"✅ Review pass done (cycle {cycle}): {parsed.status_note or ''}")
+            return "done"
+
+    print(f"  Review pass hit cycle cap ({REVIEW_CYCLE_CAP}).")
     return "cap_hit"
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Goal DAG migration runner")
-    parser.add_argument("--phase", type=int, choices=[1, 2], default=None,
-                        help="Run only a specific phase. Default: run 1 then 2.")
+    parser = argparse.ArgumentParser(description="Goal DAG migration runner (design + review)")
+    parser.add_argument("--pass", dest="which_pass", choices=["design", "review", "both"],
+                        default="both", help="Which pass to run. Default: both.")
     parser.add_argument("--dry-run", action="store_true",
                         help="Print operations without applying to DB.")
-    parser.add_argument("--allow-reopen", action="store_true", default=True,
-                        help="Allow Phase 2 to trigger a single Phase 1 reopen pass (default: on).")
-    parser.add_argument("--no-reopen", dest="allow_reopen", action="store_false",
-                        help="Disable the Phase 1 reopen escape hatch.")
     args = parser.parse_args()
 
     print("🚀 Goal DAG migration starting...")
     print(f"  DB:      {DB_PATH}")
     print(f"  Prompts: {PROMPTS_DIR}")
     print(f"  Dry run: {args.dry_run}")
+    print(f"  Pass:    {args.which_pass}")
 
     db = MiniDatabase(DB_PATH)
     loader = PromptLoader(PROMPTS_DIR)
@@ -632,22 +783,17 @@ def main():
     start = _count_sentinel_tasks(db)
     print(f"  Sentinel tasks at start: {start}")
 
-    phases_to_run: list[int] = [1, 2] if args.phase is None else [args.phase]
-    reopened_once = False
+    if args.which_pass in ("design", "both"):
+        run_design_pass(db, loader, args.dry_run, client=client)
 
-    i = 0
-    while i < len(phases_to_run):
-        phase = phases_to_run[i]
-        status = run_phase(phase, db, loader, args.dry_run, client=client)
-        if status == "request_phase_1_reopen" and args.allow_reopen and not reopened_once:
-            print("↩️  Reopening Phase 1 for one pass, then resuming Phase 2.")
-            reopened_once = True
-            # Re-run phase 1, then phase 2 again
-            phases_to_run = phases_to_run[:i] + [1, 2] + phases_to_run[i+1:]
-        i += 1
+    if args.which_pass in ("review", "both"):
+        run_review_pass(db, loader, args.dry_run, client=client)
 
     end = _count_sentinel_tasks(db)
-    print(f"\n📦 Migration complete. Sentinel tasks: {start} → {end}")
+    final_goals = len(_list_real_goals(db))
+    print(f"\n📦 Migration complete.")
+    print(f"   Sentinel tasks: {start} → {end}")
+    print(f"   Real goals:     {final_goals}")
 
 
 if __name__ == "__main__":
