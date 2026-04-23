@@ -64,7 +64,7 @@ from prompt_loader import PromptLoader
 from agents import AgentRunner
 
 
-DB_PATH = os.environ.get("MINI_DB_PATH", "cognitive_run.db")
+DB_PATH = os.environ.get("MINI_DB_PATH", "data/cognitive_run.db")
 PROMPTS_DIR = os.environ.get("MINI_PROMPTS_DIR", "prompts")
 
 PHASE1_CYCLE_CAP = 15
