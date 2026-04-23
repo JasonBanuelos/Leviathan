@@ -94,11 +94,15 @@ DESIGN_MAX_CORPUS_CHARS = 60_000     # hard ceiling; truncates above this
 # A rotating slice of sentinel tasks per cycle keeps each prompt small
 # enough that VT's openresty proxy (60-120s cap) doesn't 504. All
 # already-assigned goals are shown every cycle, so coverage accumulates.
-DESIGN_SENTINEL_CHUNK_SIZE = 100  # smaller than before — collapsed pass
-                                   # has more to do per cycle, less room
-                                   # for raw task text
+DESIGN_SENTINEL_CHUNK_SIZE = 30  # smaller than Phase 1's 150 because
+                                  # each cycle now ALSO emits up to one
+                                  # assign_task per slice task. K2.6
+                                  # reasoning cost scales with output
+                                  # decision count, so keeping the slice
+                                  # small keeps each cycle under the
+                                  # proxy's timeout ceiling.
 DESIGN_MIN_CYCLES = 5  # never run fewer than this even on tiny corpora
-DESIGN_MAX_CYCLES = 30  # runaway guard
+DESIGN_MAX_CYCLES = 50  # runaway guard (was 30, bumped for smaller chunks)
 DESIGN_RETRY_HEADROOM = 1.3  # extra cycles beyond strict slice count
                               # to absorb retries and uneven progress
 
