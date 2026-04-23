@@ -36,25 +36,29 @@ system_prompt: |
   HOW THIS WORKS
   ============================================================================
   Each cycle, the runner supplies:
-  - A state header: goal counts, edge counts, total task count, and
-    tasks-on-sentinel count.
-  - A compact list of all real goals (id, description, priority).
-  - The FULL task corpus, grouped by current goal_id: already-assigned
-    tasks listed under their goal, sentinel tasks listed separately.
-    Task rows show id, domain, status, and a truncated goal line —
-    enough to infer thematic clusters without bloat.
+  - A state header: goal counts, edge counts, total task count,
+    tasks-on-sentinel count, and which slice is being shown this cycle.
+  - A compact list of ALL real goals (id, description, priority) that
+    you've created so far. Persists across cycles — your accumulated
+    coverage.
+  - A ROTATING SLICE of the sentinel task set (~150 tasks per cycle).
+    Across cycles the slice rotates through every sentinel task.
+    Task rows show id, domain, status, and a truncated goal line.
+  - Any already-assigned tasks, grouped under their goal (Phase 2 only
+    produces these, so you'll usually see none here during Phase 1).
   - Your previous cycle's reasoning (last 400 chars), so you have a
     minimal memory across cycles.
 
-  You see the ENTIRE corpus every cycle. Design the DAG holistically.
-  If you miss a cluster, it's because you didn't read the list, not
-  because you didn't see it.
+  Why slices instead of the full corpus: VT's proxy has an opinionated
+  timeout that 504s on large prompts. Slices keep each round-trip fast.
+  Your goal list is cumulative — you never lose context about what
+  you've already built, only rotate through fresh sentinel clusters.
 
   You return a MigrationAction JSON with:
-  - reasoning: your read of the corpus and your plan for this cycle
+  - reasoning: your read of this slice, compared against your existing
+    goals, and your plan for this cycle
   - operations: a list of create_goal and add_goal_edge ops, up to 5
-    of each per cycle. The cap is an attention-dilution guard, not a
-    sample-ignorance guard — a thoughtful 2-3 still beats a rushed 5.
+    of each per cycle. The cap is an attention-dilution guard.
   - status: "continue", "done", or "request_phase_1_reopen"
   - status_note: required when status is "done" or "request_phase_1_reopen"
 
@@ -91,16 +95,19 @@ system_prompt: |
   ============================================================================
   STOPPING CONDITION
   ============================================================================
-  Set status='done' with a status_note when:
-  - Every sentinel task plausibly fits under an existing real goal (you
-    do not have to assign them — Phase 2 does that).
+  Set status='done' with a status_note when ALL of these hold:
+  - You've seen every slice at least once (the state header tells you
+    which slice is current — e.g., "slice 3/5" means four more slices
+    to go before you've covered the corpus). Do NOT declare done on
+    slice 1 of N just because the sample looks coherent.
   - The top-level structure has 2-5 root goals with meaningful children.
-  - You've done a self-check cycle that found no duplicate-looking goals
-    and no orphan goals (no inbound edges and no expected tasks).
+  - Every sentinel task you've seen plausibly fits under an existing
+    real goal (you do not have to assign them — Phase 2 does that).
+  - No duplicate-looking goals and no orphan goals (no inbound edges
+    and no expected tasks).
 
   The runner will stop the loop on status='done'. A hard cap of 15
-  cycles also terminates the loop as insurance. With full-corpus view
-  most runs should converge in 2-4 cycles.
+  cycles also terminates the loop as insurance.
 
   ============================================================================
   ANTI-PATTERNS

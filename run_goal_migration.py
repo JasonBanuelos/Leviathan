@@ -92,6 +92,12 @@ PHASE1_TASK_GOAL_CHARS_MAX = 60
 PHASE1_TASK_GOAL_CHARS_MIN = 25
 PHASE1_TARGET_CORPUS_CHARS = 45_000  # aims ~12K tokens — fast round-trip
 PHASE1_MAX_CORPUS_CHARS = 60_000     # hard ceiling; truncates above this
+# Phase 1 shows a rotating slice of sentinel tasks per cycle so each
+# prompt stays small enough that VT's openresty proxy (60-120s cap)
+# doesn't 504. All already-assigned goals are shown every cycle, so
+# coverage accumulates — the agent never loses context about what it
+# has already built, only rotates through fresh sentinel clusters.
+PHASE1_SENTINEL_CHUNK_SIZE = 150
 
 
 def _adaptive_task_chars(n_tasks: int) -> int:
@@ -259,14 +265,33 @@ def _list_all_tasks_compact(db: MiniDatabase) -> list[dict]:
         return [dict(r) for r in cur.fetchall()]
 
 
-def _format_phase1_corpus(tasks: list[dict]) -> tuple[str, bool, int]:
-    """Render the whole task corpus grouped by current goal_id. Returns
-    (rendered_text, was_truncated, per_task_char_budget)."""
+def _format_phase1_corpus(
+    tasks: list[dict],
+    sentinel_slice: Optional[tuple[int, int]] = None,
+) -> tuple[str, bool, int]:
+    """Render the task corpus grouped by current goal_id.
+
+    If sentinel_slice=(start, end) is provided, only that slice of
+    sentinel tasks is rendered (rotating chunk). All already-assigned
+    goals are always rendered in full so the agent sees its accumulated
+    coverage.
+
+    Returns (rendered_text, was_truncated, per_task_char_budget).
+    """
     by_goal: dict[Optional[str], list[dict]] = {}
     for t in tasks:
         by_goal.setdefault(t.get("goal_id"), []).append(t)
 
-    task_chars = _adaptive_task_chars(len(tasks))
+    all_sentinel = by_goal.get(MIGRATION_DEFAULT_GOAL_ID, [])
+    if sentinel_slice is not None:
+        start, end = sentinel_slice
+        sentinel_shown = all_sentinel[start:end]
+    else:
+        sentinel_shown = all_sentinel
+
+    # Budget based on what's actually being rendered, not the full corpus.
+    rendered_count = len(tasks) - len(all_sentinel) + len(sentinel_shown)
+    task_chars = _adaptive_task_chars(rendered_count)
 
     def fmt_task(t: dict) -> str:
         g = (t.get("goal") or "").replace("\n", " ").strip()
@@ -284,10 +309,16 @@ def _format_phase1_corpus(tasks: list[dict]) -> tuple[str, bool, int]:
             sections.append(f"  {gid}:")
             sections.extend(fmt_task(t) for t in by_goal[gid])
 
-    sentinel_tasks = by_goal.get(MIGRATION_DEFAULT_GOAL_ID, [])
-    if sentinel_tasks:
-        sections.append(f"\nUNASSIGNED (on sentinel, {len(sentinel_tasks)} tasks):")
-        sections.extend(fmt_task(t) for t in sentinel_tasks)
+    if sentinel_shown:
+        if sentinel_slice is not None:
+            start, end = sentinel_slice
+            sections.append(
+                f"\nSENTINEL SLICE [{start}:{end}] of {len(all_sentinel)} "
+                f"({len(sentinel_shown)} tasks this cycle):"
+            )
+        else:
+            sections.append(f"\nUNASSIGNED (on sentinel, {len(sentinel_shown)} tasks):")
+        sections.extend(fmt_task(t) for t in sentinel_shown)
 
     null_tasks = by_goal.get(None, [])
     if null_tasks:
@@ -307,9 +338,24 @@ def _build_phase1_user_content(
 ) -> str:
     goals = _list_real_goals(db)
     tasks = _list_all_tasks_compact(db)
-    corpus, truncated, task_chars = _format_phase1_corpus(tasks)
+    sentinel_total = sum(1 for t in tasks if t.get("goal_id") == MIGRATION_DEFAULT_GOAL_ID)
+
+    # Rotate through sentinel tasks across cycles. Cycle 1 shows slice 0,
+    # cycle 2 shows slice 1, ... wrapping around at the end.
+    if PHASE1_SENTINEL_CHUNK_SIZE and sentinel_total > PHASE1_SENTINEL_CHUNK_SIZE:
+        n_slices = (sentinel_total + PHASE1_SENTINEL_CHUNK_SIZE - 1) // PHASE1_SENTINEL_CHUNK_SIZE
+        slice_idx = (cycle - 1) % n_slices
+        start = slice_idx * PHASE1_SENTINEL_CHUNK_SIZE
+        end = min(start + PHASE1_SENTINEL_CHUNK_SIZE, sentinel_total)
+        sentinel_slice = (start, end)
+        slice_note = f"slice {slice_idx + 1}/{n_slices} (tasks {start}-{end-1})"
+    else:
+        sentinel_slice = None
+        slice_note = "full sentinel set"
+
+    corpus, truncated, task_chars = _format_phase1_corpus(tasks, sentinel_slice)
     trunc_note = " (truncated — treat as representative)" if truncated else ""
-    print(f"  Phase 1 corpus: {len(tasks)} tasks, "
+    print(f"  Phase 1 corpus: {slice_note}, "
           f"per-task budget={task_chars} chars, total={len(corpus)} chars")
     return (
         f"CYCLE {cycle} — PHASE 1 (create goals)\n"
@@ -318,20 +364,24 @@ def _build_phase1_user_content(
         f"  real_goals: {len(goals)}\n"
         f"  goal_edges: {_count_edges(db)}\n"
         f"  total_tasks: {len(tasks)}\n"
-        f"  tasks_on_sentinel: {_count_sentinel_tasks(db)}\n"
+        f"  tasks_on_sentinel: {sentinel_total}\n"
+        f"  showing: {slice_note}\n"
         f"\n"
         f"EXISTING GOALS\n{_format_goal_list(goals)}\n"
         f"\n"
-        f"FULL TASK CORPUS{trunc_note}\n{corpus}\n"
+        f"TASK CORPUS{trunc_note}\n{corpus}\n"
         f"\n"
         f"PREVIOUS CYCLE REASONING TAIL\n  {prev_reasoning or '(none)'}\n"
         f"\n"
-        f"You see the full corpus every cycle — design holistically. "
-        f"Emit a MigrationAction with up to {PHASE1_MAX_NEW_GOALS} create_goal "
+        f"This cycle shows a rotating slice of sentinel tasks; all goals "
+        f"you've already created are shown in full above. Across cycles "
+        f"the slice rotates through the entire sentinel set. Emit a "
+        f"MigrationAction with up to {PHASE1_MAX_NEW_GOALS} create_goal "
         f"and {PHASE1_MAX_NEW_EDGES} add_goal_edge ops. Use NEW_GOAL_N to "
-        f"reference a goal created earlier in the same operations list. Set "
-        f"status='done' once the DAG is coherent and every sentinel task "
-        f"plausibly fits somewhere — Phase 2 handles actual assignment."
+        f"reference a goal created earlier in the same operations list. "
+        f"Set status='done' only after you've seen every slice at least "
+        f"once and every sentinel task plausibly fits somewhere — Phase 2 "
+        f"handles actual assignment."
     )
 
 
