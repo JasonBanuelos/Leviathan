@@ -61,18 +61,48 @@ _load_dotenv()
 
 from db import MiniDatabase, MIGRATION_DEFAULT_GOAL_ID, make_id
 from prompt_loader import PromptLoader
-from agents import AgentRunner
+from agents import AgentRunner, get_model_name
+
+from openai import OpenAI
 
 
 DB_PATH = os.environ.get("MINI_DB_PATH", "data/cognitive_run.db")
 PROMPTS_DIR = os.environ.get("MINI_PROMPTS_DIR", "prompts")
 
+# Migration prompts are bigger than the live pipeline's — corpus dumps
+# can approach 20K input tokens, and Kimi via VT's proxy can take a few
+# minutes to return. Use a dedicated long-timeout client.
+MIGRATION_API_TIMEOUT = 900.0  # 15 minutes
+
+
+def _build_migration_client() -> OpenAI:
+    api_key = os.environ.get("MINI_VT_API_KEY")
+    base_url = os.environ.get("MINI_VT_BASE_URL", "https://llm-api.arc.vt.edu/api/v1")
+    if not api_key:
+        raise EnvironmentError(
+            "MINI_VT_API_KEY not set — check .env or shell environment."
+        )
+    return OpenAI(api_key=api_key, base_url=base_url, timeout=MIGRATION_API_TIMEOUT)
+
 PHASE1_CYCLE_CAP = 15
 PHASE1_MAX_NEW_GOALS = 5
 PHASE1_MAX_NEW_EDGES = 5
 SAMPLE_SIZE = 25  # Phase 2 only
-PHASE1_TASK_GOAL_CHARS = 80
-PHASE1_MAX_CORPUS_CHARS = 80_000  # soft guard; ~20K tokens
+PHASE1_TASK_GOAL_CHARS_MAX = 60
+PHASE1_TASK_GOAL_CHARS_MIN = 25
+PHASE1_TARGET_CORPUS_CHARS = 45_000  # aims ~12K tokens — fast round-trip
+PHASE1_MAX_CORPUS_CHARS = 60_000     # hard ceiling; truncates above this
+
+
+def _adaptive_task_chars(n_tasks: int) -> int:
+    """Pick a per-task goal-text budget so the rendered corpus aims
+    near PHASE1_TARGET_CORPUS_CHARS. Returns MIN..MAX clamped."""
+    if n_tasks <= 0:
+        return PHASE1_TASK_GOAL_CHARS_MAX
+    overhead_per_row = 35  # id + [domain/status] brackets + punctuation
+    header_overhead = 3_000
+    budget = (PHASE1_TARGET_CORPUS_CHARS - header_overhead) // n_tasks - overhead_per_row
+    return max(PHASE1_TASK_GOAL_CHARS_MIN, min(PHASE1_TASK_GOAL_CHARS_MAX, budget))
 # Phase 2 can assign every task it sees — don't starve a cycle that
 # already has all the context it needs.
 PHASE2_MAX_ASSIGNS = SAMPLE_SIZE
@@ -229,17 +259,19 @@ def _list_all_tasks_compact(db: MiniDatabase) -> list[dict]:
         return [dict(r) for r in cur.fetchall()]
 
 
-def _format_phase1_corpus(tasks: list[dict]) -> tuple[str, bool]:
+def _format_phase1_corpus(tasks: list[dict]) -> tuple[str, bool, int]:
     """Render the whole task corpus grouped by current goal_id. Returns
-    (rendered_text, was_truncated)."""
+    (rendered_text, was_truncated, per_task_char_budget)."""
     by_goal: dict[Optional[str], list[dict]] = {}
     for t in tasks:
         by_goal.setdefault(t.get("goal_id"), []).append(t)
 
+    task_chars = _adaptive_task_chars(len(tasks))
+
     def fmt_task(t: dict) -> str:
         g = (t.get("goal") or "").replace("\n", " ").strip()
-        if len(g) > PHASE1_TASK_GOAL_CHARS:
-            g = g[: PHASE1_TASK_GOAL_CHARS - 3] + "..."
+        if len(g) > task_chars:
+            g = g[: max(task_chars - 3, 1)] + "..."
         return f"    - {t['id']} [{t.get('domain') or '-'}/{t.get('status') or '-'}]: {g}"
 
     sections: list[str] = []
@@ -265,9 +297,9 @@ def _format_phase1_corpus(tasks: list[dict]) -> tuple[str, bool]:
     text = "\n".join(sections) if sections else "  (no tasks in DB)"
     truncated = False
     if len(text) > PHASE1_MAX_CORPUS_CHARS:
-        text = text[:PHASE1_MAX_CORPUS_CHARS] + "\n  ... [TRUNCATED — corpus exceeds soft cap]"
+        text = text[:PHASE1_MAX_CORPUS_CHARS] + "\n  ... [TRUNCATED — corpus exceeds hard ceiling]"
         truncated = True
-    return text, truncated
+    return text, truncated, task_chars
 
 
 def _build_phase1_user_content(
@@ -275,8 +307,10 @@ def _build_phase1_user_content(
 ) -> str:
     goals = _list_real_goals(db)
     tasks = _list_all_tasks_compact(db)
-    corpus, truncated = _format_phase1_corpus(tasks)
+    corpus, truncated, task_chars = _format_phase1_corpus(tasks)
     trunc_note = " (truncated — treat as representative)" if truncated else ""
+    print(f"  Phase 1 corpus: {len(tasks)} tasks, "
+          f"per-task budget={task_chars} chars, total={len(corpus)} chars")
     return (
         f"CYCLE {cycle} — PHASE 1 (create goals)\n"
         f"============================================================\n"
@@ -478,6 +512,7 @@ def run_phase(
     db: MiniDatabase,
     loader: PromptLoader,
     dry_run: bool,
+    client: Optional[OpenAI] = None,
 ) -> str:
     """Run one phase to completion. Returns the terminal status."""
     role = f"goal_migration_phase_{phase}"
@@ -489,7 +524,7 @@ def run_phase(
     build_ctx = _build_phase1_user_content if phase == 1 else _build_phase2_user_content
     apply = _apply_phase1 if phase == 1 else _apply_phase2
 
-    agent = AgentRunner(role=role, prompt_loader=loader)
+    agent = AgentRunner(role=role, prompt_loader=loader, client=client)
     prev_reasoning = ""
 
     for cycle in range(1, cap + 1):
@@ -541,6 +576,8 @@ def main():
 
     db = MiniDatabase(DB_PATH)
     loader = PromptLoader(PROMPTS_DIR)
+    client = _build_migration_client()
+    print(f"  API timeout: {MIGRATION_API_TIMEOUT:.0f}s")
 
     start = _count_sentinel_tasks(db)
     print(f"  Sentinel tasks at start: {start}")
@@ -551,7 +588,7 @@ def main():
     i = 0
     while i < len(phases_to_run):
         phase = phases_to_run[i]
-        status = run_phase(phase, db, loader, args.dry_run)
+        status = run_phase(phase, db, loader, args.dry_run, client=client)
         if status == "request_phase_1_reopen" and args.allow_reopen and not reopened_once:
             print("↩️  Reopening Phase 1 for one pass, then resuming Phase 2.")
             reopened_once = True
