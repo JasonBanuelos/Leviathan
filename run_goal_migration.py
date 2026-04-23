@@ -84,27 +84,28 @@ def _build_migration_client() -> OpenAI:
         )
     return OpenAI(api_key=api_key, base_url=base_url, timeout=MIGRATION_API_TIMEOUT)
 
-# --- Design pass (chunked: design goals + assign that chunk's tasks) ---
+# --- Design pass (rotating slices, goals + edges ONLY, no assignments) ---
 DESIGN_MAX_NEW_GOALS = 5
 DESIGN_MAX_NEW_EDGES = 5
 DESIGN_TASK_GOAL_CHARS_MAX = 60
 DESIGN_TASK_GOAL_CHARS_MIN = 25
-DESIGN_TARGET_CORPUS_CHARS = 45_000  # aims ~12K tokens — fast round-trip
-DESIGN_MAX_CORPUS_CHARS = 60_000     # hard ceiling; truncates above this
-# A rotating slice of sentinel tasks per cycle keeps each prompt small
-# enough that VT's openresty proxy (60-120s cap) doesn't 504. All
-# already-assigned goals are shown every cycle, so coverage accumulates.
-DESIGN_SENTINEL_CHUNK_SIZE = 30  # smaller than Phase 1's 150 because
-                                  # each cycle now ALSO emits up to one
-                                  # assign_task per slice task. K2.6
-                                  # reasoning cost scales with output
-                                  # decision count, so keeping the slice
-                                  # small keeps each cycle under the
-                                  # proxy's timeout ceiling.
-DESIGN_MIN_CYCLES = 5  # never run fewer than this even on tiny corpora
-DESIGN_MAX_CYCLES = 50  # runaway guard (was 30, bumped for smaller chunks)
-DESIGN_RETRY_HEADROOM = 1.3  # extra cycles beyond strict slice count
-                              # to absorb retries and uneven progress
+DESIGN_TARGET_CORPUS_CHARS = 45_000
+DESIGN_MAX_CORPUS_CHARS = 60_000
+# No assignments in this pass, so slices can be larger — more thematic
+# signal per cycle without blowing up output size.
+DESIGN_SENTINEL_CHUNK_SIZE = 120
+DESIGN_MIN_CYCLES = 5
+DESIGN_MAX_CYCLES = 20
+
+# --- Assign pass (rotating slices, assignments ONLY, stable DAG) ---
+# One op per task, so chunk size directly caps output decision count.
+# K2.6 handled ~25-30 assignments per call in earlier runs without
+# hitting the proxy's ~17-20 min ceiling.
+ASSIGN_CHUNK_SIZE = 30
+ASSIGN_MIN_CYCLES = 5
+ASSIGN_MAX_CYCLES = 60
+ASSIGN_RETRY_HEADROOM = 1.5  # extra cycles so tasks skipped once get
+                              # another look as the slice rotates.
 
 # --- Review pass (no tasks shown, agent refactors the DAG) ---
 REVIEW_CYCLE_CAP = 3
@@ -118,7 +119,15 @@ def _design_cycle_count(sentinel_count: int) -> int:
     if sentinel_count <= 0:
         return 0
     n_slices = math.ceil(sentinel_count / DESIGN_SENTINEL_CHUNK_SIZE)
-    return max(DESIGN_MIN_CYCLES, min(DESIGN_MAX_CYCLES, int(n_slices * DESIGN_RETRY_HEADROOM)))
+    return max(DESIGN_MIN_CYCLES, min(DESIGN_MAX_CYCLES, int(n_slices * 1.2)))
+
+
+def _assign_cycle_count(sentinel_count: int) -> int:
+    import math
+    if sentinel_count <= 0:
+        return 0
+    n_slices = math.ceil(sentinel_count / ASSIGN_CHUNK_SIZE)
+    return max(ASSIGN_MIN_CYCLES, min(ASSIGN_MAX_CYCLES, int(n_slices * ASSIGN_RETRY_HEADROOM)))
 
 
 def _adaptive_task_chars(n_tasks: int) -> int:
@@ -256,7 +265,7 @@ def _list_all_tasks_compact(db: MiniDatabase) -> list[dict]:
 def _format_design_corpus(
     tasks: list[dict],
     sentinel_slice: Optional[tuple[int, int]] = None,
-) -> tuple[str, bool, int, list[str]]:
+) -> tuple[str, bool, int]:
     """Render the task corpus grouped by current goal_id.
 
     If sentinel_slice=(start, end) is provided, only that slice of
@@ -264,9 +273,7 @@ def _format_design_corpus(
     goals are always rendered in full so the agent sees its accumulated
     coverage.
 
-    Returns (rendered_text, was_truncated, per_task_char_budget,
-    sentinel_chunk_task_ids). The chunk-task-ids list is what the
-    runner expects the agent to assign this cycle.
+    Returns (rendered_text, was_truncated, per_task_char_budget).
     """
     by_goal: dict[Optional[str], list[dict]] = {}
     for t in tasks:
@@ -320,17 +327,20 @@ def _format_design_corpus(
     if len(text) > DESIGN_MAX_CORPUS_CHARS:
         text = text[:DESIGN_MAX_CORPUS_CHARS] + "\n  ... [TRUNCATED — corpus exceeds hard ceiling]"
         truncated = True
-    chunk_ids = [t["id"] for t in sentinel_shown]
-    return text, truncated, task_chars, chunk_ids
+    return text, truncated, task_chars
 
 
 def _build_design_user_content(
-    db: MiniDatabase, prev_reasoning: str, cycle: int
-) -> tuple[str, list[str]]:
-    """Build the design-pass prompt and return (user_content, chunk_task_ids).
-    The runner uses chunk_task_ids to verify which tasks the agent must
-    address this cycle."""
+    db: MiniDatabase,
+    prev_reasoning: str,
+    cycle: int,
+    virtual_goals: Optional[list[dict]] = None,
+) -> str:
+    """Build the design-pass prompt. virtual_goals is used in dry-run mode
+    to simulate accumulated goals across cycles."""
     goals = _list_real_goals(db)
+    if virtual_goals:
+        goals = goals + virtual_goals
     tasks = _list_all_tasks_compact(db)
     sentinel_total = sum(1 for t in tasks if t.get("goal_id") == MIGRATION_DEFAULT_GOAL_ID)
 
@@ -345,13 +355,12 @@ def _build_design_user_content(
         sentinel_slice = None
         slice_note = "full sentinel set"
 
-    corpus, truncated, task_chars, chunk_ids = _format_design_corpus(tasks, sentinel_slice)
+    corpus, truncated, task_chars = _format_design_corpus(tasks, sentinel_slice)
     trunc_note = " (truncated — treat as representative)" if truncated else ""
     print(f"  Design corpus: {slice_note}, "
-          f"per-task budget={task_chars} chars, total={len(corpus)} chars, "
-          f"chunk={len(chunk_ids)} tasks to assign")
-    user_content = (
-        f"CYCLE {cycle} — DESIGN PASS (create goals + assign this slice)\n"
+          f"per-task budget={task_chars} chars, total={len(corpus)} chars")
+    return (
+        f"CYCLE {cycle} — DESIGN PASS (create goals and edges)\n"
         f"============================================================\n"
         f"STATE HEADER\n"
         f"  real_goals: {len(goals)}\n"
@@ -359,7 +368,6 @@ def _build_design_user_content(
         f"  total_tasks: {len(tasks)}\n"
         f"  tasks_on_sentinel: {sentinel_total}\n"
         f"  showing: {slice_note}\n"
-        f"  chunk_size: {len(chunk_ids)} tasks to assign this cycle\n"
         f"\n"
         f"EXISTING GOALS\n{_format_goal_list(goals)}\n"
         f"\n"
@@ -367,21 +375,93 @@ def _build_design_user_content(
         f"\n"
         f"PREVIOUS CYCLE REASONING TAIL\n  {prev_reasoning or '(none)'}\n"
         f"\n"
-        f"DO TWO THINGS THIS CYCLE:\n"
-        f"  1. Create any new goals/edges this slice's themes demand. Up to "
-        f"{DESIGN_MAX_NEW_GOALS} create_goal and {DESIGN_MAX_NEW_EDGES} "
-        f"add_goal_edge ops. Use NEW_GOAL_N to reference a goal created "
-        f"earlier in the same operations list (incl. for assign_task ops).\n"
-        f"  2. Assign EVERY task in the current slice to a real goal — "
-        f"either an existing one shown above or one you create this cycle. "
-        f"Skip a task only if it genuinely fits no goal; the next cycle "
-        f"will see it again. There are {len(chunk_ids)} tasks in this slice.\n"
+        f"Design new goals and edges only — do NOT assign tasks in this "
+        f"pass. Up to {DESIGN_MAX_NEW_GOALS} create_goal and "
+        f"{DESIGN_MAX_NEW_EDGES} add_goal_edge ops per cycle. Use "
+        f"NEW_GOAL_N to reference a goal created earlier in the same "
+        f"operations list.\n"
         f"\n"
         f"Across cycles the slice rotates through the full sentinel set. "
-        f"Set status='done' only after every slice has been processed and "
-        f"the goal list is coherent."
+        f"Set status='done' once every slice has been seen and the DAG "
+        f"covers the corpus coherently — the assign pass handles actual "
+        f"task-to-goal placement after you're done."
     )
-    return user_content, chunk_ids
+
+
+def _build_assign_user_content(
+    db: MiniDatabase,
+    prev_reasoning: str,
+    cycle: int,
+) -> tuple[str, list[str]]:
+    """Build the assign-pass prompt. Returns (user_content, slice_task_ids).
+    The agent sees the full (stable) real-goal list and a rotating slice
+    of sentinel tasks it should assign this cycle."""
+    goals = _list_real_goals(db)
+    sentinel_total = _count_sentinel_tasks(db)
+
+    # Pull the rotating slice of sentinel tasks.
+    with db._get_connection() as conn:
+        cur = conn.execute(
+            """
+            SELECT t.id, t.goal AS goal_text, t.domain, t.status,
+                   t.parent_id, p.goal_id AS parent_goal_id
+            FROM tasks t
+            LEFT JOIN tasks p ON p.id = t.parent_id
+            WHERE t.goal_id = ?
+            ORDER BY t.id
+            LIMIT ? OFFSET ?
+            """,
+            (
+                MIGRATION_DEFAULT_GOAL_ID,
+                ASSIGN_CHUNK_SIZE,
+                ((cycle - 1) * ASSIGN_CHUNK_SIZE) % max(sentinel_total, 1),
+            ),
+        )
+        slice_tasks = [dict(r) for r in cur.fetchall()]
+
+    slice_ids = [t["id"] for t in slice_tasks]
+
+    def fmt(t: dict) -> str:
+        gt = (t.get("goal_text") or "").replace("\n", " ").strip()
+        if len(gt) > 160:
+            gt = gt[:157] + "..."
+        parent_bits = ""
+        if t.get("parent_id"):
+            parent_bits = f" parent={t['parent_id']} parent_goal={t.get('parent_goal_id') or '-'}"
+        return (
+            f"  - {t['id']} [{t.get('domain') or '-'}/{t.get('status') or '-'}]"
+            f"{parent_bits}: {gt}"
+        )
+
+    slice_body = "\n".join(fmt(t) for t in slice_tasks) if slice_tasks else "  (no sentinel tasks this cycle)"
+    print(f"  Assign slice: {len(slice_tasks)} tasks, sentinel remaining={sentinel_total}")
+
+    user_content = (
+        f"CYCLE {cycle} — ASSIGN PASS (place tasks onto the finished DAG)\n"
+        f"============================================================\n"
+        f"The design pass is closed. The DAG below is stable — your only\n"
+        f"job is to place each task in this slice onto the goal it best\n"
+        f"contributes to.\n"
+        f"\n"
+        f"STATE HEADER\n"
+        f"  real_goals: {len(goals)}\n"
+        f"  goal_edges: {_count_edges(db)}\n"
+        f"  tasks_on_sentinel: {sentinel_total}\n"
+        f"  slice_size: {len(slice_tasks)}\n"
+        f"\n"
+        f"EXISTING GOALS\n{_format_goal_list(goals)}\n"
+        f"\n"
+        f"SENTINEL TASKS TO ASSIGN THIS CYCLE\n{slice_body}\n"
+        f"\n"
+        f"PREVIOUS CYCLE REASONING TAIL\n  {prev_reasoning or '(none)'}\n"
+        f"\n"
+        f"Emit up to {ASSIGN_CHUNK_SIZE} assign_task ops. Only assign_task\n"
+        f"is valid — no create_goal, no add_goal_edge (the DAG is closed\n"
+        f"for this pass). Skip a task only when no goal genuinely fits;\n"
+        f"the rotation will bring it back. Set status='done' when the\n"
+        f"sentinel count in the state header reaches zero (or near-zero)."
+    )
+    return user_content, slice_ids
 
 
 def _format_review_dag(db: MiniDatabase) -> str:
@@ -517,14 +597,14 @@ def _apply_design_cycle(
     db: MiniDatabase,
     action: MigrationAction,
     dry_run: bool,
-    expected_chunk_ids: list[str],
+    virtual_goals: Optional[list[dict]] = None,
 ) -> dict:
-    """Apply a design-pass MigrationAction.
+    """Apply a design-pass MigrationAction. Goals + edges only.
 
-    Order matters: create_goal first (so NEW_GOAL_N is resolvable), then
-    add_goal_edge, then assign_task. Returns a stats dict.
+    If virtual_goals is provided (dry-run mode), created goals are
+    appended to it instead of the DB so subsequent cycles see them.
     """
-    stats = {"goals": 0, "edges": 0, "assigned": 0, "rejected": 0}
+    stats = {"goals": 0, "edges": 0, "rejected": 0}
     new_goal_ids: list[str] = []
 
     goal_ops = [o for o in action.operations if isinstance(o, CreateGoalOp)]
@@ -541,6 +621,13 @@ def _apply_design_cycle(
             print(f"  [dry-run] create_goal({goal_id}, p={op.goal_priority}): {op.goal_description}")
             new_goal_ids.append(goal_id)
             stats["goals"] += 1
+            if virtual_goals is not None:
+                virtual_goals.append({
+                    "id": goal_id,
+                    "description": op.goal_description,
+                    "priority": op.goal_priority,
+                    "status": "active",
+                })
             continue
         try:
             db.create_goal(goal_id, op.goal_description, priority=op.goal_priority)
@@ -558,12 +645,10 @@ def _apply_design_cycle(
         return stats
 
     edge_ops = [o for o in resolved if isinstance(o, AddGoalEdgeOp)]
-    assign_ops = [o for o in resolved if isinstance(o, AssignTaskOp)]
-    bad_ops = [o for o in resolved
-               if not isinstance(o, (AddGoalEdgeOp, AssignTaskOp))]
+    bad_ops = [o for o in resolved if not isinstance(o, AddGoalEdgeOp)]
 
     for op in bad_ops:
-        print(f"⚠️  Design pass rejects op type: {op.op}")
+        print(f"⚠️  Design pass rejects op type: {op.op} (assignments happen in assign pass)")
         stats["rejected"] += 1
 
     if len(edge_ops) > DESIGN_MAX_NEW_EDGES:
@@ -583,14 +668,37 @@ def _apply_design_cycle(
             print(f"⚠️  add_goal_edge failed ({op.from_goal} -> {op.to_goal}): {e}")
             stats["rejected"] += 1
 
-    expected_set = set(expected_chunk_ids)
+    return stats
+
+
+def _apply_assign_cycle(
+    db: MiniDatabase,
+    action: MigrationAction,
+    dry_run: bool,
+    expected_slice_ids: list[str],
+) -> dict:
+    """Apply an assign-pass MigrationAction. Only assign_task ops are valid."""
+    stats = {"assigned": 0, "rejected": 0}
+    assign_ops = [o for o in action.operations if isinstance(o, AssignTaskOp)]
+    other_ops = [o for o in action.operations if not isinstance(o, AssignTaskOp)]
+
+    for op in other_ops:
+        print(f"⚠️  Assign pass rejects op type: {op.op}")
+        stats["rejected"] += 1
+
+    if len(assign_ops) > ASSIGN_CHUNK_SIZE:
+        print(f"⚠️  Trimming {len(assign_ops) - ASSIGN_CHUNK_SIZE} assign_task ops (cap: {ASSIGN_CHUNK_SIZE})")
+        stats["rejected"] += len(assign_ops) - ASSIGN_CHUNK_SIZE
+        assign_ops = assign_ops[:ASSIGN_CHUNK_SIZE]
+
+    expected_set = set(expected_slice_ids)
     for op in assign_ops:
         if op.goal_id == MIGRATION_DEFAULT_GOAL_ID:
             print(f"⚠️  Refusing assign_task({op.task_id} -> sentinel)")
             stats["rejected"] += 1
             continue
         if expected_set and op.task_id not in expected_set:
-            print(f"⚠️  assign_task({op.task_id}) — task not in this slice; applying anyway")
+            print(f"⚠️  assign_task({op.task_id}) — not in this slice; applying anyway")
         if dry_run:
             print(f"  [dry-run] assign_task({op.task_id} -> {op.goal_id})")
             stats["assigned"] += 1
@@ -603,9 +711,9 @@ def _apply_design_cycle(
             stats["rejected"] += 1
 
     placed = sum(1 for op in assign_ops if op.task_id in expected_set)
-    skipped = max(0, len(expected_chunk_ids) - placed)
+    skipped = max(0, len(expected_slice_ids) - placed)
     if skipped:
-        print(f"  ℹ️  {skipped}/{len(expected_chunk_ids)} slice tasks left for a later cycle")
+        print(f"  ℹ️  {skipped}/{len(expected_slice_ids)} slice tasks left for a later cycle")
 
     return stats
 
@@ -700,34 +808,81 @@ def run_design_pass(
     dry_run: bool,
     client: Optional[OpenAI] = None,
 ) -> str:
-    """Run the design pass: rotating slices, each cycle creates needed
-    goals/edges and assigns the slice's tasks. Returns terminal status."""
+    """Design pass: rotating slices of sentinel tasks, agent outputs
+    goals + edges only. No assignments in this pass."""
     sentinel_count = _count_sentinel_tasks(db)
     cap = _design_cycle_count(sentinel_count)
     print(f"  Design pass cap sized to corpus ({sentinel_count} sentinel): {cap} cycles")
 
     agent = AgentRunner(role="goal_migration_design", prompt_loader=loader, client=client)
     prev_reasoning = ""
+    virtual_goals: list[dict] = [] if dry_run else []  # dry-run-only accumulator
 
     for cycle in range(1, cap + 1):
         print(f"\n=== Design / cycle {cycle}/{cap} ===")
-        user_content, chunk_ids = _build_design_user_content(db, prev_reasoning, cycle)
+        user_content = _build_design_user_content(
+            db, prev_reasoning, cycle,
+            virtual_goals=virtual_goals if dry_run else None,
+        )
         parsed, raw = agent.run_single_turn(user_content, MigrationAction)
         if parsed is None:
             print(f"⚠️  Cycle {cycle}: parse failed. Raw head: {raw[:200]}")
             continue
 
         print(f"  reasoning: {parsed.reasoning[:300]}")
-        stats = _apply_design_cycle(db, parsed, dry_run, chunk_ids)
+        stats = _apply_design_cycle(
+            db, parsed, dry_run,
+            virtual_goals=virtual_goals if dry_run else None,
+        )
         print(f"  applied: goals={stats['goals']} edges={stats['edges']} "
-              f"assigned={stats['assigned']} rejected={stats['rejected']}")
+              f"rejected={stats['rejected']}")
         prev_reasoning = parsed.reasoning[-REASONING_TAIL:]
 
         if parsed.status == "done":
             print(f"✅ Design pass done (cycle {cycle}): {parsed.status_note or ''}")
             return "done"
 
-    print(f"⚠️  Design pass hit cycle cap ({cap}). Stopping.")
+    print(f"  Design pass hit cycle cap ({cap}).")
+    return "cap_hit"
+
+
+def run_assign_pass(
+    db: MiniDatabase,
+    loader: PromptLoader,
+    dry_run: bool,
+    client: Optional[OpenAI] = None,
+) -> str:
+    """Assign pass: rotating slices of sentinel tasks, agent assigns
+    each to an existing real goal. No goal creation in this pass."""
+    sentinel_count = _count_sentinel_tasks(db)
+    cap = _assign_cycle_count(sentinel_count)
+    print(f"  Assign pass cap sized to corpus ({sentinel_count} sentinel): {cap} cycles")
+
+    agent = AgentRunner(role="goal_migration_assign", prompt_loader=loader, client=client)
+    prev_reasoning = ""
+
+    for cycle in range(1, cap + 1):
+        remaining = _count_sentinel_tasks(db)
+        if remaining == 0:
+            print(f"✅ Sentinel is empty (cycle {cycle}). Assign pass complete.")
+            return "done"
+        print(f"\n=== Assign / cycle {cycle}/{cap} (sentinel remaining: {remaining}) ===")
+        user_content, slice_ids = _build_assign_user_content(db, prev_reasoning, cycle)
+        parsed, raw = agent.run_single_turn(user_content, MigrationAction)
+        if parsed is None:
+            print(f"⚠️  Cycle {cycle}: parse failed. Raw head: {raw[:200]}")
+            continue
+
+        print(f"  reasoning: {parsed.reasoning[:300]}")
+        stats = _apply_assign_cycle(db, parsed, dry_run, slice_ids)
+        print(f"  applied: assigned={stats['assigned']} rejected={stats['rejected']}")
+        prev_reasoning = parsed.reasoning[-REASONING_TAIL:]
+
+        if parsed.status == "done":
+            print(f"✅ Assign pass done (cycle {cycle}): {parsed.status_note or ''}")
+            return "done"
+
+    print(f"  Assign pass hit cycle cap ({cap}).")
     return "cap_hit"
 
 
@@ -766,9 +921,15 @@ def run_review_pass(
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Goal DAG migration runner (design + review)")
-    parser.add_argument("--pass", dest="which_pass", choices=["design", "review", "both"],
-                        default="both", help="Which pass to run. Default: both.")
+    parser = argparse.ArgumentParser(
+        description="Goal DAG migration runner (design → assign → review)"
+    )
+    parser.add_argument(
+        "--pass", dest="which_pass",
+        choices=["design", "assign", "review", "all"],
+        default="all",
+        help="Which pass to run. Default: all three in order.",
+    )
     parser.add_argument("--dry-run", action="store_true",
                         help="Print operations without applying to DB.")
     args = parser.parse_args()
@@ -784,20 +945,24 @@ def main():
     client = _build_migration_client()
     print(f"  API timeout: {MIGRATION_API_TIMEOUT:.0f}s")
 
-    start = _count_sentinel_tasks(db)
-    print(f"  Sentinel tasks at start: {start}")
+    start_sentinel = _count_sentinel_tasks(db)
+    start_goals = len(_list_real_goals(db))
+    print(f"  Starting state: {start_goals} real goals, {start_sentinel} sentinel tasks")
 
-    if args.which_pass in ("design", "both"):
+    if args.which_pass in ("design", "all"):
         run_design_pass(db, loader, args.dry_run, client=client)
 
-    if args.which_pass in ("review", "both"):
+    if args.which_pass in ("assign", "all"):
+        run_assign_pass(db, loader, args.dry_run, client=client)
+
+    if args.which_pass in ("review", "all"):
         run_review_pass(db, loader, args.dry_run, client=client)
 
-    end = _count_sentinel_tasks(db)
-    final_goals = len(_list_real_goals(db))
+    end_sentinel = _count_sentinel_tasks(db)
+    end_goals = len(_list_real_goals(db))
     print(f"\n📦 Migration complete.")
-    print(f"   Sentinel tasks: {start} → {end}")
-    print(f"   Real goals:     {final_goals}")
+    print(f"   Sentinel tasks: {start_sentinel} → {end_sentinel}")
+    print(f"   Real goals:     {start_goals} → {end_goals}")
 
 
 if __name__ == "__main__":
