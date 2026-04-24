@@ -99,12 +99,12 @@ DESIGN_TASK_GOAL_CHARS_MAX = 60
 DESIGN_TASK_GOAL_CHARS_MIN = 25
 DESIGN_TARGET_CORPUS_CHARS = 45_000
 DESIGN_MAX_CORPUS_CHARS = 60_000
-# Per-task reasoning cost climbs as the DAG grows (each task is
-# evaluated against all existing goals), so cycle N may take noticeably
-# longer than cycle 1 even at constant slice size. 40 leaves headroom
-# for late cycles when the goal list is wider. Runner cap has extra
-# headroom cycles so a 504'd slice gets retried on the rotation.
-DESIGN_SENTINEL_CHUNK_SIZE = 40
+# With streaming enabled (see MIGRATION stream=True in run_design_pass),
+# proxy ceiling is effectively a non-issue — the connection stays alive
+# as long as tokens keep flowing. So we can afford bigger slices per
+# cycle, which means fewer cycles total and less wall time overall.
+# If per-cycle wall time becomes uncomfortable (>20 min), drop this.
+DESIGN_SENTINEL_CHUNK_SIZE = 80
 DESIGN_MIN_CYCLES = 5
 DESIGN_MAX_CYCLES = 30
 
@@ -829,6 +829,7 @@ def run_design_pass(
     agent = AgentRunner(
         role="goal_migration_design", prompt_loader=loader, client=client,
         extra_body=MIGRATION_EXTRA_BODY,
+        stream=True,
     )
     prev_reasoning = ""
     virtual_goals: list[dict] = [] if dry_run else []  # dry-run-only accumulator
@@ -876,6 +877,7 @@ def run_assign_pass(
     agent = AgentRunner(
         role="goal_migration_assign", prompt_loader=loader, client=client,
         extra_body=MIGRATION_EXTRA_BODY,
+        stream=True,
     )
     prev_reasoning = ""
 
@@ -915,6 +917,7 @@ def run_review_pass(
     agent = AgentRunner(
         role="goal_migration_review", prompt_loader=loader, client=client,
         extra_body=MIGRATION_EXTRA_BODY,
+        stream=True,
     )
     prev_reasoning = ""
 

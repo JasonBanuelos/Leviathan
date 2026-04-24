@@ -315,6 +315,7 @@ class AgentRunner:
         client: Optional[OpenAI] = None,
         model: Optional[str] = None,
         extra_body: Optional[dict[str, Any]] = None,
+        stream: bool = False,
     ):
         self.role = role
         self.config = prompt_loader.load(role)
@@ -324,6 +325,7 @@ class AgentRunner:
         self.tools = tools or {}
         self.client = client or get_api_client()
         self.extra_body = extra_body or {}
+        self.stream = stream
         self.model = model or get_model_name()
 
     # -----------------------------------------------------------------
@@ -641,6 +643,9 @@ class AgentRunner:
         prompt_chars = sum(len(m.get("content", "")) for m in messages)
         print(f"      [API Call] {self.role} | ~{prompt_chars} chars prompt | model={self.model}")
 
+        if self.stream:
+            return self._call_api_streaming(messages, response_format)
+
         try:
             t0 = _time.time()
             print(f"      [API Call] Trying beta.parse...")
@@ -682,6 +687,66 @@ class AgentRunner:
             except Exception as fallback_e:
                 print(f"      [API Call] Fallback also failed: {type(fallback_e).__name__}: {str(fallback_e)[:200]}")
                 raise
+
+    def _call_api_streaming(self, messages: list[dict], response_format: type[BaseModel]) -> str:
+        """Streaming path. Used when self.stream=True. Skips beta.parse
+        (can't stream structured output cleanly via OpenAI SDK), uses
+        json_object mode with stream=True and accumulates chunks."""
+        import time as _time
+
+        schema_str = json.dumps(response_format.model_json_schema(), indent=2)
+        augmented = messages + [{
+            "role": "system",
+            "content": (
+                "You MUST return raw JSON matching this schema. No other "
+                f"text, no code fences.\n\n{schema_str}"
+            ),
+        }]
+
+        t0 = _time.time()
+        print(f"      [API Call] Streaming (json_object mode, stream=True)...")
+        stream = self.client.chat.completions.create(
+            model=self.model,
+            messages=augmented,
+            response_format={"type": "json_object"},
+            temperature=self.temperature,
+            extra_body=self.extra_body or None,
+            stream=True,
+        )
+
+        content_parts: list[str] = []
+        chunks_received = 0
+        last_heartbeat = t0
+        HEARTBEAT_INTERVAL = 30.0
+
+        for chunk in stream:
+            chunks_received += 1
+            now = _time.time()
+            if now - last_heartbeat >= HEARTBEAT_INTERVAL:
+                total = len("".join(content_parts))
+                print(
+                    f"      [API Call] streaming... {now - t0:.0f}s elapsed, "
+                    f"{chunks_received} chunks, {total} chars received"
+                )
+                last_heartbeat = now
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta
+            if getattr(delta, "content", None):
+                content_parts.append(delta.content)
+
+        content = "".join(content_parts)
+        elapsed = _time.time() - t0
+        print(
+            f"      [API Call] streaming complete in {elapsed:.1f}s "
+            f"({chunks_received} chunks, {len(content)} chars)"
+        )
+        if not content.strip():
+            raise RuntimeError(
+                f"Streaming response was empty after {elapsed:.1f}s — "
+                f"{chunks_received} chunks received."
+            )
+        return content
 
     def _parse_response(
         self,
