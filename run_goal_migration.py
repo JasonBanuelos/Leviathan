@@ -91,9 +91,11 @@ DESIGN_TASK_GOAL_CHARS_MAX = 60
 DESIGN_TASK_GOAL_CHARS_MIN = 25
 DESIGN_TARGET_CORPUS_CHARS = 45_000
 DESIGN_MAX_CORPUS_CHARS = 60_000
-# No assignments in this pass, so slices can be larger — more thematic
-# signal per cycle without blowing up output size.
-DESIGN_SENTINEL_CHUNK_SIZE = 120
+# No assignments in this pass, but K2.6 reasons over every task in the
+# slice even for small output, so chunk size still caps per-cycle wall
+# time. 60 lands each cycle around 8-12 min — well under the proxy
+# ceiling (~19 min observed).
+DESIGN_SENTINEL_CHUNK_SIZE = 60
 DESIGN_MIN_CYCLES = 5
 DESIGN_MAX_CYCLES = 20
 
