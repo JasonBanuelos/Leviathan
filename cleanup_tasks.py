@@ -1,9 +1,9 @@
 """
 Task cleanup script — Sub-stage 1a pre-migration pass.
 
-Groups tasks by the first N words of their goal text (default 5),
+Groups tasks by the first N words of their goal text (default 12),
 surfaces clusters of near-duplicates, and optionally deletes all but
-the oldest member of each cluster. Skips any row that has children
+the most valuable member of each cluster. Skips any row that has children
 (would orphan them).
 
 Dry-run by default. Use --apply to actually delete.
@@ -15,11 +15,9 @@ Usage:
   python3 cleanup_tasks.py --apply                      # actually delete
 
 Deletion policy per cluster:
-  - Keep the oldest row (lowest created_at).
-  - Among the deletion candidates, prefer keeping any row that has
-    a non-empty result_summary AND status='done' — that one actually
-    completed work. If multiple such rows exist, keep the oldest of
-    those.
+  - Strict Hierarchy: done > pending > failed_resolved > failed.
+  - Among tied statuses, prefer the row with a non-empty result_summary.
+  - If still tied, keep the NEWEST row (highest created_at).
   - Never delete a row that has children (would orphan them).
 """
 
@@ -28,6 +26,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import re
 from collections import defaultdict
 from typing import Iterable
 
@@ -60,20 +59,35 @@ def _load_env_db_path() -> str:
 
 
 def _prefix(goal: str, n_words: int) -> str:
-    words = (goal or "").strip().split()[:n_words]
+    """Strip punctuation and group by the first N words to prevent false positives."""
+    clean_goal = re.sub(r'[^\w\s]', '', (goal or "").strip())
+    words = clean_goal.split()[:n_words]
     return " ".join(words).lower()
 
 
 def _pick_keeper(cluster: list[dict]) -> dict:
-    """Prefer a done task with a real result_summary (actual work done);
-    otherwise oldest."""
-    done_with_summary = [
-        t for t in cluster
-        if t.get("status") == "done" and (t.get("result_summary") or "").strip()
-    ]
-    candidates = done_with_summary or cluster
-    candidates.sort(key=lambda t: t.get("created_at") or "")
-    return candidates[0]
+    """
+    Sort tasks by a strict hierarchy to pick the best keeper:
+    1. Status: done > pending > failed_resolved > failed
+    2. Has result_summary (for done tasks)
+    3. Newest created_at (most recent attempt)
+    """
+    status_rank = {
+        "done": 4,
+        "pending": 3,
+        "failed_resolved": 2,
+        "failed": 1
+    }
+
+    def rank_task(t):
+        rank = status_rank.get(t.get("status"), 0)
+        has_summary = 1 if (t.get("result_summary") or "").strip() else 0
+        created = t.get("created_at") or ""
+        return (rank, has_summary, created)
+
+    # reverse=True sorts highest rank, highest summary, and newest timestamp first
+    sorted_cluster = sorted(cluster, key=rank_task, reverse=True)
+    return sorted_cluster[0]
 
 
 def _status_counts(tasks: Iterable[dict]) -> dict:
@@ -89,8 +103,8 @@ def main():
                         help="Actually delete. Default is dry-run.")
     parser.add_argument("--min-cluster-size", type=int, default=3,
                         help="Only surface clusters with at least this many tasks.")
-    parser.add_argument("--first-n-words", type=int, default=5,
-                        help="Group by this many leading words (default 5).")
+    parser.add_argument("--first-n-words", type=int, default=12,
+                        help="Group by this many leading words (default 12).")
     parser.add_argument("--show-per-cluster", type=int, default=3,
                         help="Preview this many tasks per cluster in the report.")
     args = parser.parse_args()
