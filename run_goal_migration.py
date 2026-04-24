@@ -122,6 +122,23 @@ ASSIGN_RETRY_HEADROOM = 1.5  # extra cycles so tasks skipped once get
 REVIEW_CYCLE_CAP = 3
 REVIEW_MAX_OPS = 8
 
+# --- Refine pass (decompose each real goal into children) ---
+# Iterates through every real goal in priority-desc order. Skips any goal
+# whose task count is below REFINE_MIN_TASKS — small goals don't need
+# decomposition. Each cycle is scoped to ONE target goal: the agent sees
+# that goal's description, all its tasks, plus the full existing DAG
+# for context (so cross-cutting relationships to other goals' children
+# can emerge). Children created in a refine cycle are auto-edged
+# contributes_to target by the runner — the agent doesn't have to
+# emit that edge explicitly.
+REFINE_MIN_TASKS = 10
+REFINE_MAX_CHILDREN = 6       # create_goal cap per cycle
+REFINE_MAX_CROSS_EDGES = 6    # add_goal_edge cap for cross-cutting
+REFINE_TASK_GOAL_CHARS = 100  # wider budget than design since we scope
+                               # to one goal's tasks and need clearer
+                               # thematic signal to decide how to split
+REFINE_MAX_CORPUS_CHARS = 60_000
+
 REASONING_TAIL = 400
 
 
@@ -554,6 +571,128 @@ def _build_review_user_content(
     )
 
 
+def _list_goals_with_counts(db: MiniDatabase) -> list[dict]:
+    """Every real goal with a 'task_count' field, ordered priority desc."""
+    counts = db.count_tasks_per_goal()
+    goals = _list_real_goals(db)
+    for g in goals:
+        g["task_count"] = counts.get(g["id"], 0)
+    return goals
+
+
+def _list_tasks_for_goal(db: MiniDatabase, goal_id: str) -> list[dict]:
+    with db._get_connection() as conn:
+        cur = conn.execute(
+            "SELECT id, goal, domain, status, parent_id "
+            "FROM tasks WHERE goal_id = ? ORDER BY id",
+            (goal_id,),
+        )
+        return [dict(r) for r in cur.fetchall()]
+
+
+def _build_refine_user_content(
+    db: MiniDatabase,
+    target: dict,
+    prev_reasoning: str,
+) -> tuple[str, list[str]]:
+    """Build the refine-pass prompt for ONE target goal. Returns
+    (user_content, target_task_ids) — the runner uses target_task_ids
+    to gate assign_task ops to this goal's own tasks.
+    """
+    goals = _list_goals_with_counts(db)
+    tasks = _list_tasks_for_goal(db, target["id"])
+    target_task_ids = [t["id"] for t in tasks]
+
+    # Rendered task budget: wider than design (one goal at a time).
+    per_task_chars = REFINE_TASK_GOAL_CHARS
+
+    def fmt_task(t: dict) -> str:
+        g = (t.get("goal") or "").replace("\n", " ").strip()
+        if len(g) > per_task_chars:
+            g = g[: per_task_chars - 3] + "..."
+        return f"    - {t['id']} [{t.get('domain') or '-'}/{t.get('status') or '-'}]: {g}"
+
+    # Goal context: every real goal + task count + description (truncated).
+    goal_lines = []
+    for g in sorted(goals, key=lambda x: (-x["priority"], x["id"])):
+        desc = (g["description"] or "").replace("\n", " ").strip()
+        if len(desc) > 120:
+            desc = desc[:117] + "..."
+        marker = " ← TARGET" if g["id"] == target["id"] else ""
+        goal_lines.append(
+            f"  - {g['id']} [p={g['priority']} tasks={g['task_count']}]{marker}: {desc}"
+        )
+    goals_block = "\n".join(goal_lines)
+
+    # Edge list so agent sees structure.
+    with db._get_connection() as conn:
+        cur = conn.execute(
+            "SELECT from_goal, to_goal, relation FROM goal_edges "
+            "ORDER BY from_goal, to_goal"
+        )
+        edges = [dict(r) for r in cur.fetchall()]
+    edges_block = (
+        "\n".join(f"  - {e['from_goal']} --{e['relation']}--> {e['to_goal']}"
+                  for e in edges)
+        if edges else "  (no edges yet)"
+    )
+
+    tasks_block = "\n".join(fmt_task(t) for t in tasks) if tasks \
+        else "  (no tasks on this goal)"
+    if len(tasks_block) > REFINE_MAX_CORPUS_CHARS:
+        tasks_block = tasks_block[:REFINE_MAX_CORPUS_CHARS] + \
+            "\n  ... [TRUNCATED — task list exceeds hard ceiling]"
+
+    target_desc = (target["description"] or "").strip()
+
+    print(f"  Refine target: {target['id']} [p={target['priority']} "
+          f"tasks={len(tasks)}]")
+
+    user_content = (
+        f"REFINE PASS — target goal: {target['id']}\n"
+        f"============================================================\n"
+        f"TARGET GOAL\n"
+        f"  id:          {target['id']}\n"
+        f"  priority:    {target['priority']}\n"
+        f"  description: {target_desc}\n"
+        f"  task_count:  {len(tasks)}\n"
+        f"\n"
+        f"FULL DAG CONTEXT (existing goals, task counts, priorities)\n"
+        f"{goals_block}\n"
+        f"\n"
+        f"EXISTING EDGES\n{edges_block}\n"
+        f"\n"
+        f"TASKS CURRENTLY ON THE TARGET GOAL\n{tasks_block}\n"
+        f"\n"
+        f"PREVIOUS CYCLE REASONING TAIL\n  {prev_reasoning or '(none)'}\n"
+        f"\n"
+        f"YOUR JOB: decompose this target into appropriately-sized child\n"
+        f"goals if warranted. For each child you create, assign the\n"
+        f"subset of the target's tasks that belong to it.\n"
+        f"\n"
+        f"VALID OPERATIONS THIS CYCLE:\n"
+        f"  - create_goal: up to {REFINE_MAX_CHILDREN}. Each new goal is\n"
+        f"    auto-edged contributes_to the target ({target['id']}) by the\n"
+        f"    runner — do NOT emit that edge yourself.\n"
+        f"  - assign_task: only for tasks currently on the target. Use\n"
+        f"    NEW_GOAL_N to refer to a child created this cycle. Tasks\n"
+        f"    that don't fit a new child can be left on the target.\n"
+        f"  - add_goal_edge: for CROSS-CUTTING relationships only —\n"
+        f"    related or requires edges between your new children and\n"
+        f"    existing goals from OTHER subtrees. Don't re-emit\n"
+        f"    contributes_to edges to the target (auto-added).\n"
+        f"\n"
+        f"NOT valid: merge_goals, delete_goal, update_goal_description,\n"
+        f"update_goal_priority — those are review-pass ops.\n"
+        f"\n"
+        f"IF THE GOAL IS FINE AS-IS: emit zero operations and\n"
+        f"status='done' with a one-sentence justification. A broad goal\n"
+        f"with few semantic clusters is better left whole than forced\n"
+        f"into artificial children."
+    )
+    return user_content, target_task_ids
+
+
 # =====================================================================
 # NEW_GOAL_N resolution
 # =====================================================================
@@ -810,6 +949,126 @@ def _apply_review_cycle(
     return stats
 
 
+def _apply_refine_cycle(
+    db: MiniDatabase,
+    action: MigrationAction,
+    target_id: str,
+    dry_run: bool,
+    target_task_ids: list[str],
+) -> dict:
+    """Apply a refine-pass MigrationAction for one target goal.
+
+    Accepts: create_goal (auto-edged contributes_to target), assign_task
+    (target's tasks only), add_goal_edge (cross-cutting related/requires).
+    Rejects everything else.
+    """
+    stats = {"children": 0, "assigned": 0, "edges": 0, "rejected": 0}
+    new_goal_ids: list[str] = []
+
+    goal_ops = [o for o in action.operations if isinstance(o, CreateGoalOp)]
+    other_ops = [o for o in action.operations if not isinstance(o, CreateGoalOp)]
+
+    if len(goal_ops) > REFINE_MAX_CHILDREN:
+        print(f"⚠️  Trimming {len(goal_ops) - REFINE_MAX_CHILDREN} create_goal "
+              f"ops (cap: {REFINE_MAX_CHILDREN})")
+        stats["rejected"] += len(goal_ops) - REFINE_MAX_CHILDREN
+        goal_ops = goal_ops[:REFINE_MAX_CHILDREN]
+
+    # Create children + auto-edge each to target.
+    for op in goal_ops:
+        goal_id = make_id("goal")
+        if dry_run:
+            print(f"  [dry-run] create_goal({goal_id}, p={op.goal_priority}): {op.goal_description}")
+            print(f"  [dry-run] auto-edge: {goal_id} --contributes_to--> {target_id}")
+            new_goal_ids.append(goal_id)
+            stats["children"] += 1
+            continue
+        try:
+            db.create_goal(goal_id, op.goal_description, priority=op.goal_priority)
+            new_goal_ids.append(goal_id)
+            stats["children"] += 1
+            try:
+                db.add_goal_edge(goal_id, target_id, "contributes_to")
+                stats["edges"] += 1
+            except Exception as e:
+                print(f"⚠️  auto-edge failed ({goal_id} -> {target_id}): {e}")
+                stats["rejected"] += 1
+        except Exception as e:
+            print(f"⚠️  create_goal failed: {e}")
+            stats["rejected"] += 1
+
+    try:
+        resolved = _resolve_new_goal_refs(other_ops, new_goal_ids)
+    except ValueError as e:
+        print(f"⚠️  NEW_GOAL_N resolution failed: {e}")
+        stats["rejected"] += len(other_ops)
+        return stats
+
+    # Cross-cutting edges.
+    edge_ops = [o for o in resolved if isinstance(o, AddGoalEdgeOp)]
+    if len(edge_ops) > REFINE_MAX_CROSS_EDGES:
+        print(f"⚠️  Trimming {len(edge_ops) - REFINE_MAX_CROSS_EDGES} edge ops")
+        stats["rejected"] += len(edge_ops) - REFINE_MAX_CROSS_EDGES
+        edge_ops = edge_ops[:REFINE_MAX_CROSS_EDGES]
+
+    for op in edge_ops:
+        # Don't re-emit contributes_to edges to target (auto-added).
+        if op.to_goal == target_id and op.relation == "contributes_to" \
+                and op.from_goal in new_goal_ids:
+            continue
+        if dry_run:
+            print(f"  [dry-run] add_goal_edge({op.from_goal} --{op.relation}--> {op.to_goal})")
+            stats["edges"] += 1
+            continue
+        try:
+            db.add_goal_edge(op.from_goal, op.to_goal, op.relation)
+            stats["edges"] += 1
+        except Exception as e:
+            print(f"⚠️  add_goal_edge failed ({op.from_goal} -> {op.to_goal}): {e}")
+            stats["rejected"] += 1
+
+    # Assignments — only for target's tasks, only to new children.
+    expected_set = set(target_task_ids)
+    new_goal_set = set(new_goal_ids)
+    assign_ops = [o for o in resolved if isinstance(o, AssignTaskOp)]
+
+    for op in assign_ops:
+        if op.task_id not in expected_set:
+            print(f"⚠️  assign_task({op.task_id}) — task not on target {target_id}; rejecting")
+            stats["rejected"] += 1
+            continue
+        if op.goal_id == MIGRATION_DEFAULT_GOAL_ID:
+            print(f"⚠️  Refusing assign_task({op.task_id} -> sentinel)")
+            stats["rejected"] += 1
+            continue
+        if op.goal_id == target_id:
+            # Leaving it on the target is fine but emitting the op is a no-op
+            continue
+        if op.goal_id not in new_goal_set:
+            print(f"⚠️  assign_task({op.task_id}) -> {op.goal_id}: goal was not "
+                  f"created this cycle; refine pass only reassigns within target subtree")
+            stats["rejected"] += 1
+            continue
+        if dry_run:
+            print(f"  [dry-run] assign_task({op.task_id} -> {op.goal_id})")
+            stats["assigned"] += 1
+            continue
+        try:
+            db.update_task_goal(op.task_id, op.goal_id)
+            stats["assigned"] += 1
+        except Exception as e:
+            print(f"⚠️  assign_task failed ({op.task_id} -> {op.goal_id}): {e}")
+            stats["rejected"] += 1
+
+    # Anything else: reject.
+    for op in resolved:
+        if not isinstance(op, (AddGoalEdgeOp, AssignTaskOp)):
+            print(f"⚠️  Refine pass rejects op type: {op.op}")
+            stats["rejected"] += 1
+
+    return stats
+
+
 # =====================================================================
 # Pass loops
 # =====================================================================
@@ -944,15 +1203,74 @@ def run_review_pass(
     return "cap_hit"
 
 
+def run_refine_pass(
+    db: MiniDatabase,
+    loader: PromptLoader,
+    dry_run: bool,
+    client: Optional[OpenAI] = None,
+) -> str:
+    """Refine pass: decompose each real goal into child goals.
+    Iterates priority-desc. Skips goals with fewer than REFINE_MIN_TASKS.
+    Children created this cycle are auto-edged contributes_to the target."""
+    goals = _list_goals_with_counts(db)
+    # Priority desc, id asc as tiebreak. Exclude the sentinel.
+    goals = [g for g in goals if g["id"] != MIGRATION_DEFAULT_GOAL_ID]
+    goals.sort(key=lambda g: (-g["priority"], g["id"]))
+
+    refineable = [g for g in goals if g["task_count"] >= REFINE_MIN_TASKS]
+    skipped = [g for g in goals if g["task_count"] < REFINE_MIN_TASKS]
+
+    print(f"  Refine plan: {len(refineable)} goals to refine, "
+          f"{len(skipped)} skipped (< {REFINE_MIN_TASKS} tasks)")
+    for g in skipped:
+        print(f"    skip: {g['id']} [p={g['priority']} tasks={g['task_count']}]")
+
+    agent = AgentRunner(
+        role="goal_migration_refine", prompt_loader=loader, client=client,
+        extra_body=MIGRATION_EXTRA_BODY,
+        stream=True,
+    )
+
+    prev_reasoning = ""
+    totals = {"children": 0, "assigned": 0, "edges": 0, "rejected": 0}
+
+    for i, target in enumerate(refineable, start=1):
+        print(f"\n=== Refine / goal {i}/{len(refineable)}: {target['id']} ===")
+        user_content, target_task_ids = _build_refine_user_content(
+            db, target, prev_reasoning
+        )
+        parsed, raw = agent.run_single_turn(user_content, MigrationAction)
+        if parsed is None:
+            print(f"⚠️  Refine {target['id']}: parse failed. Raw head: {raw[:200]}")
+            continue
+
+        print(f"  reasoning: {parsed.reasoning[:300]}")
+        stats = _apply_refine_cycle(
+            db, parsed, target["id"], dry_run, target_task_ids
+        )
+        print(f"  applied: children={stats['children']} "
+              f"assigned={stats['assigned']} edges={stats['edges']} "
+              f"rejected={stats['rejected']}")
+        for k in totals:
+            totals[k] += stats[k]
+        prev_reasoning = parsed.reasoning[-REASONING_TAIL:]
+
+    print(f"\n  Refine pass totals: children={totals['children']} "
+          f"assigned={totals['assigned']} edges={totals['edges']} "
+          f"rejected={totals['rejected']}")
+    return "done"
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Goal DAG migration runner (design → assign → review)"
     )
     parser.add_argument(
         "--pass", dest="which_pass",
-        choices=["design", "assign", "review", "all"],
+        choices=["design", "assign", "refine", "review", "all"],
         default="all",
-        help="Which pass to run. Default: all three in order.",
+        help="Which pass to run. Default: all four in order "
+             "(design → assign → refine → review).",
     )
     parser.add_argument("--dry-run", action="store_true",
                         help="Print operations without applying to DB.")
@@ -978,6 +1296,9 @@ def main():
 
     if args.which_pass in ("assign", "all"):
         run_assign_pass(db, loader, args.dry_run, client=client)
+
+    if args.which_pass in ("refine", "all"):
+        run_refine_pass(db, loader, args.dry_run, client=client)
 
     if args.which_pass in ("review", "all"):
         run_review_pass(db, loader, args.dry_run, client=client)
