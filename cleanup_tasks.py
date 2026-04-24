@@ -188,15 +188,44 @@ def main():
         return
 
     ids_to_delete = [t["id"] for t in to_delete_all]
+    
     with db._get_connection() as conn:
-        # Chunk to avoid SQLite bound-variable limits.
+        # 1. Dynamically find all tables referencing tasks.id
+        cur = conn.cursor()
+        cur.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        tables = [r[0] for r in cur.fetchall() if r[0] != 'sqlite_sequence']
+        
+        dependent_tables = []
+        for table in tables:
+            cur.execute(f"PRAGMA foreign_key_list('{table}')")
+            for fk in cur.fetchall():
+                fk_dict = dict(fk)
+                # If the foreign key points to the 'tasks' table
+                if fk_dict.get("table") == "tasks":
+                    dependent_tables.append({
+                        "table": table,
+                        "column": fk_dict.get("from")
+                    })
+
+        # 2. Chunk deletions to avoid SQLite bound-variable limits
         BATCH = 500
         for i in range(0, len(ids_to_delete), BATCH):
             batch = ids_to_delete[i : i + BATCH]
             placeholders = ",".join(["?"] * len(batch))
+            
+            # 3. Delete dependent records first to satisfy constraints
+            for dep in dependent_tables:
+                conn.execute(
+                    f"DELETE FROM {dep['table']} WHERE {dep['column']} IN ({placeholders})", 
+                    batch
+                )
+            
+            # 4. Now safely delete the parent tasks
             conn.execute(f"DELETE FROM tasks WHERE id IN ({placeholders})", batch)
+            
         conn.commit()
-    print(f"\nDeleted {len(ids_to_delete)} tasks.")
+        
+    print(f"\nDeleted {len(ids_to_delete)} tasks and their associated dependent records.")
 
 
 if __name__ == "__main__":
