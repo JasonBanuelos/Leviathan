@@ -74,6 +74,14 @@ PROMPTS_DIR = os.environ.get("MINI_PROMPTS_DIR", "prompts")
 # minutes to return. Use a dedicated long-timeout client.
 MIGRATION_API_TIMEOUT = 900.0  # 15 minutes
 
+# Ask K2.6 to keep internal reasoning short. OpenAI-style param — if
+# VT's vLLM endpoint respects it, per-call latency drops sharply;
+# if it's ignored, we're no worse off. We prefer "low" to disabling
+# thinking entirely (K2.5's lighter thinking produced good output and
+# we don't want to regress quality; we just want LESS thinking, not
+# none).
+MIGRATION_EXTRA_BODY = {"reasoning_effort": "low"}
+
 
 def _build_migration_client() -> OpenAI:
     api_key = os.environ.get("MINI_VT_API_KEY")
@@ -91,13 +99,14 @@ DESIGN_TASK_GOAL_CHARS_MAX = 60
 DESIGN_TASK_GOAL_CHARS_MIN = 25
 DESIGN_TARGET_CORPUS_CHARS = 45_000
 DESIGN_MAX_CORPUS_CHARS = 60_000
-# No assignments in this pass, but K2.6 reasons over every task in the
-# slice even for small output, so chunk size still caps per-cycle wall
-# time. 60 lands each cycle around 8-12 min — well under the proxy
-# ceiling (~19 min observed).
-DESIGN_SENTINEL_CHUNK_SIZE = 60
+# Per-task reasoning cost climbs as the DAG grows (each task is
+# evaluated against all existing goals), so cycle N may take noticeably
+# longer than cycle 1 even at constant slice size. 40 leaves headroom
+# for late cycles when the goal list is wider. Runner cap has extra
+# headroom cycles so a 504'd slice gets retried on the rotation.
+DESIGN_SENTINEL_CHUNK_SIZE = 40
 DESIGN_MIN_CYCLES = 5
-DESIGN_MAX_CYCLES = 20
+DESIGN_MAX_CYCLES = 30
 
 # --- Assign pass (rotating slices, assignments ONLY, stable DAG) ---
 # One op per task, so chunk size directly caps output decision count.
@@ -121,7 +130,8 @@ def _design_cycle_count(sentinel_count: int) -> int:
     if sentinel_count <= 0:
         return 0
     n_slices = math.ceil(sentinel_count / DESIGN_SENTINEL_CHUNK_SIZE)
-    return max(DESIGN_MIN_CYCLES, min(DESIGN_MAX_CYCLES, int(n_slices * 1.2)))
+    # 1.5 headroom so any slice that 504s gets retried on the rotation.
+    return max(DESIGN_MIN_CYCLES, min(DESIGN_MAX_CYCLES, int(n_slices * 1.5)))
 
 
 def _assign_cycle_count(sentinel_count: int) -> int:
@@ -816,7 +826,10 @@ def run_design_pass(
     cap = _design_cycle_count(sentinel_count)
     print(f"  Design pass cap sized to corpus ({sentinel_count} sentinel): {cap} cycles")
 
-    agent = AgentRunner(role="goal_migration_design", prompt_loader=loader, client=client)
+    agent = AgentRunner(
+        role="goal_migration_design", prompt_loader=loader, client=client,
+        extra_body=MIGRATION_EXTRA_BODY,
+    )
     prev_reasoning = ""
     virtual_goals: list[dict] = [] if dry_run else []  # dry-run-only accumulator
 
@@ -860,7 +873,10 @@ def run_assign_pass(
     cap = _assign_cycle_count(sentinel_count)
     print(f"  Assign pass cap sized to corpus ({sentinel_count} sentinel): {cap} cycles")
 
-    agent = AgentRunner(role="goal_migration_assign", prompt_loader=loader, client=client)
+    agent = AgentRunner(
+        role="goal_migration_assign", prompt_loader=loader, client=client,
+        extra_body=MIGRATION_EXTRA_BODY,
+    )
     prev_reasoning = ""
 
     for cycle in range(1, cap + 1):
@@ -896,7 +912,10 @@ def run_review_pass(
 ) -> str:
     """Run the review pass: agent sees the DAG (no tasks), proposes
     refactors. Up to REVIEW_CYCLE_CAP cycles."""
-    agent = AgentRunner(role="goal_migration_review", prompt_loader=loader, client=client)
+    agent = AgentRunner(
+        role="goal_migration_review", prompt_loader=loader, client=client,
+        extra_body=MIGRATION_EXTRA_BODY,
+    )
     prev_reasoning = ""
 
     for cycle in range(1, REVIEW_CYCLE_CAP + 1):

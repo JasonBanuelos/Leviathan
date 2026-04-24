@@ -314,6 +314,7 @@ class AgentRunner:
         tools: Optional[dict[str, Any]] = None,
         client: Optional[OpenAI] = None,
         model: Optional[str] = None,
+        extra_body: Optional[dict[str, Any]] = None,
     ):
         self.role = role
         self.config = prompt_loader.load(role)
@@ -322,6 +323,7 @@ class AgentRunner:
         self.temperature = self.config["temperature"]
         self.tools = tools or {}
         self.client = client or get_api_client()
+        self.extra_body = extra_body or {}
         self.model = model or get_model_name()
 
     # -----------------------------------------------------------------
@@ -647,6 +649,7 @@ class AgentRunner:
                 messages=messages,
                 response_format=response_format,
                 temperature=self.temperature,
+                extra_body=self.extra_body or None,
             )
             elapsed = _time.time() - t0
             content = response.choices[0].message.content
@@ -670,6 +673,7 @@ class AgentRunner:
                     messages=augmented_messages,
                     response_format={"type": "json_object"},
                     temperature=self.temperature,
+                    extra_body=self.extra_body or None,
                 )
                 elapsed = _time.time() - t0
                 content = response.choices[0].message.content
