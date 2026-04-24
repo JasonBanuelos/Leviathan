@@ -985,8 +985,10 @@ class MiniDatabase:
             conn.commit()
 
     def update_goal_description(self, goal_id: str, description: str):
-        if goal_id == MIGRATION_DEFAULT_GOAL_ID:
-            raise ValueError("Refusing to edit the sentinel goal")
+        # No sentinel guard here: editing the description is cosmetic
+        # (routing is by id, not description), so it's safe even on the
+        # sentinel. delete_goal and bulk_reassign_tasks still refuse
+        # the sentinel where it actually matters.
         with self._get_connection() as conn:
             cur = conn.execute(
                 "UPDATE goals SET description = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
