@@ -326,6 +326,17 @@ class AgentRunner:
         self.client = client or get_api_client()
         self.extra_body = extra_body or {}
         self.stream = stream
+        # Reasoning trace from the most recent _call_api invocation.
+        # Populated by both _call_api (non-streaming) and
+        # _call_api_streaming. Reset to "" before each call. Callers
+        # can read this after run_single_turn / run_brainstormer etc.
+        # to persist the model's internal reasoning alongside the
+        # decision.
+        self.last_reasoning: str = ""
+        # Per-step reasoning history for multi-step roles
+        # (brainstormer, worker). Reset at the start of each
+        # multi-step run; appended to per call.
+        self.reasoning_history: list[str] = []
         self.model = model or get_model_name()
 
     # -----------------------------------------------------------------
@@ -343,6 +354,7 @@ class AgentRunner:
         ]
 
         raw_json = self._call_api(messages, response_format)
+        # last_reasoning was set inside _call_api; expose it for callers.
         print(f"      [run_single_turn] Got raw response: {raw_json[:300]}")
         parsed = self._parse_response(raw_json, response_format, messages)
         print(f"      [run_single_turn] Parsed: {type(parsed).__name__}, mode={getattr(parsed, 'mode', 'N/A')}")
@@ -383,39 +395,41 @@ class AgentRunner:
         ]
 
         trajectory = ""
+        # Reset per-run reasoning history. Each step's reasoning gets
+        # appended after the API call. Caller can read
+        # self.reasoning_history after the run completes.
+        self.reasoning_history = []
         step = 0
 
         while step < self.max_steps:
             step += 1
             print(f"      [Brainstormer Step {step}/{self.max_steps}]")
 
-            # Phase-transition nudges for explicit budget partitioning
-            if step == 5:
+            # Phase-transition nudges, sized to max_steps=8 (K2.6 budget).
+            # Phases compress: Context (1-2) / Exploration (3-5) /
+            # Ideation (6-7) / Decide (8). If max_steps changes again,
+            # re-derive these from the same proportions.
+            if step == 2:
                 messages.append({
                     "role": "user",
                     "content": "🔄 END OF PHASE 1 (Context). Transitioning to Phase 2 (Exploration). "
                                "You should now be examining the codebase and generating distinct approaches."
                 })
-            elif step == 18:
+            elif step == 5:
                 messages.append({
                     "role": "user",
                     "content": "🔄 END OF PHASE 2 (Exploration). Transitioning to Phase 3 (Ideation). "
                                "Time to evaluate your approaches and identify the best strategy."
                 })
-            elif step == 26:
+            elif step == 7:
                 messages.append({
                     "role": "user",
-                    "content": "🔄 END OF PHASE 3 (Ideation). Transitioning to Phase 4 (Decision). "
-                               "Finalize your BrainstormerOutput JSON now."
-                })
-            elif step == 29:
-                messages.append({
-                    "role": "user",
-                    "content": "⚠️ FINAL STEP APPROACHING. You have 1 step left after this. "
-                               "Set action='decide' with your final BrainstormerOutput."
+                    "content": "🔄 END OF PHASE 3 (Ideation). FINAL STEP NEXT. "
+                               "Set action='decide' with your final BrainstormerOutput on step 8."
                 })
 
             raw_json = self._call_api(messages, BrainstormerAction)
+            self.reasoning_history.append(self.last_reasoning)
             parsed = self._parse_response(raw_json, BrainstormerAction, messages)
 
             if parsed is None:
@@ -464,6 +478,7 @@ class AgentRunner:
         })
         try:
             raw_json = self._call_api(messages, BrainstormerAction)
+            self.reasoning_history.append(self.last_reasoning)
             parsed = self._parse_response(raw_json, BrainstormerAction, messages)
             if parsed and parsed.action == "decide" and parsed.decision:
                 final_output = BrainstormerOutput.model_validate_json(parsed.decision)
@@ -570,6 +585,10 @@ class AgentRunner:
         ]
 
         trajectory = ""
+        # Reset per-run reasoning history. Each step's reasoning gets
+        # appended after the API call. Caller can read
+        # self.reasoning_history after the run completes.
+        self.reasoning_history = []
         step = 0
 
         while step < self.max_steps:
@@ -586,6 +605,7 @@ class AgentRunner:
                     })
 
             raw_json = self._call_api(messages, response_format)
+            self.reasoning_history.append(self.last_reasoning)
             parsed = self._parse_response(raw_json, response_format, messages)
 
             if parsed is None:
@@ -643,6 +663,9 @@ class AgentRunner:
         prompt_chars = sum(len(m.get("content", "")) for m in messages)
         print(f"      [API Call] {self.role} | ~{prompt_chars} chars prompt | model={self.model}")
 
+        # Reset per-call reasoning capture; will be populated below.
+        self.last_reasoning = ""
+
         if self.stream:
             return self._call_api_streaming(messages, response_format)
 
@@ -658,7 +681,16 @@ class AgentRunner:
             )
             elapsed = _time.time() - t0
             content = response.choices[0].message.content
-            print(f"      [API Call] beta.parse succeeded in {elapsed:.1f}s ({len(content)} chars response)")
+            # Capture reasoning trace if the model exposed it.
+            msg = response.choices[0].message
+            self.last_reasoning = (
+                getattr(msg, "reasoning", None)
+                or getattr(msg, "reasoning_content", None)
+                or ""
+            )
+            print(f"      [API Call] beta.parse succeeded in {elapsed:.1f}s "
+                  f"({len(content)} chars response, "
+                  f"{len(self.last_reasoning)} chars reasoning)")
             return content
 
         except Exception as e:
@@ -682,7 +714,15 @@ class AgentRunner:
                 )
                 elapsed = _time.time() - t0
                 content = response.choices[0].message.content
-                print(f"      [API Call] Fallback succeeded in {elapsed:.1f}s ({len(content)} chars response)")
+                msg = response.choices[0].message
+                self.last_reasoning = (
+                    getattr(msg, "reasoning", None)
+                    or getattr(msg, "reasoning_content", None)
+                    or ""
+                )
+                print(f"      [API Call] Fallback succeeded in {elapsed:.1f}s "
+                      f"({len(content)} chars response, "
+                      f"{len(self.last_reasoning)} chars reasoning)")
                 return content
             except Exception as fallback_e:
                 print(f"      [API Call] Fallback also failed: {type(fallback_e).__name__}: {str(fallback_e)[:200]}")
@@ -715,6 +755,7 @@ class AgentRunner:
         )
 
         content_parts: list[str] = []
+        reasoning_parts: list[str] = []
         chunks_received = 0
         last_heartbeat = t0
         HEARTBEAT_INTERVAL = 30.0
@@ -724,9 +765,11 @@ class AgentRunner:
             now = _time.time()
             if now - last_heartbeat >= HEARTBEAT_INTERVAL:
                 total = len("".join(content_parts))
+                reasoning_total = len("".join(reasoning_parts))
                 print(
                     f"      [API Call] streaming... {now - t0:.0f}s elapsed, "
-                    f"{chunks_received} chunks, {total} chars received"
+                    f"{chunks_received} chunks, {total} chars content, "
+                    f"{reasoning_total} chars reasoning"
                 )
                 last_heartbeat = now
             if not chunk.choices:
@@ -734,12 +777,21 @@ class AgentRunner:
             delta = chunk.choices[0].delta
             if getattr(delta, "content", None):
                 content_parts.append(delta.content)
+            # vLLM streams reasoning tokens via delta.reasoning_content
+            # for Kimi/Qwen reasoning models. OpenAI o-series uses
+            # delta.reasoning. Capture either if present.
+            r = getattr(delta, "reasoning_content", None) \
+                or getattr(delta, "reasoning", None)
+            if r:
+                reasoning_parts.append(r)
 
         content = "".join(content_parts)
+        self.last_reasoning = "".join(reasoning_parts)
         elapsed = _time.time() - t0
         print(
             f"      [API Call] streaming complete in {elapsed:.1f}s "
-            f"({chunks_received} chunks, {len(content)} chars)"
+            f"({chunks_received} chunks, {len(content)} chars content, "
+            f"{len(self.last_reasoning)} chars reasoning)"
         )
         if not content.strip():
             raise RuntimeError(

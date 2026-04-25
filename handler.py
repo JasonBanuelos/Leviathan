@@ -691,10 +691,23 @@ def execute_and_review(
     # Update task with worker results
     try:
         db.update_task_status(task_id, "done" if worker_output.action == "finish" else "failed")
+        # Append the per-step reasoning trace to the trajectory log so
+        # later analysis (consolidation, hygiene, debugging) can see WHY
+        # each decision was made, not just WHAT happened. K2.6 reasoning
+        # is verbose but high-signal; preserving it is part of the
+        # 1a.5 reasoning-trace work.
+        reasoning_blob = ""
+        if getattr(worker_runner, "reasoning_history", None):
+            reasoning_blob = (
+                "\n\n========== REASONING TRACES (per step) ==========\n\n"
+                + "\n--- step ---\n".join(
+                    r for r in worker_runner.reasoning_history if r
+                )
+            )
         db.update_task_result(
             task_id,
             result_summary=worker_output.deliverables or "",
-            trajectory_log=worker_trajectory,
+            trajectory_log=worker_trajectory + reasoning_blob,
         )
     except Exception as e:
         print(f"⚠️  Failed to update task after worker: {e}")

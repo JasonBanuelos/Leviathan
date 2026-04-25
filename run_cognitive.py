@@ -31,6 +31,7 @@ import subprocess
 import sys
 import time
 import traceback
+from typing import Optional
 
 sys.stdout.reconfigure(line_buffering=True)
 sys.stderr.reconfigure(line_buffering=True)
@@ -51,7 +52,23 @@ SLURM_WALLTIME = int(os.environ.get("MINI_SLURM_WALLTIME", "172800"))
 SLURM_SCRIPT = os.environ.get("MINI_SLURM_SCRIPT", None)
 IDLE_POLL_INTERVAL = 5
 RESUBMIT_BUFFER = 1800
+# K2.6 brainstormer cycles can run 60-90 min. Don't start a new cycle
+# unless this much walltime remains, otherwise the cycle dies mid-
+# thought when Slurm kills the job. Set conservatively higher than
+# observed worst-case (90 min) plus a safety margin.
+BRAINSTORMER_CYCLE_WALLTIME_BUFFER = 6300  # 105 min (1h 45m)
 MAX_CONSECUTIVE_ERRORS = 10
+
+# Set in main(); referenced by walltime helpers in cycle helpers.
+_PROCESS_START_TIME: Optional[float] = None
+
+
+def _walltime_remaining() -> Optional[float]:
+    """Seconds remaining in this Slurm allocation, or None if start
+    time isn't initialized yet."""
+    if _PROCESS_START_TIME is None:
+        return None
+    return SLURM_WALLTIME - (time.time() - _PROCESS_START_TIME)
 
 # =====================================================================
 # Helpers
@@ -311,7 +328,9 @@ def _execute_existing_task(task, db, matrix, loader, worker_runner, reviewer_run
 # =====================================================================
 
 def main():
+    global _PROCESS_START_TIME
     start_time = time.time()
+    _PROCESS_START_TIME = start_time
     print("🚀 Cognitive Pipeline v2.3 starting up...")
 
     # --- Initialize core components ---
@@ -353,13 +372,16 @@ def main():
                 "database_query": _make_db_query_tool(db),
                 "matrix_send": lambda msg: _matrix_send_tool(matrix, db, msg),
             },
+            stream=True,
         )
         worker_runner = AgentRunner(
             role="worker", prompt_loader=loader,
             tools={"bash": env_adapter.execute},
+            stream=True,
         )
         reviewer_runner = AgentRunner(
             role="reviewer", prompt_loader=loader,
+            stream=True,
         )
 
         # Consolidation engine
@@ -641,6 +663,18 @@ def _run_brainstormer_cycle(
     from agents import HandlerResult
     from handler import handle_brainstormer_output
 
+    # --- Pre-cycle walltime check ---
+    # K2.6 brainstormer cycles can run 60-90 min. Don't start if there's
+    # not enough budget; the iteration-level check will catch it on the
+    # next pass and trigger self-resubmit. Returns None which tells
+    # callers "skip the cycle this iteration."
+    remaining = _walltime_remaining()
+    if remaining is not None and remaining < BRAINSTORMER_CYCLE_WALLTIME_BUFFER:
+        print(f"⏰ Skipping brainstormer cycle: only {remaining:.0f}s left "
+              f"(need {BRAINSTORMER_CYCLE_WALLTIME_BUFFER}s). Iteration loop "
+              f"will trigger self-resubmit.")
+        return None
+
     # --- Build context ---
     project_state_str = None
     effective_root = root_task
@@ -703,6 +737,17 @@ def _run_brainstormer_cycle(
         return None
 
     print(f"🧠 Brainstormer decided: mode={bs_output.mode}")
+
+    # Dump per-step reasoning traces to log so K2.6's internal
+    # deliberation is visible during debugging. DB persistence for
+    # brainstormer reasoning is a separate design pass — for now this
+    # at least keeps a record in the runtime log file.
+    if getattr(brainstormer, "reasoning_history", None):
+        for i, r in enumerate(brainstormer.reasoning_history, 1):
+            if r:
+                print(f"--- brainstormer reasoning [step {i}] "
+                      f"({len(r)} chars) ---")
+                print(r[:2000] + ("..." if len(r) > 2000 else ""))
 
     # --- Handle output ---
     # Determine root_id: use the actual root task, not the decomposition target
