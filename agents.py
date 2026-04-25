@@ -364,6 +364,61 @@ class AgentRunner:
     # Brainstormer loop (v2.3 — with context tools)
     # -----------------------------------------------------------------
 
+    # Brainstormer message-history caps. Per-invocation message growth
+    # was the dominant latency tax under K2.5 (prompt 23K → 302K chars
+    # across one invocation per the v2.3 audit) and is unworkable under
+    # K2.6 because each step also pays a heavy reasoning cost on top.
+    # Keep last K messages after system+user_init; drop earlier with a
+    # placeholder; char-cap user messages so giant bash outputs don't
+    # bloat even recent steps. Pinned memory entries live in the memory
+    # layer, not message history, so pruning here doesn't affect them.
+    BRAINSTORMER_KEEP_LAST_MESSAGES = 10
+    BRAINSTORMER_MAX_USER_CHARS = 8000
+
+    @staticmethod
+    def _prune_brainstormer_messages(
+        messages: list[dict],
+        keep_last: int = BRAINSTORMER_KEEP_LAST_MESSAGES,
+        max_user_chars: int = BRAINSTORMER_MAX_USER_CHARS,
+    ) -> list[dict]:
+        """Trim the brainstormer's running message history.
+
+        Always preserves messages[0] (system) and messages[1] (initial
+        user prompt). Keeps the most recent `keep_last` messages.
+        Anything between is replaced with a single placeholder so the
+        model knows continuity wasn't broken. Then caps every remaining
+        user-role message at `max_user_chars`.
+        """
+        n = len(messages)
+        # Char-cap helper applied to user-role messages only.
+        def _cap(msgs: list[dict]) -> list[dict]:
+            out = []
+            for m in msgs:
+                if m.get("role") == "user":
+                    content = m.get("content", "")
+                    if len(content) > max_user_chars:
+                        content = content[: max_user_chars - 50] + \
+                            "\n... [truncated, see chronicle]"
+                        m = {**m, "content": content}
+                out.append(m)
+            return out
+
+        if n <= 2 + keep_last:
+            return _cap(messages)
+
+        head = messages[:2]
+        tail = messages[-keep_last:]
+        n_dropped = n - 2 - keep_last
+        placeholder = {
+            "role": "user",
+            "content": (
+                f"[{n_dropped} earlier message(s) elided to keep context "
+                f"manageable. Continue from where you left off; full "
+                f"trajectory is preserved in the runtime log if needed.]"
+            ),
+        }
+        return _cap(head + [placeholder] + tail)
+
     def run_brainstormer(
         self,
         user_content: str,
@@ -434,6 +489,9 @@ class AgentRunner:
                                "Set action='decide' with your final BrainstormerOutput."
                 })
 
+            # Prune in-place so subsequent appends still see the
+            # condensed history. Cheap (just slicing); idempotent.
+            messages = self._prune_brainstormer_messages(messages)
             raw_json = self._call_api(messages, BrainstormerAction)
             self.reasoning_history.append(self.last_reasoning)
             parsed = self._parse_response(raw_json, BrainstormerAction, messages)
@@ -483,6 +541,7 @@ class AgentRunner:
                        "Produce a valid BrainstormerOutput JSON based on what you've gathered."
         })
         try:
+            messages = self._prune_brainstormer_messages(messages)
             raw_json = self._call_api(messages, BrainstormerAction)
             self.reasoning_history.append(self.last_reasoning)
             parsed = self._parse_response(raw_json, BrainstormerAction, messages)
