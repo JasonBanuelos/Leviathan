@@ -16,8 +16,11 @@
 #   - 30 steps (was 20): accommodates context management + deeper exploration
 
 role: brainstormer
-max_steps: 8  # K2.6 reasoning is expensive per step. Phase nudges in
-              # agents.py (steps 2 / 5 / 7) align to this cap.
+max_steps: 12  # K2.6 reasoning is expensive per step. 8 was too tight
+               # for exploration; 12 leaves room without giving up
+               # walltime budget. Phase nudges in agents.py
+               # (steps 3 / 7 / 10 / 11) align to this cap. Reassess
+               # downward when scout primitive (1e) lands.
 temperature: 0.4
 
 system_prompt: |

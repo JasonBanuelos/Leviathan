@@ -405,27 +405,33 @@ class AgentRunner:
             step += 1
             print(f"      [Brainstormer Step {step}/{self.max_steps}]")
 
-            # Phase-transition nudges, sized to max_steps=8 (K2.6 budget).
-            # Phases compress: Context (1-2) / Exploration (3-5) /
-            # Ideation (6-7) / Decide (8). If max_steps changes again,
-            # re-derive these from the same proportions.
-            if step == 2:
+            # Phase-transition nudges, sized to max_steps=12 (K2.6 budget).
+            # Phases compress: Context (1-3) / Exploration (4-7) /
+            # Ideation (8-10) / Decide (11-12). If max_steps changes
+            # again, re-derive these from the same proportions.
+            if step == 3:
                 messages.append({
                     "role": "user",
                     "content": "🔄 END OF PHASE 1 (Context). Transitioning to Phase 2 (Exploration). "
                                "You should now be examining the codebase and generating distinct approaches."
                 })
-            elif step == 5:
+            elif step == 7:
                 messages.append({
                     "role": "user",
                     "content": "🔄 END OF PHASE 2 (Exploration). Transitioning to Phase 3 (Ideation). "
                                "Time to evaluate your approaches and identify the best strategy."
                 })
-            elif step == 7:
+            elif step == 10:
                 messages.append({
                     "role": "user",
-                    "content": "🔄 END OF PHASE 3 (Ideation). FINAL STEP NEXT. "
-                               "Set action='decide' with your final BrainstormerOutput on step 8."
+                    "content": "🔄 END OF PHASE 3 (Ideation). Transitioning to Phase 4 (Decision). "
+                               "Finalize your BrainstormerOutput JSON now."
+                })
+            elif step == 11:
+                messages.append({
+                    "role": "user",
+                    "content": "⚠️ FINAL STEP APPROACHING. You have 1 step left after this. "
+                               "Set action='decide' with your final BrainstormerOutput."
                 })
 
             raw_json = self._call_api(messages, BrainstormerAction)
