@@ -286,6 +286,74 @@ Six sub-stages in strict order. Do not compress or reorder.
 10. Verify all task-creation code paths require or inherit goal_id
 11. Smoke test: one brainstormer cycle on a task, confirm goal_assign works and persists
 
+### Sub-stage 1a.5 — K2.6 accommodations (added late, prereq for everything downstream)
+
+VT ARC swapped Kimi-K2.5 for K2.6 mid-Stage-1. K2.6 is meaningfully
+smarter (+18 on agentic benchmarks) but is a heavier reasoning model:
+internal deliberation per call is ~5-15 min where K2.5 averaged ~10s,
+and VT's openresty proxy has a ~17-20 min idle-timeout ceiling that
+K2.5 never came close to. The pipeline would not run productively
+under K2.6 without the changes in this sub-stage.
+
+Items 1-5 SHIPPED (this branch); items 6-8 DEFERRED.
+
+1. **Streaming default for live agents.** AgentRunner has a `stream`
+   kwarg; brainstormer/worker/reviewer all instantiate with
+   `stream=True`. Stream keeps the proxy connection alive even
+   when the model is in a long reasoning phase that doesn't emit
+   visible tokens. ARC ops confirmed streaming is supported and
+   tested it on 24-min generations.
+2. **Brainstormer step budget tightening.** `max_steps` 30 → 12 in
+   prompts/brainstormer.yaml. Phase-transition nudges in
+   `agents.py.run_brainstormer` rescaled to steps 3 / 7 / 10 / 11.
+   Worker stays at 30 (concrete-action steps, less reasoning per).
+   Reassess downward when 1e (scout primitive) lands.
+3. **Pre-cycle walltime check.** Brainstormer cycles can run 60-120
+   min under K2.6. Existing iteration-level RESUBMIT_BUFFER (30 min)
+   was insufficient — a cycle could start with 31 min remaining
+   and die mid-thought. Added `BRAINSTORMER_CYCLE_WALLTIME_BUFFER`
+   (105 min); `_run_brainstormer_cycle` returns None early if
+   insufficient time; iteration loop's existing self-resubmit
+   handles the rest.
+4. **Reasoning-trace capture.** AgentRunner now records
+   `last_reasoning` (per-call) and `reasoning_history` (per
+   multi-step run). Both streaming and non-streaming paths capture
+   `delta.reasoning_content` (vLLM/Kimi convention) and
+   `delta.reasoning` (OpenAI o-series convention). Worker reasoning
+   is appended to `trajectory_log` before persisting. Brainstormer
+   reasoning prints to log at end of cycle (DB persistence design
+   deferred — brainstormer doesn't have a single-task home).
+5. **Brainstormer message pruning.** `_prune_brainstormer_messages`
+   keeps system + initial user + last 10 messages, replaces dropped
+   middle with a placeholder, char-caps every user message at 8K.
+   Called before each `_call_api` in run_brainstormer so prompt size
+   stays bounded as steps accumulate. Pinned memories live in the
+   memory layer, not message history, so pruning here doesn't affect
+   them.
+
+DEFERRED (next round of 1a.5 work):
+
+6. **`current_plan` / `next_step_intent` fields on
+   `BrainstormerOutput`.** Optional fields; null = carry forward.
+   Runner threads last non-null into next step's user content. With
+   message pruning now in, this becomes more valuable — pruning
+   removes recent context, intent fields preserve what matters
+   most. Soft warning on 3+ consecutive double-nulls.
+7. **Per-role model selection.** `MINI_VT_MODEL_BRAINSTORMER`,
+   `_WORKER`, etc. AgentRunner gets an optional `model:` override
+   per role. Useful as soon as VT adds a non-reasoning model
+   variant; less urgent right now since K2.6 is the only available
+   model.
+8. **Reasoning watchdog (observer).** New `reasoning_events` table.
+   Log calls exceeding N min for pattern surface — feeds future
+   consolidation about which decisions are reasoning-expensive
+   and might be worth restructuring.
+
+**Prereq for 1g:** items 4 (reasoning trace) and ideally 8 (watchdog)
+must be solid before 1g can land — without trace visibility, "did
+the brainstormer actually use web tools / consult memory?" is
+unanswerable.
+
 ### Sub-stage 1b — Scratchpad
 
 1. New `scratchpads` table in db.py, keyed on goal_id
@@ -498,3 +566,113 @@ These bind every parallel primitive. Non-negotiable.
 - `mem_e96ccf1c` — orchestrator duplicate-invocation bug; relevant to tactical-classifier decision
 - `mem_55d5fba4` — "past tasks have been false failures due to step-limit exhaustion"; why the reactivation cap was added
 - `mem_10a83518` — container_runtime.py architecture distillation; the canonical example of retrieval failure (should have been surfaced during SWE-Bench, wasn't)
+
+---
+
+## 14. Current state — end of session 2026-04-25
+
+Two sub-stages shipped this session: 1a complete, 1a.5 mostly complete.
+
+### Branch: `claude/review-stage-1-briefing-wLMEi` (PR open, not merged)
+
+Contains every commit from this session. Squash-merge into main when
+the live pipeline has been smoke-tested.
+
+### What's actually in the DB
+
+- 30 real goals + sentinel; 4 layers deep in the SWE-Bench subtree.
+- 481 originally-sentinel tasks all migrated (sentinel count: 0).
+- ~150 garbage tasks deleted via `cleanup_tasks.py --apply`
+  (Matrix-loop dupes mostly).
+- 4 v2.3-upgrade memory entries seeded via
+  `seed_v23_memories.py --apply` (weight 2.0 each).
+- Manual SQL edits applied: env-awareness priority 0 → 5,
+  added `env_awareness contributes_to orchestration` and
+  `env_awareness related SWE-Bench` edges, sentinel description
+  rewritten as a "safety fallback" descriptor.
+
+### Code shipped
+
+**Sub-stage 1a (goal DAG):**
+- `db.py` — sentinel goal seeding, goal_id backfill, `get_goal_lineage`,
+  `update_task_goal`, `delete_goal`, `bulk_reassign_tasks`,
+  `update_goal_description`, `count_tasks_per_goal`.
+- `context.py` — tiered retrieval by goal lineage in
+  `_auto_retrieve_memories`.
+- `handler.py` — `_handle_set_goal` correctly links current project to
+  new goal.
+- `run_cognitive.py` — fallback root-task creation forwards
+  `bs_output.goal_id`.
+- `run_goal_migration.py` — three-pass design / assign / refine /
+  review runner.
+- `prompts/goal_migration_{design,assign,refine,review}.yaml` —
+  per-pass prompts.
+- `cleanup_tasks.py` — pre-migration dedupe, dry-run by default.
+- `seed_v23_memories.py` — durable v2.3 facts + task supersession.
+
+**Sub-stage 1a.5 (K2.6 accommodations) — items 1-5 shipped:**
+- `agents.py` — `stream` and `extra_body` kwargs on AgentRunner;
+  `_call_api_streaming` with reasoning capture and 30s heartbeats;
+  `last_reasoning` + `reasoning_history` attributes;
+  `_prune_brainstormer_messages` keep-last-10 + 8K user-cap;
+  pruner wired before each `_call_api` in run_brainstormer.
+- `prompts/brainstormer.yaml` — max_steps 30 → 12.
+- `run_cognitive.py` — `stream=True` on all live agents,
+  `_PROCESS_START_TIME` + `_walltime_remaining`,
+  pre-cycle walltime check inside `_run_brainstormer_cycle`,
+  brainstormer reasoning dump after each cycle.
+- `handler.py` — worker reasoning_history appended to trajectory_log.
+
+**Documentation:**
+- `Leviathan_v2.3_Stage1_Briefing.md` — added §1a.5 and §1g
+  (this section was added too).
+
+### Open items / next session priorities
+
+1. **Smoke test the live pipeline** before merging. Submit a short
+   Slurm job (e.g., `--time=02:00:00`) and verify: streaming
+   heartbeats, reasoning dumps, message pruning kicks in past step
+   10, walltime check fires near end of allocation. If clean, merge
+   the PR.
+
+2. **Sub-stage 1a.5 deferred items:**
+   - Item 6: `current_plan` / `next_step_intent` on
+     `BrainstormerOutput`. Higher value now that pruning is in.
+   - Item 7: per-role model selection. Wait until VT adds a
+     non-reasoning variant before this matters operationally.
+   - Item 8: reasoning watchdog (observer). Feeds 1g hygiene
+     validation.
+
+3. **Sub-stage 1g (DAG hygiene)** is fully designed in the briefing
+   but needs items 4 (shipped) and 8 (deferred) before
+   implementation. Don't start until 1a.5 item 8 lands.
+
+4. **The four 40+ task SWE-Bench leaves** are still candidates for
+   second-pass refinement. Punted to whenever DAG hygiene runs
+   (1g) — they'll get split naturally if growth thresholds trip.
+
+### Operational state
+
+- ARC-side: `Kimi-K2.5` no longer available; only `Kimi-K2.6` is up.
+  `MINI_VT_MODEL=Kimi-K2.6` in `.env`.
+- VT ARC ops contact: 4Help ticket system; office hours weekly via
+  Zoom. They confirmed (a) proxy ~10-min nominal but observed up to
+  19-min successes, (b) streaming supported, (c) Kimi reasoning-
+  budget knobs not enabled by default but `chat_template_kwargs:
+  {thinking: false}` works for hard-disable (we did NOT use this —
+  preferred preserving reasoning quality).
+- Slurm walltime: 48h.
+- DB: SQLite with WAL; backups at `data/cognitive_run.db.bak.*`
+  from various checkpoints during the session.
+
+### Don't do
+
+- Don't merge until smoke-tested. The pipeline code under K2.6 has
+  not actually run yet — every change to `agents.py`,
+  `run_cognitive.py`, `handler.py` since the last live run is
+  unverified against the proxy.
+- Don't run `python3 run_cognitive.py` directly. Use the Slurm
+  wrapper `run_cognitive.sh` so `.env` gets sourced and walltime
+  context exists.
+- Don't add aspirational goals during migration; that's live-
+  pipeline territory (1g brainstormer structural mode).
