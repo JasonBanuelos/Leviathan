@@ -330,6 +330,84 @@ Six sub-stages in strict order. Do not compress or reorder.
 5. Smoke test: 4 independent leaf tasks run in ~1x the time of the longest, not 4x
 6. **Soak test: 24 hours under normal load before declaring Stage 1 complete**
 
+### Sub-stage 1g — Brainstormer structural mode + DAG hygiene
+
+The migration produced a DAG. Keeping it healthy as the system grows is its
+own concern. After exploring whether this needed a separate "hygiene agent,"
+the answer landed on no — DAG management IS planning, the brainstormer IS
+the planning agent, so structural-mode work is just the brainstormer with an
+expanded op surface and different focus.
+
+1. **Extend the brainstormer's op surface.** Beyond `set_goal` (create) and
+   `update_task_goal` (assign), it gains:
+   - `merge_goals(from, to, reason)` — collapse semantic duplicates
+   - `split_goal(target_id)` — decompose a leaf that grew too large; uses
+     the same machinery as the migration's refine pass
+   - `delete_goal(id, reason)` — remove empty/abandoned goals
+   - `update_goal_description(id, new_description)`
+   - `update_goal_priority(id, new_priority)`
+   - `add_goal_edge(from, to, relation)` and `remove_goal_edge(from, to)`
+   These already exist as DB methods (added during 1a); 1g exposes them as
+   brainstormer tools.
+
+2. **Augment context with structural signal.** The brainstormer's context
+   should always include task counts per goal and flag goals that have
+   crossed thresholds (size, age-since-last-task, etc.). Not free-form
+   "audit the DAG" — concrete numbers the agent can act on.
+
+3. **Triggers that route into structural focus:**
+   - Threshold-based: any leaf exceeds N tasks → next brainstormer cycle
+     opens with "Structural focus: goal X has grown to N tasks. Consider
+     decomposing." Inline nudge, not a separate agent.
+   - Cadence-based: every Nth invocation, the brainstormer's context
+     includes a "DAG audit" section asking it to look for drift, sprawl,
+     stagnation. Cheap insurance against silent decay.
+   - Event-based: project completion → audit that subtree. New seed goal
+     marked needs_decomposition → next cycle decomposes before any task
+     planning happens under it.
+
+4. **Self-sourced context, not user-supplied.** For initial decomposition
+   of a high-level seed (e.g. "Ace SWE-Bench so we can demonstrate
+   capability and earn institutional resources"), the brainstormer uses
+   its existing tools (`bash_readonly`, web search if available,
+   `database_query`, `recall`) to gather what it needs. Prompt-level
+   guidance encourages tool use; reasoning trace verifies it happened.
+   No human-supplied context paragraphs in the loop.
+
+5. **Recursive decomposition.** The brainstormer can flag the children it
+   creates as themselves needing decomposition if they're still too broad,
+   chaining structural cycles until the DAG settles at workable granularity.
+   Same mechanism whether the seed was a fresh user mission or an existing
+   leaf that grew past threshold.
+
+6. **Distinction between live ops and structural ops:**
+   - Live ops (used during normal task planning): create_goal, assign_task,
+     update_description occasionally.
+   - Structural ops (gated to structural-mode cycles): merge_goals,
+     delete_goal, split_goal, update_priority, remove_edge. Destructive or
+     restructuring; not safe to call in the hot path of task planning.
+
+7. Smoke test: introduce a new high-level seed via Matrix; verify the
+   brainstormer enters structural mode, gathers context (visible in
+   reasoning trace), and produces a usable subtree before the next
+   tactical cycle creates tasks under it.
+
+**Prerequisites:** 1a.5 (reasoning-trace capture especially — without it,
+"did the brainstormer actually consult web/memory?" is invisible), and the
+broader K2.6 accommodations. Don't start 1g until 1a.5 lands; otherwise we
+can't validate hygiene quality.
+
+**Open questions parked for now:**
+- How much should structural cycles burn of the brainstormer step budget?
+  (1a.5's step budget reduction interacts with this — structural work is
+  expensive; needs its own allotment.)
+- Should structural-mode prompts be a separate YAML role with its own
+  system prompt, or a contextual addendum on the standard brainstormer
+  prompt? Probably the latter: same agent, different focus, different
+  inputs in the user message.
+- "Aspirational orphan" detection — goals created with no follow-through
+  task creation. How long before flagging?
+
 
 ---
 
