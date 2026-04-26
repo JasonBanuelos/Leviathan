@@ -17,7 +17,9 @@ Companion artifacts on disk:
 
 ## 1. What Leviathan is
 
-Leviathan v2.3 is Jason's autonomous multi-agent cognitive pipeline. It runs under Slurm on a machine Jason controls directly. The core loop: a **brainstormer** that plans, a **worker** that executes, a **reviewer** that critiques, and a **consolidator** that distills episodic activity into persistent semantic memory. The memory layer is SQLite with an FTS5 text index. Tasks live in a recursive tree keyed on `parent_id` and optionally linked to a goal DAG. A watchdog script monitors pipeline liveness via a heartbeat row.
+Leviathan v2.3 is built to be **a singular entity that remembers everything and can reason across all of Jason's projects and life**. Its goal DAG is rooted in Jason's goals — research direction, career arcs, personal preferences, deadlines, whatever Jason puts there — and every system-level goal (orchestration, env_awareness, SWE-Bench excellence, etc.) exists because it serves something further up the tree that Jason cares about. When Jason talks to it, he is talking to the same entity that has been thinking about his work for weeks, not a fresh instance.
+
+The underlying architecture is an autonomous multi-agent cognitive pipeline. It runs under Slurm on a machine Jason controls directly. The core loop: a **brainstormer** that plans, a **worker** that executes, a **reviewer** that critiques, and a **consolidator** that distills episodic activity into persistent semantic memory. The memory layer is SQLite with an FTS5 text index. Tasks live in a recursive tree keyed on `parent_id` and linked to a goal DAG (NOT NULL after sub-stage 1a). A watchdog script monitors pipeline liveness via a heartbeat row.
 
 Jason brought the pipeline offline for a hands-on overhaul. **Stage 0** (bug fixes, tactical in-place improvements) has shipped. **Stage 1** (architectural work) is what this document plans.
 
