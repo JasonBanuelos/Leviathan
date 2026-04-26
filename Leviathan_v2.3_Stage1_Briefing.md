@@ -479,6 +479,57 @@ can't validate hygiene quality.
   task creation. How long before flagging?
 
 
+### Construction-quality slice — early deployment target (cross-cutting)
+
+This is not a sub-stage; it is the **first capability the upgraded
+system needs to demonstrate** — recognizing that its current DAG is
+not good and working to improve it. Smart behavior here is asking
+questions and making inferences to build up, using knowledge /
+research / brainstorming to build down. Sustained deliberation on a
+single decomposition; the recognition that recognition itself is the
+point.
+
+The behavior cuts across three existing sub-stages and requires a
+focused slice of each, not full sub-stage delivery. Build in this
+order:
+
+1. **1b (scratchpad)** — substrate for multi-cycle deliberation on a
+   single goal. Without it, sustained decomposition is impossible past
+   the 12-step cap.
+2. **Values memory seed** — a small, high-priority pinned memory entry
+   containing the articulated values (argmax Jason's r + the universal
+   reward function + working-theory-of-ethics, balanced against what is
+   empirically achievable). Anchors the recognition logic and the
+   asking-vs-inferring discrimination.
+3. **Construction slice of 1g** — structural-mode prompt addendum,
+   DAG-state-on-startup context augmentation (the brainstormer must
+   read full DAG state, not just the default 3-hop neighborhood, on
+   relevant cycles), and the recursive-decomposition flag mechanism.
+   The merge_goals / split_goal / delete_goal ops and the cadence-
+   based audit can land later under full 1g.
+4. **Knowledge-scout slice of 1e** — minimal scout dispatch with a
+   "what should I know about X before acting" question shape. Full
+   parallel fanout via the rate-aware scheduler can land later.
+5. **Consolidator self-data extension** — snapshot/diff/behavioral-
+   pattern emission so the brainstormer has concrete signals (e.g.
+   "task counts per goal are unbalanced") rather than relying on its
+   own ad-hoc recognition.
+
+Validation: bring the system up. If it recognizes the current DAG is
+incomplete (the four 40+ task SWE-Bench leaves needing decomposition;
+missing Jason-rooted parents above current top-level goals) and starts
+working — asking questions to build up, using its tools to build down,
+sustaining deliberation across cycles — that is validation. If it does
+not, the gaps are concrete and inspectable.
+
+Why this matters: the existing §7 sub-stages each build single pieces
+of substrate. None of them on its own gives the system the recognize-
+and-work capability that is the actual deployment target. The
+construction slice is the **smallest coherent thing that does**, and
+the rest of Stage 1 (full 1e, 1f, full 1g) can land afterward without
+blocking deployment of this behavior.
+
+
 ---
 
 ## 8. Floating fixes (do anytime)
