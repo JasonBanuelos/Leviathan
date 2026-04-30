@@ -153,6 +153,19 @@ class MiniDatabase:
         );
 
         -- =================================================================
+        -- SCRATCHPADS (new in v2.3 - sub-stage 1b)
+        -- One persistent scratchpad per goal. The brainstormer reads/writes
+        -- it across invocations to carry deliberation state. Char/token cap
+        -- is enforced at the tool layer, not in schema.
+        -- =================================================================
+        CREATE TABLE IF NOT EXISTS scratchpads (
+            goal_id TEXT PRIMARY KEY REFERENCES goals(id),
+            content TEXT NOT NULL DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+
+        -- =================================================================
         -- TASKS (existing, extended)
         -- =================================================================
         CREATE TABLE IF NOT EXISTS tasks (
@@ -1174,6 +1187,95 @@ class MiniDatabase:
                 (goal_id,)
             )
             return [dict(row) for row in cursor.fetchall()]
+
+    # =====================================================================
+    # SCRATCHPAD METHODS (new in v2.3 - sub-stage 1b)
+    # =====================================================================
+
+    def get_scratchpad(self, goal_id: str) -> Optional[dict]:
+        """Return the scratchpad for a goal, or None if it has none yet.
+
+        Result keys: goal_id, content, created_at, updated_at.
+        Empty content is a valid pad (returns dict with content='').
+        """
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "SELECT * FROM scratchpads WHERE goal_id = ?", (goal_id,)
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def write_scratchpad(self, goal_id: str, content: str) -> None:
+        """Full rewrite of the scratchpad for a goal. Creates it if missing.
+
+        Raises ValueError if goal_id does not exist (FK would fail anyway,
+        but the explicit check produces a clearer error). Char/token caps
+        are the tool layer's job, not this method's.
+        """
+        with self._get_connection() as conn:
+            cur = conn.execute("SELECT 1 FROM goals WHERE id = ?", (goal_id,))
+            if cur.fetchone() is None:
+                raise ValueError(f"No goal found with id {goal_id}")
+            conn.execute(
+                """
+                INSERT INTO scratchpads (goal_id, content, created_at, updated_at)
+                VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                ON CONFLICT(goal_id) DO UPDATE SET
+                    content = excluded.content,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (goal_id, content),
+            )
+            conn.commit()
+        print(f"[DB] Wrote scratchpad for {goal_id} ({len(content)} chars)")
+
+    def append_scratchpad(self, goal_id: str, text: str, separator: str = "\n") -> None:
+        """Append text to the scratchpad. Creates the pad if missing.
+
+        Joins with ``separator`` between existing content and the new text;
+        omits the separator when the pad is empty so the result does not
+        start with a blank line.
+        """
+        with self._get_connection() as conn:
+            cur = conn.execute("SELECT 1 FROM goals WHERE id = ?", (goal_id,))
+            if cur.fetchone() is None:
+                raise ValueError(f"No goal found with id {goal_id}")
+            cur = conn.execute(
+                "SELECT content FROM scratchpads WHERE goal_id = ?", (goal_id,)
+            )
+            row = cur.fetchone()
+            if row is None or not row["content"]:
+                new_content = text
+            else:
+                new_content = row["content"] + separator + text
+            conn.execute(
+                """
+                INSERT INTO scratchpads (goal_id, content, created_at, updated_at)
+                VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                ON CONFLICT(goal_id) DO UPDATE SET
+                    content = excluded.content,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (goal_id, new_content),
+            )
+            conn.commit()
+        print(f"[DB] Appended {len(text)} chars to scratchpad for {goal_id} (total {len(new_content)})")
+
+    def clear_scratchpad(self, goal_id: str) -> None:
+        """Empty the scratchpad without deleting the row. Used by the
+        consolidator after distilling pad content into memory entries."""
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                """
+                UPDATE scratchpads
+                SET content = '', updated_at = CURRENT_TIMESTAMP
+                WHERE goal_id = ?
+                """,
+                (goal_id,),
+            )
+            conn.commit()
+            if cur.rowcount:
+                print(f"[DB] Cleared scratchpad for {goal_id}")
 
     # =====================================================================
     # MEMORY ENTRY METHODS (new in v2.3)
