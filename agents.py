@@ -96,6 +96,8 @@ class BrainstormerAction(BaseModel):
         "pin",
         "unpin",
         "summarize_and_replace",
+        "scratchpad_write",
+        "scratchpad_append",
         "decide",
     ] = Field(
         description="The action to take this step."
@@ -125,6 +127,14 @@ class BrainstormerAction(BaseModel):
     memory_id: Optional[str] = Field(
         default=None,
         description="Memory entry ID (action='pin' or 'unpin')."
+    )
+    scratchpad_text: Optional[str] = Field(
+        default=None,
+        description="Text payload for action='scratchpad_write' (full rewrite) or "
+        "action='scratchpad_append' (append to existing pad). The pad is "
+        "scoped to the current goal and persists across invocations. "
+        "Hard cap ~8000 chars; over-cap writes return an error so you "
+        "are forced to choose what to keep."
     )
 
     # Final decision — only for action='decide'
@@ -620,6 +630,20 @@ class AgentRunner:
             if "summarize_and_replace" in tools:
                 return tools["summarize_and_replace"](section)
             return '{"error": "No summarize_and_replace tool available"}'
+
+        elif action == "scratchpad_write":
+            text = parsed.scratchpad_text or ""
+            print(f"      [Scratchpad write]: {len(text)} chars")
+            if "scratchpad_write" in tools:
+                return tools["scratchpad_write"](text)
+            return '{"error": "No scratchpad_write tool available (no active goal?)"}'
+
+        elif action == "scratchpad_append":
+            text = parsed.scratchpad_text or ""
+            print(f"      [Scratchpad append]: {len(text)} chars")
+            if "scratchpad_append" in tools:
+                return tools["scratchpad_append"](text)
+            return '{"error": "No scratchpad_append tool available (no active goal?)"}'
 
         else:
             return f'{{"error": "Unknown action: {action}"}}'
