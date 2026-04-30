@@ -138,6 +138,19 @@ class ContextBuilder:
             goal_context = self._format_goal_context(goal_id)
             manifest.add_section("Goal context", goal_context, forgettable=False)
 
+        # --- Scratchpad (per goal, persists across invocations) ---
+        if goal_id:
+            pad = self.db.get_scratchpad(goal_id)
+            pad_content = pad["content"] if pad and pad["content"] else ""
+            if pad_content:
+                manifest.add_section("Scratchpad", pad_content, forgettable=False)
+            else:
+                manifest.add_section(
+                    "Scratchpad",
+                    "(empty — use scratchpad_write or scratchpad_append to record deliberation that should persist across cycles)",
+                    forgettable=False,
+                )
+
         # --- Pinned memories (always present) ---
         pinned = self.db.get_pinned_memories()
         if pinned:
