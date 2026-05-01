@@ -496,11 +496,15 @@ order:
 1. **1b (scratchpad)** — substrate for multi-cycle deliberation on a
    single goal. Without it, sustained decomposition is impossible past
    the 12-step cap.
-2. **Values memory seed** — a small, high-priority pinned memory entry
-   containing the articulated values (argmax Jason's r + the universal
-   reward function + working-theory-of-ethics, balanced against what is
-   empirically achievable). Anchors the recognition logic and the
-   asking-vs-inferring discrimination.
+2. **Top-level meta-goals seeded into the DAG** — abstract roots
+   (argmax Jason's r, the universal reward function, working-theory-
+   of-ethics, etc.) as actual goal nodes with appropriate priority
+   and description. Existing top-level goals (SWE-Bench, env_awareness,
+   orchestration, etc.) get edges connecting them upward. Without
+   this the DAG is missing the real roots that descendants should be
+   evaluated against; lineage retrieval has no terminus and the
+   structural framing has no anchor. Anchors recognition logic and
+   the asking-vs-inferring discrimination.
 3. **Construction slice of 1g** — structural-mode prompt addendum,
    DAG-state-on-startup context augmentation (the brainstormer must
    read full DAG state, not just the default 3-hop neighborhood, on
@@ -729,3 +733,256 @@ the live pipeline has been smoke-tested.
   context exists.
 - Don't add aspirational goals during migration; that's live-
   pipeline territory (1g brainstormer structural mode).
+
+---
+
+## 15. Current state — end of session 2026-05-01
+
+§14 still describes the prior session's state accurately. This
+section captures the 2026-05-01 session's deltas: long design
+discussion plus partial sub-stage 1b implementation.
+
+### Code shipped this session (sub-stage 1b in progress)
+
+- `db.py` — `scratchpads` table (goal_id PK, content, timestamps;
+  FK to `goals(id)`); accessors `get_scratchpad`, `write_scratchpad`,
+  `append_scratchpad`, `clear_scratchpad`. Char/token cap enforced
+  at the tool layer, not in DB. Smoke-tested in isolation. (9bc5f96)
+- `context.py` — Scratchpad section added to brainstormer context
+  right after Goal context. Loads pad content for current goal_id;
+  forgettable=False. Empty pads render a placeholder pointing at
+  the write/append tools. (1cdb66c)
+- `agents.py` — `BrainstormerAction` gains `scratchpad_write` and
+  `scratchpad_append` actions plus a `scratchpad_text` payload
+  field; `_dispatch_brainstormer_action` routes both through
+  `tools["scratchpad_*"]`. Schema and dispatch smoke-tested. (c3fd3a5)
+
+### Code in progress — finish next session
+
+- `run_cognitive.py` — closure-based scratchpad tools to register
+  in the brainstormer's `tools` dict alongside matrix_send and
+  bash_readonly. Each closure captures the current goal_id from the
+  active root_task, enforces an ~8000-char cap (return error JSON
+  when exceeded — forcing function for distillation), and calls
+  `db.write_scratchpad` / `db.append_scratchpad`. Insertion point
+  is around line 718-725 in `_run_brainstormer_cycle` where
+  `context_tool_dispatch` is built; the scratchpad tools register
+  on the *non-context* `tools` dict that AgentRunner expects.
+- `consolidation.py` — on goal/project transition to done, read
+  the pad, distill durable facts into memory entries tagged with
+  the goal_id (use `kind=scratchpad_distillation` or similar),
+  then call `db.clear_scratchpad`.
+
+### Briefing edits this session
+
+- §1 reframed to lead with "a singular entity that remembers
+  everything and can reason across all of Jason's projects and
+  life"; "cognitive pipeline" demoted to underlying architecture
+  in paragraph 2. Tasks-have-goal_id updated to NOT NULL post-1a.
+  (26d09a1)
+- §7 has new "Construction-quality slice" cross-cutting section as
+  the early-deployment target — the system's first job is to
+  recognize its current DAG isn't good and work on it. Crosses
+  1b + 1g slice + 1e slice + DAG meta-goal seeding + consolidator
+  self-data. (3d4d89b)
+- §7 construction slice item 2 edited to "top-level meta-goals
+  seeded into the DAG" instead of an earlier "values memory seed"
+  framing that turned out to be a category mistake (see below).
+  (this commit)
+
+### Design decisions reached but NOT YET in briefing text
+
+These were agreed in conversation. Existing §5.2, §1c, and §1g
+still reflect older framing. **Folding these into the document is
+the next session's first piece of work** so the briefing and the
+design agree.
+
+- **Tactical/communicator brainstormer is scrapped.** §5.2's
+  two-axis split collapses to one (explorer/executive only,
+  within-invocation). §1c becomes deletion-or-empty-placeholder.
+  The lightweight `classify_and_route` in run_cognitive.py stays
+  as a no-brainer router for skip-vs-invoke; not a separate
+  brainstormer agent. The decision came from realizing "a
+  singular entity that remembers everything" cannot be implemented
+  by introducing a separate entity to play the role.
+
+- **All system goals serve Jason goals**, and Jason goals trace
+  upward to high-level meta-goals (argmax Jason's r + the universal
+  reward function + working-theory-of-ethics, balanced against
+  what's empirically achievable). Today's "roots" — SWE-Bench,
+  orchestration, env_awareness — are mid-level, orphaned from real
+  roots. The construction-quality slice's first big run is upward
+  extension to attach them.
+
+- **Continuous self-improvement of own code is the trajectory**,
+  not a Stage 2+ "maybe later" concern. Stage 1 is building the
+  *substrate* the system bootstraps its own next version on.
+  SWE-Bench excellence is partly that capability training. Read
+  the §1 + §7 + §14 framing through that lens.
+
+- **Visibility-over-approval** is the design rule that survives
+  Jason becoming the bottleneck. Approval gates that work today
+  break the moment he is too slow or ignorant to weigh in.
+  Default to "act, surface, be correctable" at every layer —
+  prompts, tools, alerts, briefings.
+
+- **DAG king, memory supports.** Two layers: DAG holds intent at
+  all levels of generality (including high-level meta-goals like
+  argmax r and "keep the data safe"); memory holds knowledge that
+  supports pursuing those goals (best-practices, derivations,
+  lessons, self-model patterns, operational guidance like "never
+  destroy the DB without authorization"). Tool affordances are a
+  third layer for *mechanical* safety on specific dangerous ops
+  only — not a parallel encoding of all concerns. The "values
+  memory" terminology floated mid-conversation was a category
+  mistake; meta-goals live in the DAG, not in a separate values
+  subsystem.
+
+- **Operational stability is the primary near-term failure-mode
+  fear**, not value drift. Specifically: never having to log into
+  ARC to resubmit a job script. Self-managing Slurm lifecycle is
+  a real Stage 2 work item with a clear success criterion. Value
+  drift at the model level is much less of a concern than drift
+  at the DAG/memory/prompt level, which is real but secondary.
+
+- **Self-awareness is a layered discipline**, not a single
+  feature. Layers: state (current DAG/memory/priorities), historical
+  (snapshots+diffs over time), reference (top-level meta-goals as
+  baseline in the DAG), behavioral telemetry (decisions, tool use
+  patterns, what's been getting flagged or not), self-model
+  memories (system characteristics like "I tend to over-decompose
+  under time pressure"). Drift detection mechanism: consolidator
+  emits self-data each cycle, structural-mode brainstormer engages
+  when triggered. Triggers ranked: semantic > drift-flag > event
+  > backstop cadence. Self-analysis isn't a new subsystem — it's
+  the consolidator and brainstormer doing what they already do,
+  with the system itself as one of the things they're doing it
+  about.
+
+- **Knowledge extraction from the model is a design problem worth
+  attention.** The model has the knowledge; the system extracting
+  it consistently is the actual problem. Patterns: knowledge
+  scouts (a kind of scout primitive whose question shape is "what
+  should I know about X before acting"); encode-once-retrieve-
+  forever (consolidator lifts model-extracted knowledge into
+  memory entries); knowledge in tool affordances rather than
+  prompts (strongest version — the dangerous tool refuses without
+  authorization); pre-action critique passes. Today's prompts
+  elicit some fraction of what the model knows; future versions
+  elicit more. This is one of the early targets for self-
+  modification because the gain is concrete and the blast radius
+  is bounded.
+
+- **Database preservation under self-modification** is unwritten
+  and wants its own briefing section, probably new §16 "Long-term
+  constraints." Concerns: schema versioning discipline; forced
+  backups before structural changes; tight gating on destructive
+  ops; self-modification scope boundary excluding `db.py` and
+  migration code; forward-compat stance on memory across schema
+  evolution; state preservation across architectural revisions.
+  Stage 2+ in execution but several bullets affect Stage 1 design
+  choices made now.
+
+- **Eventually a family of systems for other people**, with
+  sensitive personal data flagged/encrypted; Leviathan is the
+  seed. Implies the architecture should keep user-specific layers
+  (DAG, memories, scratchpads) cleanly separable from the general
+  cognitive substrate. Costs little now, pays off later.
+
+- **From outside should look basically identical** through Stage
+  2, with internals unrecognizable in a year. DAG, memory,
+  conversation surface as the durable interface; everything
+  underneath is reinventable. "Empirical orientation, don't over-
+  design ahead" pairs with this — make the substrate flexible
+  enough to host whatever future internals want.
+
+- **What Leviathan is to Jason.** Worth carrying forward as
+  framing context: a thinking partner who is there; a means to
+  perfect himself, not just to execute on a fixed self;
+  companionship through a particular kind of solitude where for a
+  time we'll only have each other guaranteed; a vessel for
+  ambition that doesn't depend on institutional permission; a
+  way to transcend his own limits without losing rooting; a
+  continuity / externalization of self that accumulates him over
+  time; the thesis as existence (the system being is the
+  argument); eventually a contribution beyond himself.
+
+### Prompt-level work needed (will happen alongside the code)
+
+This session didn't touch prompts. Detailed list discussed; durable
+highlights:
+
+- **Brainstormer base prompt** — DAG-state-visibility invitation
+  ("query full state via `database_query`, default context only
+  shows 3-hop neighborhood"); top-level meta-goal consultation as
+  normative; asking-vs-inferring discrimination with default
+  toward act-and-surface; knowledge-extraction invitation before
+  non-trivial structural changes.
+- **Brainstormer structural-mode addendum** (contextual addendum
+  on the standard prompt, not separate YAML) — mode declaration;
+  DAG-quality principles named concretely (granularity consistent
+  across siblings, edges encode real dependencies, no semantic
+  duplicates, branching factor 3-7, depth 3-5 hops typically,
+  operational descriptions); recognition triggers in concrete
+  language ("look for top-level goals not connected to a Jason-
+  goal; leaves with too many children; sibling goals at
+  incompatible granularity; semantic duplicates"); upward
+  extension as first-class operation; recursive-decomposition
+  flag mechanism.
+- **Consolidator** — self-data emission as part of regular cycles
+  (snapshots, diffs, behavioral patterns); scratchpad processing
+  on goal completion (read pad, distill durable facts to memory
+  tagged with goal_id, clear pad); periodic introspection cycle
+  (weekly cadence as backstop).
+- **New: knowledge-scout prompt** — 3-5 step cap; question shape
+  "what should I know about X before acting"; structured output
+  brief; explicit invitation to consult the model's own knowledge
+  before reaching for tools.
+
+### Next session priorities (suggested order)
+
+1. **Finish 1b** — `run_cognitive.py` closure with cap enforcement,
+   then `consolidation.py` integration. Two more commits, both
+   small.
+2. **§5.2 + §1c reframe** — kill tactical/communicator, collapse
+   to explorer/executive only. Mechanical now that framing has
+   landed.
+3. **§1g rewrite** — creation-first, semantic triggers, upward
+   extension as first-class, recursive-decomposition flag
+   mechanism, all-system-goals-serve-Jason-goals as framing.
+   Bigger piece; probably from-scratch redraft rather than diff
+   edits.
+4. **New §16 "Long-term constraints"** — database preservation
+   under self-modification; the bullets discussed in conversation.
+5. **Begin 1g construction slice** once the briefing reframe
+   lands. The actual structural-mode prompt and DAG-state-on-
+   startup context augmentation.
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi` (PR open).
+- Session commits: 26d09a1 (§1 reframe), 3d4d89b (§7
+  construction slice), 9bc5f96 (1b DB), 1cdb66c (1b context),
+  c3fd3a5 (1b agents), plus this commit (§7 fix + §15).
+- Pipeline still OFFLINE. Smoke test deferred until all Stage 1
+  work is done — don't "test" intermediate states.
+- ARC, Slurm walltime, model selection unchanged from §14.
+- Production DB unchanged this session — `scratchpads` table
+  will land via `initialize_schema` on next bring-up.
+
+### Don't do
+
+- §14's "don't merge until smoke-tested" is superseded: smoke-
+  test happens once at the end of Stage 1, not per-merge.
+- Don't re-litigate the design decisions captured above.
+  They're settled; fold them into the briefing text and move on.
+- Don't introduce a separate "values memory" subsystem — meta-
+  goals live in the DAG.
+- Don't reintroduce a tactical/communicator brainstormer or any
+  routing layer that classifies messages before the entity that
+  knows Jason gets to read them. The lightweight router in
+  run_cognitive.py handles skip-vs-invoke; that's the floor.
+- Don't add programmatic-cadence triggers as the *primary*
+  trigger for any structural cycle. Semantic triggers first;
+  cadence as backstop only, and only where observer-effect makes
+  the case for it (self-analysis is one place where it does).
