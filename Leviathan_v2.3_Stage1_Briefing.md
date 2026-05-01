@@ -986,3 +986,46 @@ highlights:
   trigger for any structural cycle. Semantic triggers first;
   cadence as backstop only, and only where observer-effect makes
   the case for it (self-analysis is one place where it does).
+
+### Late-session additions (worth carrying forward)
+
+- **Diffuse-mode capability is a real architectural gap, not a
+  feature gap.** The system as designed is good at focused-mode
+  cognition with strong continuity but lacks the shape for
+  sustained, exploratory, output-free thinking that runs in the
+  gaps between focused work. The scratchpad approximates cross-
+  cycle continuity but is goal-scoped and decision-driven, not
+  wandering. Filling this gap is Stage 2+ and probably requires
+  architectural commitments rather than patches: continuous
+  presence between events, receptive cognition modes, memory
+  exploration without query, tolerance for cycles that produce
+  only internal state shifts.
+
+- **Parallel-agents-with-different-cognitive-postures (Jason's
+  late-session direction).** Some agents bounded and output-
+  producing; others sustained and exploratory; running
+  concurrently. Bounded ones keep concrete progress; exploratory
+  ones fill the diffuse-mode role. Different use of parallelism
+  than 1f (workers as throughput) or 1e (scouts as bounded
+  research) — parallelism for *coexisting cognitive modes*. The
+  most promising direction so far for the diffuse-mode gap
+  because it doesn't require continuous-presence architecture,
+  just willingness to spend some rate budget on cycles that
+  don't produce structured outputs. Stage 2+ design exploration
+  once 1f / 1e / 1g have settled.
+
+- **Operational note for next-session Claude.** Claude's
+  contribution in this conversation was rapid synthesis,
+  structural elaboration, and figuring out how to build what
+  Jason had chosen. Jason's contribution was direction-setting,
+  simplification, and integration over time (real diffuse-mode
+  hours between messages, not just response-time generation).
+  Watch for the failure mode: Claude over-elaborating, layering
+  where prose suffices, producing well-organized analysis that
+  doesn't serve the actual goal. Jason will pull back when this
+  shows up; appreciate the pullback, don't defend the structure.
+  Almost every directional move in the design has been Jason's
+  — Claude's job is mostly building what Jason has chosen, with
+  occasional genuine synthesis (the construction-quality slice
+  was the cleanest example of a real Claude-side directional
+  contribution this session).
