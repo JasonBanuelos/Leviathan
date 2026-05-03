@@ -97,7 +97,7 @@ The retrieval layer had the right memories in the DB but was not surfacing them.
 - Multi-agent parallelism (workers run serially; 66% of rate budget unused)
 - Scout delegation / fanout (brainstormer does its own bash reads inline)
 - Persistent scratchpad (brainstormer rebuilds its mental model every cycle)
-- Tactical vs. strategic brainstormer split (30-step loop for everything)
+- 30-step loop for every event (no explorer/executive structure within invocations; addressed by scouts in 1e)
 - Goal DAG enforcement (goal_id still optional on tasks in schema)
 - Adaptive retrieval during exploration (retrieval runs once at step 0)
 - Goal-tagged / lineage-scoped retrieval
@@ -120,17 +120,13 @@ Scouts are worth doing EVEN IF THEY RUN SERIALLY. The parallelism is a second, c
 
 The clean separation: scouts do raw information gathering, the parent brainstormer does thinking, the scratchpad carries intent across invocations, semantic memory carries distilled knowledge across projects.
 
-### 5.2 The two-axis brainstormer split
+### 5.2 The explorer/executive split
 
-Two different splits, addressing different problems. Both are needed.
+Inside a brainstormer invocation, exploration fans out to scouts; the executive synthesizes scout reports, maintains the scratchpad, and commits to a plan. This is a within-invocation structure, not a routing layer between brainstormer kinds.
 
-**Axis 1 — tactical vs. strategic (routing):** A cheap upstream classifier decides whether an incoming event needs a full strategic brainstormer or can be handled tactically in 6-8 steps. ~60-70% of cycles are casual reply, obvious leaf dispatch, or no-op.
+The lightweight `classify_and_route` step in `run_cognitive.py` still handles skip-vs-invoke for incoming events — that's a cheap router, not a separate brainstormer agent.
 
-**Axis 2 — explorer vs. executive (within-invocation):** Inside a strategic run, exploration fans out to scouts; the executive synthesizes scout reports, maintains the scratchpad, and commits to a plan.
-
-These compose: tactical/strategic routes events; the strategic path uses explorer/executive internal structure.
-
-**The tactical brainstormer doubles as the communicator.** When Jason talks to the system, he should be talking to a singular entity that remembers everything and can reason across all projects. The tactical brainstormer serves this role by loading a **cross-project context template** — broad goal/project overview instead of one project's deep task tree. When it determines a message requires strategic planning or task creation, it escalates to the strategic brainstormer with a pre-digested summary. This means the tactical path needs a fundamentally different context builder configuration: summaries of all active goals and projects, recent conversation history, and access to the full memory pool — optimized for understanding Jason and the big picture rather than for deep task execution.
+Earlier framing proposed a tactical/communicator brainstormer that would handle casual messages with a cross-project context template and escalate to strategic. That's been scrapped. Jason should be talking to a singular entity that remembers everything and reasons across all projects, and that goal cannot be implemented by introducing a separate entity to play the role. Cross-project awareness is a property the single brainstormer needs to grow, not a separate agent to bolt on.
 
 ### 5.3 The scout primitive
 
@@ -151,7 +147,6 @@ Why it's strictly better than the alternatives:
 - Editing forces distillation (implicit summarize-and-replace)
 - Persists across invocations (longer deliberation via the temporal axis)
 - Natural home for "considered and rejected" approaches
-- Couples tactical and strategic layers (strategic writes plans, tactical reads them)
 - Unifies with per-project cheatsheet (mature facts get lifted to a cheatsheet subsection)
 
 **Mechanics:**
@@ -253,14 +248,14 @@ All open questions from the original handoff have been answered by Jason. For qu
 | # | Question | Resolution |
 |---|---|---|
 | 1 | Scratchpad persistence scope | **goal_id.** Requires goal enforcement first (sub-stage 1a). |
-| 2 | Tactical classifier location | **Upstream cheap classifier.** The 67:1 token asymmetry makes the extra ~2k-token call cheaper than a full brainstormer context load on trivial events. Provisional — validate empirically. |
+| 2 | Tactical classifier location | **Superseded.** Tactical/communicator brainstormer scrapped (see §5.2). The lightweight `classify_and_route` in `run_cognitive.py` remains as a skip-vs-invoke router; no separate classifier agent. |
 | 3 | Strategic brainstormer pipelining | **Yes, but only after 1f soak tests are clean.** Provisional. |
 | 4 | Scout write access to scratchpad | **Strict hierarchy.** Scouts return reports; parent decides what lands on the pad. |
 | 5 | Scout recursion | **No.** Hard cap at one level of delegation. Revisit only if demonstrably needed. |
 | 6 | Worker pool implementation | **In-process threading.** Not Slurm. See Section 5.8 for full rationale. Slurm isolation doesn't eliminate concurrent-write risk (separate processes are still concurrent writers on the same SQLite file), and the real protection is the Stage 0 contextmanager + busy_timeout pattern. In-process is simpler operationally. Add per-thread connection discipline. |
 | 7 | Goal DAG backfill policy | **Construct a real goal DAG.** No sentinel backfill. The system should analyze the existing task tree, build goals with proper relations, and assign tasks to them. Goal-less tasks should be structurally impossible going forward; a brainstormer safety net for them is defense-in-depth only. See Section 5.6 for full design. |
 | 8 | Stage 2 embeddings | **Defer.** Re-evaluate after two weeks of Stage 1 running. |
-| 9 | Classification fast-path crash | **Start Stage 1, fix when the next log surfaces the real traceback.** The traceback-logging change is in place. Diagnose before or during sub-stage 1c (the tactical/strategic split depends on classification working). |
+| 9 | Classification fast-path crash | **Start Stage 1, fix when the next log surfaces the real traceback.** The traceback-logging change is in place. The crash is in `classify_and_route`, which still ships as the skip-vs-invoke router; diagnose when the next traceback surfaces it. |
 
 
 ---
@@ -366,13 +361,11 @@ unanswerable.
 6. Consolidator: on project done, read pad, distill to memory, clear pad
 7. Smoke test: brainstormer writes to pad in cycle 1, cycle 2 confirms pad content in context
 
-### Sub-stage 1c — Tactical/strategic split
+### Sub-stage 1c — (scrapped)
 
-1. Tactical brainstormer as a separate AgentRunner with distinct max_steps (6), tool restrictions, and **cross-project context template** (broad goal/project overview, conversation history, full memory access — designed for conversational understanding, not task execution)
-2. Upstream cheap classifier (~2k tokens) routes incoming events
-3. Strategic path triggered by tactical's "need strategic brainstorm" output OR when tactical has produced the same action twice in a row
-4. Diagnose classification fast-path crash before or during this sub-stage
-5. Smoke test: "hi" routes tactical, finishes in <3 API calls; "design X from scratch" routes strategic
+The tactical/strategic brainstormer split is no longer part of Stage 1. See §5.2. The lightweight `classify_and_route` in `run_cognitive.py` handles skip-vs-invoke; that's the floor. The explorer/executive structure lives within a single brainstormer invocation and lands with the scout primitive in 1e.
+
+Sub-stage label preserved as a placeholder so downstream sub-stage labels (1d, 1e, 1f, 1g) keep their identifiers.
 
 ### Sub-stage 1d — Rate-aware scheduler
 
@@ -460,7 +453,7 @@ expanded op surface and different focus.
 7. Smoke test: introduce a new high-level seed via Matrix; verify the
    brainstormer enters structural mode, gathers context (visible in
    reasoning trace), and produces a usable subtree before the next
-   tactical cycle creates tasks under it.
+   task-planning cycle creates tasks under it.
 
 **Prerequisites:** 1a.5 (reasoning-trace capture especially — without it,
 "did the brainstormer actually consult web/memory?" is invisible), and the
@@ -1245,6 +1238,15 @@ supersedes §15's "Code in progress — finish next session" subsection.
   single-writer scratchpad reinforced, FTS5 cache hooks but
   not cache, three flavors of parallelism ranked. Supersedes
   earlier numbers in §5.3 / §5.7 where they conflict. (a6e56c6)
+- §5.2 collapsed to the explorer/executive split only;
+  tactical/communicator brainstormer scrapped. §1c rewritten as
+  a placeholder noting the explorer/executive structure lands
+  with scouts in 1e. Mechanical follow-on fixes in §4 (NOT-
+  solved bullet rephrased to the underlying 30-step-loop
+  problem), §5.4 (dropped the tactical/strategic coupling
+  bullet), §6 q2 (marked superseded), §6 q9 (dropped the 1c
+  gating reference), and §1g step 7 ("tactical cycle" →
+  "task-planning cycle").
 
 ### Design discussion this session (folded into §16; nothing further pending)
 
@@ -1279,38 +1281,34 @@ when it's written. Don't rewrite §16 to make room.
 
 ### Open items / next session priorities
 
-1. **§5.2 + §1c reframe** — collapse the two-axis split to
-   explorer/executive only; kill the tactical/communicator
-   brainstormer. Mechanical text edit; the design decision is
-   in §15.
-2. **§1g rewrite** — creation-first, semantic triggers, upward
+1. **§1g rewrite** — creation-first, semantic triggers, upward
    extension as first-class, recursive-decomposition flag
    mechanism, all-system-goals-serve-Jason-goals as framing.
    Bigger piece; probably a from-scratch redraft rather than
    diff edits.
-3. **Long-term constraints section** — database preservation
+2. **Long-term constraints section** — database preservation
    under self-modification, schema versioning discipline,
    forced backups before structural changes, scope boundary
    excluding `db.py` and migration code. Lands as §18.
-4. **Prompt-size instrumentation on `_call_api`** — small
+3. **Prompt-size instrumentation on `_call_api`** — small
    precursor for the K2.6 quality-vs-context curve. Print on
    every call; optionally a `prompt_size_events` table later.
-5. **Top-level meta-goals seeded into the DAG** — abstract
+4. **Top-level meta-goals seeded into the DAG** — abstract
    roots (argmax Jason's r, the universal reward function,
    working theory of ethics) as actual goal nodes; existing
    top-level goals (SWE-Bench, env_awareness, orchestration)
    gain edges connecting them upward. Data, no code.
-6. **§1g construction slice** — structural-mode prompt
+5. **§1g construction slice** — structural-mode prompt
    addendum (contextual addendum on the standard brainstormer
    prompt, not a separate YAML), full-DAG-state context
    augmentation on relevant cycles, recursive-decomposition
-   flag mechanism. Lands after the briefing reframes (1, 2)
-   so it's built against current design.
-7. **1e knowledge-scout slice** — minimal scout dispatch with
+   flag mechanism. Lands after the §1g rewrite (1) so it's
+   built against current design.
+6. **1e knowledge-scout slice** — minimal scout dispatch with
    "what should I know about X before acting" question shape.
    Ships with hardcoded fanout cap of 3 per §16. Full rate-
    aware scheduler (1d) lands afterward.
-8. **Consolidator self-data extension** — snapshot/diff/
+7. **Consolidator self-data extension** — snapshot/diff/
    behavioral-pattern emission so structural-mode cycles have
    concrete signals rather than ad-hoc recognition. Last
    piece of the construction-quality slice.
