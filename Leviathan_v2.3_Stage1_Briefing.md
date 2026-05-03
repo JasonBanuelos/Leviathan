@@ -1316,7 +1316,8 @@ when it's written. Don't rewrite §16 to make room.
 ### Operational state
 
 - Branch: `claude/review-stage-1-briefing-wLMEi` (PR open).
-  Three commits this session: c105445, 1785f6f, a6e56c6.
+  Commits this session: c105445, 1785f6f, a6e56c6, 867d856,
+  eae38d6 (the §5.2/§1c reframe).
 - Pipeline still OFFLINE. §15's "smoke-test happens once at
   the end of Stage 1" still stands.
 - ARC, Slurm walltime, model selection unchanged from §14.
