@@ -69,9 +69,22 @@ class ConsolidationEngine:
         This method is safe to call every iteration — if there's nothing to
         process, it returns False immediately with no LLM calls.
         """
+        did_work = False
+
+        # Scratchpad distillation runs every iteration regardless of
+        # chronicle state. Done-goal pads are short-lived; we want them
+        # to land in memory promptly so goal-scoped retrieval can pick
+        # the distilled facts up on the next strategic cycle.
+        try:
+            if self._distill_scratchpads() > 0:
+                did_work = True
+        except Exception as e:
+            print(f"⚠️  Scratchpad distillation error (non-fatal): {type(e).__name__}: {e}")
+            traceback.print_exc()
+
         # Quick check: anything to process?
         if not self.db.has_unconsolidated_data():
-            return False
+            return did_work
 
         # Gather the batch
         batch = self._gather_batch()
@@ -118,6 +131,82 @@ class ConsolidationEngine:
             traceback.print_exc()
             # Don't advance cursor — batch will be retried
             return False
+
+    def _distill_scratchpads(self) -> int:
+        """Distill done-goal scratchpads into goal-tagged memory entries.
+
+        Idempotent: a pad only appears in the work list while it has
+        non-empty content, so a partial distillation re-runs next
+        iteration and the memory layer's duplicate detection absorbs
+        the overlap.
+        """
+        pads = self.db.get_scratchpads_to_distill()
+        if not pads:
+            return 0
+        distilled = 0
+        for pad in pads:
+            goal_id = pad["goal_id"]
+            description = pad.get("description") or "(no description)"
+            content = pad.get("content") or ""
+            print(f"🧪 Distilling scratchpad for done goal {goal_id} "
+                  f"({len(content)} chars)")
+            try:
+                user_content = self._build_scratchpad_distillation_prompt(
+                    goal_id=goal_id,
+                    description=description,
+                    content=content,
+                )
+                raw_response = self._call_consolidation_llm(user_content)
+                if raw_response is None:
+                    print(f"⚠️  Distillation LLM returned None for goal {goal_id}; will retry.")
+                    continue
+                entries = self._parse_response(raw_response)
+                if entries is None:
+                    print(f"⚠️  Failed to parse distillation response for goal {goal_id}; will retry.")
+                    continue
+                stored = 0
+                for entry in entries:
+                    try:
+                        self.db.create_memory_entry(
+                            content=entry["content"],
+                            category=entry["category"],
+                            tags=entry.get("tags", "") or "scratchpad",
+                            source_refs=f"scratchpad:{goal_id}",
+                            goal_id=goal_id,
+                            supersedes=entry.get("supersedes"),
+                        )
+                        stored += 1
+                    except Exception as e:
+                        print(f"⚠️  Failed to store distilled entry for goal {goal_id}: {e}")
+                # Clear pad even if zero entries were stored — the LLM
+                # judged the pad held nothing durable, and leaving the
+                # content makes the same call repeat next iteration.
+                self.db.clear_scratchpad(goal_id)
+                distilled += 1
+                print(f"   ✅ Distilled goal {goal_id} into {stored} memory entries; pad cleared.")
+            except Exception as e:
+                print(f"⚠️  Distillation error for goal {goal_id}: {type(e).__name__}: {e}")
+                traceback.print_exc()
+        return distilled
+
+    def _build_scratchpad_distillation_prompt(
+        self, goal_id: str, description: str, content: str
+    ) -> str:
+        return (
+            "=== SCRATCHPAD DISTILLATION ===\n"
+            f"Goal {goal_id} just transitioned to status='done'. Its "
+            "scratchpad accumulated decisions, considered-and-rejected "
+            "approaches, and intermediate notes during work on this "
+            "goal. Extract durable facts, patterns, or preferences "
+            "worth carrying forward into long-term memory. Drop "
+            "ephemeral todos and step-by-step scratch work that no "
+            "longer matters now that the goal is done. Output the same "
+            "memory-entry JSON shape used for ordinary consolidation.\n"
+            "\n"
+            f"=== GOAL DESCRIPTION ===\n{description}\n"
+            "\n"
+            f"=== SCRATCHPAD CONTENT ===\n{content}\n"
+        )
 
     def _gather_batch(self) -> dict:
         """Gather a batch of unprocessed chronicle entries."""

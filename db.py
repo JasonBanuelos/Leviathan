@@ -1277,6 +1277,28 @@ class MiniDatabase:
             if cur.rowcount:
                 print(f"[DB] Cleared scratchpad for {goal_id}")
 
+    def get_scratchpads_to_distill(self) -> list[dict]:
+        """Return scratchpads belonging to done goals that still have content.
+
+        Used by the consolidator's distillation pass on each iteration.
+        ``clear_scratchpad`` is what removes a pad from this list once
+        its content has been successfully distilled, so the rule is
+        idempotent: a partial distillation re-runs next iteration, and
+        the memory layer's own duplicate detection absorbs the overlap.
+        """
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                """
+                SELECT s.goal_id, s.content, g.description
+                FROM scratchpads s
+                JOIN goals g ON g.id = s.goal_id
+                WHERE g.status = 'done'
+                  AND s.content IS NOT NULL
+                  AND TRIM(s.content) != ''
+                """,
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
     # =====================================================================
     # MEMORY ENTRY METHODS (new in v2.3)
     # =====================================================================
@@ -1346,6 +1368,7 @@ class MiniDatabase:
         weight: float = 1.0,
         supersedes: Optional[str] = None,
         check_duplicates: bool = True,
+        goal_id: Optional[str] = None,
     ) -> dict:
         """Create a memory entry. Returns dict with id, is_duplicate, existing_id.
 
@@ -1354,12 +1377,14 @@ class MiniDatabase:
                 entry was created). Populated from the chronicle batch timestamps.
             supersedes: If set, marks the old entry as superseded.
             check_duplicates: If True, check for similar existing entries before inserting.
-        
+            goal_id: Tag this memory to a specific goal so context.py's
+                tiered retrieval can prefer goal-lineage matches.
+
         Returns:
             dict with keys: "id" (str), "is_duplicate" (bool), "existing_id" (Optional[str])
         """
         import re
-        
+
         # Check for duplicates if enabled and content is long enough
         if check_duplicates:
             word_count = len(re.findall(r'\b[a-zA-Z0-9]{3,}\b', content))
@@ -1371,15 +1396,15 @@ class MiniDatabase:
                     self.bump_memory_weight(existing_id, amount=0.5)
                     print(f"[DB] Duplicate detected, skipping (similarity: {similarity:.2f}) -> {existing_id}")
                     return {"id": existing_id, "is_duplicate": True, "existing_id": existing_id}
-        
+
         mem_id = make_id("mem")
 
         with self._get_connection() as conn:
             conn.execute(
                 """INSERT INTO memory_entries
-                   (id, content, category, tags, source_refs, source_timestamp, weight, status)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, 'active')""",
-                (mem_id, content, category, tags, source_refs, source_timestamp, weight)
+                   (id, content, category, tags, source_refs, source_timestamp, weight, status, goal_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)""",
+                (mem_id, content, category, tags, source_refs, source_timestamp, weight, goal_id)
             )
 
             if supersedes:
