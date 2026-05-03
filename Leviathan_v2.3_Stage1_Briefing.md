@@ -1029,3 +1029,172 @@ highlights:
   occasional genuine synthesis (the construction-quality slice
   was the cleanest example of a real Claude-side directional
   contribution this session).
+
+---
+
+## 16. Parallel-agent design constraints
+
+Construction-quality and parallelism are co-designed: the
+construction-quality slice is the first real test of multiple
+agents running concurrently on the same goal, and the parallelism
+shape is the first real test of whether the construction behavior
+holds under fanout. This section is the reference for how that
+co-design lands. It supersedes any earlier numbers in §5.3 / §5.7
+where they conflict.
+
+### 16.1 Empirical priors
+
+We do not yet have K2.6-specific quality-vs-context-size data on
+this pipeline. Until measured, design against the following:
+
+- **K2.5 effective-context curve** (third-party benchmarks):
+  92-94% accuracy to ~100K tokens, 82-86% at 150-200K, 75-80% at
+  the full 256K. "Safe working memory" ~150K. A separate
+  evaluation pegs *effective* context for hardest tasks under
+  ~32K. Treat 100K as the soft knee.
+- **K2.6 design intent** (Moonshot's announcement): scaling to
+  300 sub-agents and 4,000 coordinated steps in their reference
+  scenario. The model is built for swarm-shaped workloads at
+  scales well past anything we plan to run. Inference: when our
+  parallelism breaks something, the bottleneck will almost
+  certainly be ours (memory layer, scratchpad coordination,
+  prompt-size accumulation), not the model's coordination
+  capacity. Be conservative on caps for safety, not because the
+  model can't handle larger fanouts.
+- **Rate budget is loose under K2.6.** At 5-15 min per call and a
+  16.7 req/min ceiling, steady-state in-flight can exceed 100
+  calls. We're at 5.7/min observed. The 3k/3h cap is not the
+  binding constraint for any near-term parallel design; what
+  binds is per-agent context quality and memory-layer throughput.
+
+### 16.2 Per-call prompt budget
+
+- **Soft cap: 80K tokens per `_call_api` invocation.** Below the
+  K2.5 100K knee with margin, well above the 32K hard-task floor.
+  Apply to every role (brainstormer, worker, scout, consolidator).
+- **Instrument first.** Log prompt size on every `_call_api`. The
+  goal is to build our own K2.6 quality-vs-context curve from
+  live cycles rather than continuing to run on K2.5 prior data.
+  Cheapest place: add a print at call time and (optionally
+  later) a `prompt_size_events` table when we want to plot.
+- **Existing pruning** (`keep_last_pairs=10`, 8K user-cap) bounds
+  individual messages but not aggregate prompt size. With
+  scout-report aggregation landing in the strategic brainstormer,
+  per-step growth is no longer just message accumulation — it's
+  observation injection. Watch for breaches of the soft cap and
+  tighten the aggregation rule before tightening pruning further.
+
+### 16.3 Scout caps and fanout
+
+§5.3's "up to N in parallel via the rate-aware scheduler" lands
+as concrete numbers:
+
+- **Default fanout 3, hard cap 5.** Cap is the smallest fanout
+  that demonstrates parallelism (not a serial sequence in
+  disguise) while staying inside memory-layer comfort and
+  context-absorption budget.
+- **Per-scout step cap 5** (already in §5.3). Per-scout output
+  cap **~500 tokens**. At fanout=5 the parent absorbs ≤2.5K of
+  new context per dispatch.
+- **In absence of 1d (rate-aware scheduler), use a hardcoded
+  fanout cap of 3.** Worst-case math: fanout=3 × 5 steps × 10 min
+  ≈ 36 calls in an hour, well below the 1000/hr ceiling. Safe in
+  isolation. The hardcoded constant is the forcing function for
+  1d if we ever want to compose construction with workers (1f).
+- **Knowledge-scout slice in construction-quality** ships with
+  the hardcoded cap and no scheduler. Wire 1d in afterward when
+  we have multi-cycle or multi-worker competition for budget and
+  real data on memory-layer load.
+
+### 16.4 Scratchpad write discipline
+
+§5.4's "only the parent strategic brainstormer writes; scouts do
+not" is reinforced by parallel design needs:
+
+- **Parent-only writes** keeps the pad single-writer regardless
+  of fanout, avoids write-ordering bugs, and makes the
+  consolidator's distillation rule unambiguous.
+- The cap (8K chars / ~2K tokens) is enforced at the tool layer
+  in `run_cognitive.py`, not in `db.py`. Exceeding returns an
+  error JSON; the brainstormer sees the error as an observation
+  and is forced to distill or rewrite. **This is the forcing
+  function for the pad-as-distillation behavior; do not soften
+  it without re-deriving the substitute pressure.**
+- If a future "diffuse-mode" or "different-cognitive-postures"
+  agent needs pad mutation, the single-writer rule breaks and
+  needs a different design (per-agent sub-pads, append log,
+  CRDT). Stage 2+; flag if it surfaces before then.
+
+### 16.5 Memory-layer concurrency
+
+`FTS5 + weighted multi-query RRF` runs once per `_auto_retrieve`
+call and is not work-shared across queries. Under fanout:
+
+- N concurrent scouts on the same goal issue N overlapping
+  retrievals. SQLite WAL + `busy_timeout=5000` handles moderate
+  concurrent reads; FTS5 ranking under contention has not been
+  measured here.
+- **Cache hooks, not yet cache.** Instrument query hashes per
+  call so we can see overlap rates in the live data. Build a
+  `(goal_id, query_hash) → result_ids` cache with a short TTL
+  (30-60s) **only if** the data shows significant overlap. Do
+  not pre-build the cache.
+- **Lineage filtering must be doing real work.** §1a shipped the
+  `goal_id` column on `memory_entries` and the tiered retrieval
+  in `context.py`. Before parallelism stresses retrieval,
+  verify the SQL plan for goal-lineage filtering actually
+  narrows the search.
+- **Per-thread connection discipline** (already in 1f's plan)
+  becomes load-bearing as soon as scouts and workers run in
+  threads. Each thread gets its own connection; never share.
+
+### 16.6 Scheduler priority classes
+
+When 1d (rate-aware scheduler) lands, it gates more than just
+hourly request count:
+
+- **Priority classes:** `structural` > `worker_dispatch` >
+  `tactical_router`. A construction-mode cycle in mid-fanout
+  must not get starved by ordinary task dispatch competing for
+  the same hourly budget.
+- The same priority signal can gate memory-layer access in the
+  future if FTS5 contention turns out to bite. Scheduler is the
+  natural single point of throttling.
+
+### 16.7 Three flavors of parallelism, ranked by cleanliness
+
+For reference when deciding what goes where:
+
+1. **Scouts (1e)** — bounded research, narrow context, distilled
+   return. Compounding win with the 67:1 token asymmetry. Build
+   first; the construction-quality slice ships only the
+   knowledge-scout shape ("what should I know about X before
+   acting"), full fanout lands later.
+2. **Workers (1f)** — wall-clock throughput on independent
+   leaves. 2.9x cap. Coordination risk in concurrent SQLite
+   writers and the atomic-claim race. Designed; not built. Do
+   last in Stage 1; soak-test 24h.
+3. **Parallel cognitive postures** (Jason's late-session
+   direction in §15) — bounded executive + sustained
+   exploratory in parallel. Cheap on rate budget (one slow call
+   at a time per agent), expensive on scratchpad/DAG mutation
+   discipline if exploratory agents write to shared state.
+   Stage 2+; design exploration only after 1e/1f/1g have settled.
+
+### 16.8 Validation strategy
+
+Once construction-quality is up:
+
+- Watch for prompt-size breaches of the 80K soft cap. If they
+  happen, tighten scout-report aggregation, not pruning further.
+- Watch for FTS5 query overlap rates in the cache-hooks log.
+  If overlap is low, the cache is unnecessary; if high, build it.
+- Watch for scratchpad-cap-error JSONs in the brainstormer
+  trajectory. If they fire frequently, the pad is being asked
+  to hold too much; the structural-mode prompt addendum probably
+  needs to point harder at "decisions and intent, not evidence."
+  If they never fire, the pad may be underused — different
+  failure mode (the brainstormer isn't engaging the substrate),
+  worth its own diagnosis.
+- The 300-sub-agent finding sets the prior: when something
+  breaks under parallelism, look at our infrastructure first.
