@@ -227,7 +227,7 @@ def format_project_state(tasks: list[dict]) -> str:
         if t.get("stuck_iterations") and t["stuck_iterations"] > 0:
             line += f"\n   stuck_iterations: {t['stuck_iterations']}"
         if t.get("reactivated_at") and t.get("parent_id") is None:
-            line += f"\n   🔁 Reactivated at: {t["reactivated_at"]}"
+            line += f"\n   🔁 Reactivated at: {t['reactivated_at']}"
         lines.append(line)
     return "\n".join(lines)
 
@@ -724,12 +724,76 @@ def _run_brainstormer_cycle(
         "summarize_and_replace": ctx_tools.summarize_and_replace,
     }
 
+    # --- Set up scratchpad tools (per-cycle closures over the active goal_id) ---
+    # Cap is the forcing function for distillation: exceeding it returns
+    # an error JSON, which is the observation the brainstormer sees and
+    # has to react to. Pinned to ~2K tokens worth of chars.
+    SCRATCHPAD_CHAR_CAP = 8000
+    active_goal_id = effective_root.get("goal_id") if effective_root else None
+
+    def _scratchpad_write(text: str) -> str:
+        if not active_goal_id:
+            return '{"error": "scratchpad_write requires an active goal_id"}'
+        if len(text) > SCRATCHPAD_CHAR_CAP:
+            return json.dumps({
+                "error": "scratchpad cap exceeded",
+                "chars": len(text),
+                "cap": SCRATCHPAD_CHAR_CAP,
+                "hint": "distill before writing; the pad is meant to hold "
+                        "decisions and intent, not raw evidence",
+            })
+        try:
+            db.write_scratchpad(active_goal_id, text)
+        except Exception as e:
+            return json.dumps({"error": f"{type(e).__name__}: {e}"})
+        return json.dumps({"ok": True, "chars": len(text), "goal_id": active_goal_id})
+
+    def _scratchpad_append(text: str) -> str:
+        if not active_goal_id:
+            return '{"error": "scratchpad_append requires an active goal_id"}'
+        pad = db.get_scratchpad(active_goal_id)
+        existing_len = len(pad["content"]) if pad and pad.get("content") else 0
+        # +1 for the separator newline that append_scratchpad inserts when
+        # the pad is non-empty.
+        projected = existing_len + len(text) + (1 if existing_len > 0 else 0)
+        if projected > SCRATCHPAD_CHAR_CAP:
+            return json.dumps({
+                "error": "scratchpad cap would be exceeded by append",
+                "existing_chars": existing_len,
+                "appending_chars": len(text),
+                "projected_chars": projected,
+                "cap": SCRATCHPAD_CHAR_CAP,
+                "hint": "rewrite the pad with scratchpad_write to compress, "
+                        "or drop stale notes before appending more",
+            })
+        try:
+            db.append_scratchpad(active_goal_id, text)
+        except Exception as e:
+            return json.dumps({"error": f"{type(e).__name__}: {e}"})
+        return json.dumps({
+            "ok": True, "appended_chars": len(text),
+            "total_chars": projected, "goal_id": active_goal_id,
+        })
+
+    # Install only when an active goal is available; the agents.py
+    # dispatcher already returns a "no tool available" observation when
+    # the key is absent, which is the right behavior for no-goal cycles.
+    if active_goal_id:
+        brainstormer.tools["scratchpad_write"] = _scratchpad_write
+        brainstormer.tools["scratchpad_append"] = _scratchpad_append
+
     # --- Run brainstormer ---
     user_content = manifest.assemble_user_content()
-    bs_output, trajectory = brainstormer.run_brainstormer(
-        user_content=user_content,
-        context_tools=context_tool_dispatch,
-    )
+    try:
+        bs_output, trajectory = brainstormer.run_brainstormer(
+            user_content=user_content,
+            context_tools=context_tool_dispatch,
+        )
+    finally:
+        # Pop the per-cycle closures so a subsequent no-goal cycle doesn't
+        # reuse a stale active_goal_id captured in this closure.
+        brainstormer.tools.pop("scratchpad_write", None)
+        brainstormer.tools.pop("scratchpad_append", None)
 
     if bs_output is None:
         print("⚠️  Brainstormer returned None.")
