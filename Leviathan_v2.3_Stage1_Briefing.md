@@ -1198,3 +1198,144 @@ Once construction-quality is up:
   worth its own diagnosis.
 - The 300-sub-agent finding sets the prior: when something
   breaks under parallelism, look at our infrastructure first.
+
+---
+
+## 17. Current state — end of session 2026-05-03
+
+§15 described in-progress 1b items and an open list of design
+decisions to fold into the briefing. Both shipped this session.
+§14 and §15 remain accurate as historical snapshots; this section
+supersedes §15's "Code in progress — finish next session" subsection.
+
+### Code shipped this session (sub-stage 1b finished)
+
+- `run_cognitive.py` — per-cycle scratchpad closures over the
+  active root_task's `goal_id`. Install on `brainstormer.tools`
+  before `run_brainstormer`, pop in a `finally` so a no-goal
+  cycle does not reuse a stale captured `goal_id`. 8K-char cap
+  enforced at the tool layer; exceeding returns an error JSON
+  the brainstormer sees as an observation. (c105445)
+- `run_cognitive.py` — drive-by fix for a Python 3.10 nested-
+  quote f-string bug at line 230 that predated this branch and
+  blocked `py_compile`. Same Stage 0 class as the earlier
+  fixes; this one had been missed. (c105445)
+- `db.py` — `create_memory_entry` now accepts an optional
+  `goal_id`, populating the column 1a added so `context.py`'s
+  tiered retrieval can prefer goal-lineage matches for these
+  entries. New `get_scratchpads_to_distill` helper joins
+  scratchpads to goals filtered to `status='done'` with non-
+  empty content. (1785f6f)
+- `consolidation.py` — `_distill_scratchpads` runs
+  unconditionally each iteration, with an inline distillation
+  prompt so no new YAML was needed. Idempotent: a partial run
+  re-fires next iteration; the memory layer's duplicate
+  detection absorbs overlap. Pad cleared even when zero
+  entries are stored, so an LLM "nothing durable here"
+  judgment doesn't loop. (1785f6f)
+
+### Briefing edits this session
+
+- §16 "Parallel-agent design constraints" added — captures
+  empirical priors (K2.5 effective-context curve, K2.6 swarm
+  design intent), 80K soft per-call prompt budget, scout
+  fanout default 3 / hard cap 5 / output ~500 tokens,
+  hardcoded fanout cap as 1d substitute for the construction-
+  quality slice, scheduler priority classes for when 1d lands,
+  single-writer scratchpad reinforced, FTS5 cache hooks but
+  not cache, three flavors of parallelism ranked. Supersedes
+  earlier numbers in §5.3 / §5.7 where they conflict. (a6e56c6)
+
+### Design discussion this session (folded into §16; nothing further pending)
+
+The 2026-05-03 conversation focused on parallelism design under
+K2.6. Key beats, all reflected in §16:
+
+- The rate cap (3000/3h) is loose under K2.6's 5-15 min calls;
+  the binding constraints are per-agent context quality and
+  memory-layer throughput, not request-rate budget.
+- Moonshot designed K2.6 specifically for agent swarms (300
+  sub-agents, 4000 coordinated steps in their reference
+  scenario). Our caps are conservative even by their design
+  intent; bottlenecks under parallelism will be ours.
+- "Parallelism is part of construction-quality" — not a
+  sequenced sub-stage, a co-designed property. The knowledge-
+  scout slice ships with a hardcoded fanout cap of 3; full
+  rate-aware scheduling (1d) lands afterward when there's
+  multi-cycle competition for budget.
+- Prompt-size instrumentation on `_call_api` is a small
+  standalone precursor that should land alongside or before
+  the scout dispatch so we start collecting a K2.6 curve from
+  cycle 1, instead of continuing to design against K2.5
+  third-party data.
+
+### Section numbering note
+
+§15's "Next session priorities" item 4 referred to a future
+"new §16 'Long-term constraints'" section. §16 is now the
+parallelism design section; the long-term-constraints section
+should land as §18 (or whichever number is open at the time)
+when it's written. Don't rewrite §16 to make room.
+
+### Open items / next session priorities
+
+1. **§5.2 + §1c reframe** — collapse the two-axis split to
+   explorer/executive only; kill the tactical/communicator
+   brainstormer. Mechanical text edit; the design decision is
+   in §15.
+2. **§1g rewrite** — creation-first, semantic triggers, upward
+   extension as first-class, recursive-decomposition flag
+   mechanism, all-system-goals-serve-Jason-goals as framing.
+   Bigger piece; probably a from-scratch redraft rather than
+   diff edits.
+3. **Long-term constraints section** — database preservation
+   under self-modification, schema versioning discipline,
+   forced backups before structural changes, scope boundary
+   excluding `db.py` and migration code. Lands as §18.
+4. **Prompt-size instrumentation on `_call_api`** — small
+   precursor for the K2.6 quality-vs-context curve. Print on
+   every call; optionally a `prompt_size_events` table later.
+5. **Top-level meta-goals seeded into the DAG** — abstract
+   roots (argmax Jason's r, the universal reward function,
+   working theory of ethics) as actual goal nodes; existing
+   top-level goals (SWE-Bench, env_awareness, orchestration)
+   gain edges connecting them upward. Data, no code.
+6. **§1g construction slice** — structural-mode prompt
+   addendum (contextual addendum on the standard brainstormer
+   prompt, not a separate YAML), full-DAG-state context
+   augmentation on relevant cycles, recursive-decomposition
+   flag mechanism. Lands after the briefing reframes (1, 2)
+   so it's built against current design.
+7. **1e knowledge-scout slice** — minimal scout dispatch with
+   "what should I know about X before acting" question shape.
+   Ships with hardcoded fanout cap of 3 per §16. Full rate-
+   aware scheduler (1d) lands afterward.
+8. **Consolidator self-data extension** — snapshot/diff/
+   behavioral-pattern emission so structural-mode cycles have
+   concrete signals rather than ad-hoc recognition. Last
+   piece of the construction-quality slice.
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi` (PR open).
+  Three commits this session: c105445, 1785f6f, a6e56c6.
+- Pipeline still OFFLINE. §15's "smoke-test happens once at
+  the end of Stage 1" still stands.
+- ARC, Slurm walltime, model selection unchanged from §14.
+- Production DB unchanged this session — `create_memory_entry`
+  signature change is backward-compatible (new param has a
+  default), so existing call sites keep working.
+
+### Don't do
+
+- §15's "Don't do" list still applies in full.
+- Don't change the 8K-char scratchpad cap without re-deriving
+  the substitute pressure for distillation. The cap is the
+  forcing function, not a soft preference.
+- Don't add a memory-layer cache before instrumenting query
+  overlap. Pre-built caches without measurement add complexity
+  for unclear gain.
+- Don't reorder construction-quality slice items before the
+  briefing reframes (1, 2 above) land. Building against the
+  about-to-be-rewritten §1g produces work that has to be
+  redone.
