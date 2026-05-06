@@ -168,8 +168,16 @@ Why it's strictly better than the alternatives:
 | 5 | Adaptive retrieval during exploration | Stage 1 | Re-retrieve every N steps using recent command history. Implemented as a scout kind. |
 | 6 | Semantic embeddings (sqlite-vec) | Stage 2 | Deferred. Re-evaluate after two weeks of Stage 1 running. |
 | 7 | Force explicit recall() before bash | Prompt-only | Zero cost to try; data suggests weak adherence without tool enforcement |
+| 8 | Manual matrix-history search/read | Stage 1 | Brainstormer-driven fallback for when automatic memory fails. FTS5 over the `messages` table filtered to `sender='jason'`; fetch by id with surrounding context. Independent of consolidation/retrieval/scratchpad — last-resort substrate. |
 
-**Stage 1 retrieval package:** 3 + 5 + 7. Sequencing: do 3 first (schema change) because 5 can use the goal_id filter when it reruns.
+**Stage 1 retrieval package:** 3 + 5 + 7 + 8. Sequencing: do 3 first (schema change) because 5 can use the goal_id filter when it reruns. 8 is independent and can land anytime.
+
+**Manual matrix-history search/read (option 8) — design.** ContextBuilder already surfaces unread messages and the last 5 recent ones, but everything older is reachable only through whatever the consolidator distilled into `memory_entries`. When that pipeline fails — Jason said something important weeks ago, consolidation skipped or mangled it, retrieval doesn't surface it, the relevant memory got pruned/decayed — the brainstormer currently has no way to dig. New tools on the brainstormer:
+- `search_jason_messages(query, limit=20)` — FTS5 over `messages` filtered to `sender='jason'`, returns id + created_at + snippet. Requires a new `messages_fts` virtual table (cheap migration; same pattern as `tasks_fts` / `memory_entries_fts` in db.py).
+- `read_jason_message(message_id, context_window=2)` — full content of one message plus the ±N surrounding messages (either sender) so the brainstormer can read in conversational context, not in isolation.
+- Optional: extend the same surface to `sender='system'` for forensic debugging.
+
+Scoped explicitly as forensic / fallback use. Prompt-level guidance must frame it as "use when you suspect automatic memory missed something Jason told you," so it doesn't become the default exploration path — that would defeat the consolidator's compression role and re-inflate prompt cost. High insurance value against silent memory-layer regressions; cheap to build.
 
 ### 5.6 Goal DAG enforcement and construction
 
@@ -1312,6 +1320,14 @@ when it's written. Don't rewrite §16 to make room.
    behavioral-pattern emission so structural-mode cycles have
    concrete signals rather than ad-hoc recognition. Last
    piece of the construction-quality slice.
+8. **Manual matrix-history search/read (§5.5 #8)** —
+   `search_jason_messages` and `read_jason_message` tools on
+   the brainstormer as a fallback for when automatic memory
+   misses something Jason told it. Needs a `messages_fts`
+   virtual table (same pattern as `tasks_fts` /
+   `memory_entries_fts`). Independent of other sub-stages;
+   can land anytime. Prompt framing must scope it to forensic
+   use so it doesn't displace the consolidator pipeline.
 
 ### Operational state
 
