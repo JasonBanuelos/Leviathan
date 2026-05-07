@@ -196,7 +196,7 @@ The fix is a **forcing function, not a capability addition.** If every task must
 - Fix `link_current_project` flag in the `set_goal` handler — currently parsed but not implemented (there's a comment in handler.py admitting this)
 
 **Goal DAG construction pass (migration):** Instead of backfilling existing tasks to a `goal_unrouted` sentinel, the system should analyze the existing task tree and construct a real goal DAG. This is a series of brainstormer runs with a special-purpose prompt:
-1. First batch of cycles: brainstormer reads the full task tree, reasons about what objectives the work serves, creates goals with appropriate `contributes_to`/`requires`/`related` edges
+1. First batch of cycles: brainstormer reads the full task tree, reasons about what objectives the work serves, creates goals with appropriate `contributes_to`/`requires` edges
 2. Second batch: assigns every existing task to its inferred goal via the new `update_task_goal` method
 3. The goal DAG itself serves as persistent state between runs — each cycle queries what's been built so far
 
@@ -554,15 +554,26 @@ prompt-size instrumentation in §17 next-session item 3.
 - Branching factor 3-7 typical; outside this range, suspect mis-
   decomposition.
 - Depth 3-5 hops typical from a meta-goal to a workable leaf.
-- Edges encode real dependencies — `contributes_to`, `requires`,
-  `related` used precisely, not interchangeably.
+- Edges encode real dependencies — `contributes_to` and `requires`
+  used precisely, not interchangeably.
 - No semantic duplicates; merge candidates surface when two goals'
   descriptions overlap meaningfully.
-- Operational descriptions — a goal's description should describe what
-  pursuing it looks like, not just what it is.
 
-These are state invariants, not just prompt phrasing, so they live here
-and the prompt addendum references them.
+These are state invariants the structural cycle can detect or count,
+so they live here and the prompt addendum references them.
+
+**Operational-description quality (separate from the invariants).** A
+goal's description should describe what pursuing the goal looks like
+in concrete terms, not just label what it is. Not mechanically
+checkable, so not an invariant. Enforced at write-time on roots and
+meta-goals: the meta-goal seed pass (§19) sets the bar; the
+structural-mode addendum maintains the style for new top-level goals
+the brainstormer adds via upward extension. A single rigorous
+`description` field carries both the identity and the pursuit-shape
+— no separate column. Lower-tree goals can be terser without harm;
+their context comes from the surrounding subtree, and forcing
+operational prose at every level inflates the prompt window for
+marginal gain.
 
 **11. Visibility-over-approval throughout.** Every structural op writes
 a diff line to the scratchpad. Every cycle's structural actions are
@@ -1667,8 +1678,9 @@ Mechanics agreed for the seeding pass:
   no-ops and the ids can be referenced from code/prompts later.
 - `INSERT OR IGNORE` on goals; check-before-insert on `goal_edges`
   to keep `add_goal_edge`'s cycle detection happy.
-- Meta-goals connect to each other via `related` (co-equal roots),
-  not `contributes_to`.
+- Meta-goals stand as unconnected co-equal roots — no edges between
+  them. Co-equality reads off "no parents, no inbound edges,"
+  which matches the relation-set retirement decision below.
 - The current top-level goals (SWE-Bench, env_awareness,
   orchestration, etc.) get the obvious upward `contributes_to`
   edges; exhaustive upward extension is structural-cycle work per
@@ -1677,9 +1689,54 @@ Mechanics agreed for the seeding pass:
 Risk to flag: the wording is consequential. These become the
 lineage terminus for retrieval and the anchor for structural-mode
 recognition. Worth iterating on a text-only proposal before any DB
-writes. Also worth confirming `add_goal_edge`'s cycle detection
-behaves sanely with `related` edges between roots — most prior
-edges have been hierarchical.
+writes.
+
+### Design decisions following the meta-goal discussion
+
+Two further decisions reached after the seeding mechanics above:
+
+**1. `related` edge type retired.** Net steady-state value over
+keeping it (whether renamed `peer` for co-roots or `cross_cuts`
+with a required `reason` field) is small. Cross-tree visibility
+gets covered by shared meta-goal ancestors plus description text
+once meta-goals are seeded; peer-root status reads off "no parents,
+no inbound edges" structurally, no relation needed. Cleanup load
+on the structural cycle (§1g item 10's "edges used precisely")
+drops from three relation types to two. If the brainstormer later
+turns out to be missing cross-cutting concerns it should be
+catching, add `cross_cuts` (with required `reason`) at that point —
+cheaper to add later from real evidence than to keep cleaning up
+an over-emitted fuzzy relation now.
+
+Follow-on work, lands alongside `seed_meta_goals.py`:
+- Schema migration drops `related` from `goal_edges`'s CHECK
+  constraint.
+- The legacy `env_awareness related SWE-Bench` edge (§14) gets
+  deleted.
+- `db.py`'s lineage walk and actionable-goals query already
+  exclude `related`, so no behavior change there. Confirm no other
+  live code path branches on `relation = 'related'` before
+  shipping the migration.
+
+**2. Operational descriptions: one rigorous `description` field,
+not a separate `pursuit_guidance` column.** The id (e.g.
+`goal_argmax_jason_r`) is the compact reference; `description`
+holds the operational text — what pursuing the goal looks like in
+concrete terms. Two-field designs invite drift between identity
+text and pursuit text (one gets updated, the other doesn't); one
+rigorous field avoids that and matches the existing schema.
+Operational-description rigor is a write-time prompt-level
+requirement on roots and meta-goals — the seed script enforces it
+for the initial set, the structural-mode addendum maintains the
+bar for any new top-level goals added later via upward extension.
+Lower-tree goals can be terser; surrounding subtree context
+substitutes for explicit pursuit prose, and forcing operational
+descriptions all the way down inflates prompts for marginal gain.
+
+Concrete consequence: §1g item 10 moves operational descriptions
+out of the "invariants the structural cycle can detect" list (they
+aren't measurable) into a separate paragraph framed as a
+write-time requirement on roots. Edit landed in this session.
 
 ### Open items / next session priorities
 
@@ -1691,9 +1748,13 @@ begins).
 Highest-leverage next pieces, roughly ordered:
 
 1. **Meta-goal wording pass** — refine the candidate list above
-   into operational descriptions (§1g item 10), then ship the
-   `seed_meta_goals.py` script. Unblocks the §1g construction
-   slice and the upward-extension first run.
+   into single rigorous `description` strings (per §19's
+   operational-description decision), then ship the
+   `seed_meta_goals.py` script. The script also lands the schema
+   migration that drops `related` from `goal_edges`'s CHECK
+   constraint and deletes the legacy `env_awareness related
+   SWE-Bench` edge (§14). Unblocks the §1g construction slice and
+   the upward-extension first run.
 2. **§1g construction slice** (§17 item 5) — structural-mode
    prompt addendum, full-DAG-state context augmentation,
    `decomposition_status` enum + claim heartbeat schema.
