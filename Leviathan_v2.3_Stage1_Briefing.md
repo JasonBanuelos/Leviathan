@@ -1587,3 +1587,148 @@ no code changes, briefing edits only.
 - Don't make `delete_goal` or `merge_goals` execute on first call
   during 1g implementation. The soft gate is the design; the
   one-cycle latency is the cost of the veto opportunity.
+
+---
+
+## 19. Current state — end of session 2026-05-07 (afternoon)
+
+§17's items 3 (prompt-size instrumentation) and 8 (forensic matrix-
+history search/read) shipped this session. §14, §15, §17, §18 remain
+accurate as historical snapshots; this section supersedes §17's
+open-list entries for those two items.
+
+### Code shipped this session
+
+- `agents.py` — `_call_api` log line now emits a structured
+  `[PromptSize] chars=… est_tokens=… pct_80k=…% msgs=…` field on
+  every call. Streaming path inherits via delegation. Substrate
+  for the K2.6 quality-vs-context curve per §16.2; a future
+  `prompt_size_events` table can be parsed straight from log files
+  if/when we want to plot.
+- `agents.py` — `BrainstormerAction` gains `search_jason_messages`
+  and `read_jason_message` actions, plus `message_id` and
+  `context_window` fields. Dispatch branches return error JSON
+  when tools are absent.
+- `db.py` — `messages_fts` virtual table over `messages.content`
+  with AI/AU/AD triggers. One-time index build via FTS5 `'rebuild'`,
+  gated by a `system_state` flag. Note: `COUNT(*)` on
+  external-content FTS5 proxies the count to the content table, so
+  it can't be used to detect an empty index — the `system_state`
+  flag is the right gate.
+- `db.py` — `search_jason_messages(query, limit=20)` returns id +
+  created_at + snippet, filtered to `sender='jason'`.
+  `read_jason_message(message_id, context_window=2)` returns the
+  target plus ±N surrounding messages (any sender) for
+  conversational context. Window capped at 5 server-side.
+- `run_cognitive.py` — `_make_search_jason_tool`,
+  `_make_read_jason_tool` factories; both installed on
+  `brainstormer.tools` at AgentRunner init alongside
+  `database_query`. (Stable closures over `db`; no per-cycle
+  goal_id capture — these tools don't depend on cycle state.)
+- `prompts/brainstormer.yaml` — tool docs explicitly framed as
+  forensic / last-resort fallback per §5.5 #8. Manifest updated to
+  include the four tools added since (`search_jason_messages`,
+  `read_jason_message`, plus `scratchpad_write` /
+  `scratchpad_append` which had been missed in 1b's manifest pass).
+
+Smoke-tested: fresh-DB search/read, `sender='jason'` filtering,
+backfill on a pre-existing DB without `messages_fts`, and re-init
+idempotency.
+
+### Design discussion this session
+
+Meta-goal seeding (§17 item 4) — initial candidate list, wording
+TBD. Treat as a starting point, not a settled set; the structural-
+mode brainstormer is expected to refine and extend during its first
+construction-quality runs (per §1g item 2 on upward extension):
+
+- **argmax Jason's r** — the prime directive; everything traces
+  upward to this. Operational gloss TBD.
+- **The universal reward function** — companion / counterweight to
+  argmax-Jason's-r per §15. Operational gloss TBD.
+- **Working theory of ethics** — the empirical, evolving framing
+  that constrains and shapes what argmax-r looks like in practice.
+- **Operational stability** — concretely, never having to log into
+  ARC to resubmit a job script. §15 named this as the primary
+  near-term failure-mode fear.
+- **Data preservation** — the "never destroy the DB without
+  authorization" framing from §15. Crosses the
+  yet-to-be-written long-term-constraints section (§17 item 2).
+- **Companionship / continuous-presence** — placeholder pulling
+  from §15's "what Leviathan is to Jason" framing. May or may not
+  belong as a separate node; defer until the first three are
+  worded well enough to compare against.
+
+Mechanics agreed for the seeding pass:
+
+- Data-only via a small idempotent script (`seed_meta_goals.py`,
+  dry-run by default — same shape as `seed_v23_memories.py`).
+- Stable hand-chosen ids (e.g. `goal_argmax_jason_r`) so reruns are
+  no-ops and the ids can be referenced from code/prompts later.
+- `INSERT OR IGNORE` on goals; check-before-insert on `goal_edges`
+  to keep `add_goal_edge`'s cycle detection happy.
+- Meta-goals connect to each other via `related` (co-equal roots),
+  not `contributes_to`.
+- The current top-level goals (SWE-Bench, env_awareness,
+  orchestration, etc.) get the obvious upward `contributes_to`
+  edges; exhaustive upward extension is structural-cycle work per
+  §1g step 2 — don't try to do all of it in the seed pass.
+
+Risk to flag: the wording is consequential. These become the
+lineage terminus for retrieval and the anchor for structural-mode
+recognition. Worth iterating on a text-only proposal before any DB
+writes. Also worth confirming `add_goal_edge`'s cycle detection
+behaves sanely with `related` edges between roots — most prior
+edges have been hierarchical.
+
+### Open items / next session priorities
+
+§17's items 2, 4, 5, 6, 7 still apply; items 3 and 8 are now
+shipped. §18's two new items still apply (ARC 4Help ticket;
+`decomposition_status` schema design when 1g implementation
+begins).
+
+Highest-leverage next pieces, roughly ordered:
+
+1. **Meta-goal wording pass** — refine the candidate list above
+   into operational descriptions (§1g item 10), then ship the
+   `seed_meta_goals.py` script. Unblocks the §1g construction
+   slice and the upward-extension first run.
+2. **§1g construction slice** (§17 item 5) — structural-mode
+   prompt addendum, full-DAG-state context augmentation,
+   `decomposition_status` enum + claim heartbeat schema.
+3. **1e knowledge-scout slice** (§17 item 6) with hardcoded
+   fanout cap of 3 per §16.3.
+4. **Long-term constraints section** (§17 item 2) — lands as §20
+   when written; §18 and §19 ate the originally-earmarked slot.
+5. **ARC 4Help ticket on rate ceilings** (§18 new item) — low-
+   effort, high-optionality.
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi` (PR open). Session
+  commit: 6228327 (this session's code), and this commit (briefing
+  edits).
+- Pipeline still OFFLINE. §15's "smoke-test happens once at the
+  end of Stage 1" still stands.
+- ARC, Slurm walltime, model selection unchanged from §14.
+- Production DB unchanged this session — schema additions
+  (`messages_fts` virtual table + triggers, the
+  `messages_fts_built` flag in `system_state`) will land on next
+  pipeline init via `initialize_schema` + `_run_migrations`.
+
+### Don't do
+
+- §15's, §17's, and §18's "Don't do" lists still apply in full.
+- Don't let `search_jason_messages` / `read_jason_message` become
+  the default exploration path. They are scoped as forensic /
+  last-resort in the prompt for a reason — if the brainstormer
+  starts reaching for them before `recall()` and goal-lineage
+  retrieval, the consolidator's compression role breaks down and
+  per-step prompt cost re-inflates. Watch the brainstormer
+  trajectory for over-use; tighten the prompt framing if it shows
+  up.
+- Don't commit meta-goal seed data without iterating on wording
+  first. Anchor wording is consequential; a half-baked seed
+  becomes the lineage terminus for retrieval and the structural-
+  mode anchor for everything downstream.
