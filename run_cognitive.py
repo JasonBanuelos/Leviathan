@@ -371,6 +371,8 @@ def main():
                 "bash_readonly": readonly_adapter.execute,
                 "database_query": _make_db_query_tool(db),
                 "matrix_send": lambda msg: _matrix_send_tool(matrix, db, msg),
+                "search_jason_messages": _make_search_jason_tool(db),
+                "read_jason_message": _make_read_jason_tool(db),
             },
             stream=True,
         )
@@ -909,6 +911,52 @@ def _make_db_query_tool(db):
         except Exception as e:
             return json.dumps({"error": str(e)})
     return query_tool
+
+
+def _make_search_jason_tool(db):
+    """Forensic FTS5 search over Jason's incoming messages.
+
+    Last-resort fallback when the consolidator/retrieval pipeline missed
+    something Jason said. Returns id + created_at + snippet (no full
+    content); follow up with read_jason_message for the full text in
+    conversational context. See briefing §5.5 #8.
+    """
+    def search_tool(query: str) -> str:
+        import json
+        if not query or not query.strip():
+            return json.dumps({"error": "Empty query."})
+        try:
+            rows = db.search_jason_messages(query, limit=20)
+            return json.dumps({
+                "results": rows,
+                "count": len(rows),
+                "hint": "Use read_jason_message(message_id) to fetch the full "
+                        "message in conversational context.",
+            })
+        except Exception as e:
+            return json.dumps({"error": str(e)})
+    return search_tool
+
+
+def _make_read_jason_tool(db):
+    """Read one message by id plus the ±N surrounding messages (any
+    sender) so the brainstormer reads it in conversational context.
+    Companion to search_jason_messages. See briefing §5.5 #8.
+    """
+    def read_tool(message_id: int, context_window: int = 2) -> str:
+        import json
+        try:
+            mid = int(message_id)
+        except (TypeError, ValueError):
+            return json.dumps({"error": "message_id must be an integer."})
+        try:
+            result = db.read_jason_message(mid, context_window=context_window)
+            if result is None:
+                return json.dumps({"error": f"No message with id={mid}."})
+            return json.dumps(result, default=str)
+        except Exception as e:
+            return json.dumps({"error": str(e)})
+    return read_tool
 
 
 def _matrix_send_tool(matrix, db, msg: str) -> str:

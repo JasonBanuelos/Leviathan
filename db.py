@@ -311,6 +311,29 @@ class MiniDatabase:
             INSERT INTO memory_entries_fts(rowid, content, tags)
             VALUES (new.rowid, new.content, new.tags);
         END;
+
+        -- Messages FTS (Stage 1, sub-stage 1: forensic search/read fallback
+        -- for when the consolidator/retrieval pipeline misses something
+        -- Jason told the system. See briefing §5.5 #8.)
+        CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+            content,
+            content=messages, content_rowid=rowid
+        );
+
+        CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
+            INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content);
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
+            INSERT INTO messages_fts(messages_fts, rowid, content)
+            VALUES ('delete', old.rowid, old.content);
+            INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content);
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
+            INSERT INTO messages_fts(messages_fts, rowid, content)
+            VALUES ('delete', old.rowid, old.content);
+        END;
         """
         with self._get_connection() as conn:
             conn.executescript(schema)
@@ -359,6 +382,28 @@ class MiniDatabase:
                 if col not in mem_columns:
                     conn.execute(sql)
                     print(f"📦 Migration: added {col} column to memory_entries")
+
+            # Stage 1: one-time backfill of messages_fts for DBs that
+            # accumulated message history before the FTS index existed.
+            # The triggers handle new inserts; this only runs once, gated
+            # by a flag in system_state. We can't probe COUNT(*) on the
+            # FTS table to detect an empty index — with external content
+            # (content=messages) SQLite proxies that count to the content
+            # table, so it always returns the message count regardless of
+            # whether the index has been built. FTS5's 'rebuild' command
+            # is the canonical way to (re)build the index from content.
+            cursor = conn.execute(
+                "SELECT value FROM system_state WHERE key = 'messages_fts_built'"
+            )
+            if not cursor.fetchone():
+                conn.execute(
+                    "INSERT INTO messages_fts(messages_fts) VALUES('rebuild')"
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO system_state (key, value) "
+                    "VALUES ('messages_fts_built', 'v1')"
+                )
+                print("📦 Migration: built messages_fts index")
 
             conn.commit()
 
@@ -949,6 +994,66 @@ class MiniDatabase:
             )
             messages = [dict(row) for row in cursor.fetchall()]
             return messages[::-1]
+
+    # -- Forensic matrix-history search/read (briefing §5.5 #8) --
+    # Last-resort fallback for when the consolidator/retrieval pipeline
+    # missed something Jason told the system. Scoped to sender='jason' so
+    # results are what Jason said, not what the system said back.
+
+    def search_jason_messages(self, query: str, limit: int = 20) -> list[dict]:
+        """FTS5 search over Jason's incoming messages. Returns id +
+        created_at + a snippet (no full content — caller follows up with
+        read_jason_message for the full text in conversational context).
+        """
+        clean_query = sanitize_fts_query(query)
+        if not clean_query:
+            return []
+        sql = """
+            SELECT m.id, m.created_at, m.read,
+                   snippet(messages_fts, 0, '[', ']', ' … ', 12) AS snippet,
+                   rank
+            FROM messages m
+            JOIN messages_fts ON m.rowid = messages_fts.rowid
+            WHERE messages_fts MATCH ? AND m.sender = 'jason'
+            ORDER BY rank
+            LIMIT ?
+        """
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.execute(sql, (clean_query, limit))
+                return [dict(row) for row in cursor.fetchall()]
+        except Exception as e:
+            print(f"⚠️  Jason-message search failed for '{clean_query}': {e}")
+            return []
+
+    def read_jason_message(self, message_id: int, context_window: int = 2) -> Optional[dict]:
+        """Return one message by id plus the ±N surrounding messages
+        (any sender) so the caller can read it in conversational context,
+        not in isolation. Returns None if message_id doesn't exist.
+        """
+        # Cap context_window so a runaway argument can't pull the whole
+        # log into a brainstormer observation.
+        context_window = max(0, min(context_window, 5))
+        with self._get_connection() as conn:
+            cursor = conn.execute("SELECT * FROM messages WHERE id = ?", (message_id,))
+            row = cursor.fetchone()
+            if not row:
+                return None
+            target = dict(row)
+            before: list[dict] = []
+            after: list[dict] = []
+            if context_window > 0:
+                cursor = conn.execute(
+                    "SELECT * FROM messages WHERE id < ? ORDER BY id DESC LIMIT ?",
+                    (message_id, context_window),
+                )
+                before = [dict(r) for r in cursor.fetchall()][::-1]
+                cursor = conn.execute(
+                    "SELECT * FROM messages WHERE id > ? ORDER BY id ASC LIMIT ?",
+                    (message_id, context_window),
+                )
+                after = [dict(r) for r in cursor.fetchall()]
+            return {"target": target, "before": before, "after": after}
 
     # =====================================================================
     # GOAL METHODS (new in v2.3)

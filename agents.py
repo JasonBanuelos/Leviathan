@@ -98,6 +98,8 @@ class BrainstormerAction(BaseModel):
         "summarize_and_replace",
         "scratchpad_write",
         "scratchpad_append",
+        "search_jason_messages",
+        "read_jason_message",
         "decide",
     ] = Field(
         description="The action to take this step."
@@ -135,6 +137,16 @@ class BrainstormerAction(BaseModel):
         "scoped to the current goal and persists across invocations. "
         "Hard cap ~8000 chars; over-cap writes return an error so you "
         "are forced to choose what to keep."
+    )
+    message_id: Optional[int] = Field(
+        default=None,
+        description="Matrix message id (action='read_jason_message'). The id "
+        "is the integer returned by search_jason_messages."
+    )
+    context_window: Optional[int] = Field(
+        default=None,
+        description="±N surrounding messages to include with read_jason_message "
+        "(default 2, capped at 5 server-side)."
     )
 
     # Final decision — only for action='decide'
@@ -645,6 +657,23 @@ class AgentRunner:
                 return tools["scratchpad_append"](text)
             return '{"error": "No scratchpad_append tool available (no active goal?)"}'
 
+        elif action == "search_jason_messages":
+            q = parsed.query or ""
+            print(f"      [SearchJason]: {q[:120]}")
+            if "search_jason_messages" in tools:
+                return tools["search_jason_messages"](q)
+            return '{"error": "No search_jason_messages tool available"}'
+
+        elif action == "read_jason_message":
+            mid = parsed.message_id
+            window = parsed.context_window if parsed.context_window is not None else 2
+            print(f"      [ReadJason]: id={mid} window={window}")
+            if mid is None:
+                return '{"error": "read_jason_message requires message_id"}'
+            if "read_jason_message" in tools:
+                return tools["read_jason_message"](mid, window)
+            return '{"error": "No read_jason_message tool available"}'
+
         else:
             return f'{{"error": "Unknown action: {action}"}}'
 
@@ -749,8 +778,20 @@ class AgentRunner:
     def _call_api(self, messages: list[dict], response_format: type[BaseModel]) -> str:
         import time as _time
 
+        # Prompt-size instrumentation. Tagged [PromptSize] for grep/parse —
+        # this is the substrate for the K2.6 quality-vs-context curve we
+        # build from live cycles (briefing §16.2). Token estimate is the
+        # standard chars/4 heuristic; exact tokenization isn't worth the
+        # cost here. Soft cap is 80K tokens per call (briefing §16.2);
+        # logging % of cap so breaches are obvious in the runtime log.
         prompt_chars = sum(len(m.get("content", "")) for m in messages)
-        print(f"      [API Call] {self.role} | ~{prompt_chars} chars prompt | model={self.model}")
+        est_tokens = prompt_chars // 4
+        pct_80k = (est_tokens / 80_000) * 100
+        print(
+            f"      [API Call] {self.role} | model={self.model} | "
+            f"[PromptSize] chars={prompt_chars} est_tokens={est_tokens} "
+            f"pct_80k={pct_80k:.1f}% msgs={len(messages)}"
+        )
 
         # Reset per-call reasoning capture; will be populated below.
         self.last_reasoning = ""

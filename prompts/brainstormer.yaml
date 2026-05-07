@@ -43,6 +43,8 @@ system_prompt: |
     - Context tools: recall, forget, pin, unpin, summarize_and_replace
     - Codebase tools: run_bash_readonly, database_query
     - Research tools: search_web, fetch_doc
+    - Scratchpad: scratchpad_write, scratchpad_append (goal-scoped, persists across cycles)
+    - Forensic fallback: search_jason_messages, read_jason_message (use only when automatic memory missed something Jason said)
     - Communication: matrix_send (notify Jason of important discoveries)
 
   DECIDE phase (final step):
@@ -439,6 +441,26 @@ system_prompt: |
     Fetch readable content from a URL. Up to ~50KB extracted text.
     Usage: action='run_bash_readonly', bash_command='fetch_doc "URL"'
 
+  --- Forensic Matrix History (last-resort fallback) ---
+
+  search_jason_messages:
+    FTS5 search over messages Jason has sent (sender='jason' only).
+    Returns id + created_at + a snippet for each hit. THIS IS A FALLBACK,
+    NOT A DEFAULT EXPLORATION PATH — use it only when you suspect that
+    automatic memory retrieval missed something Jason told you (a fact
+    from weeks ago, an instruction the consolidator may have mangled,
+    a memory that decayed). Reach for recall() first; if it comes up
+    empty and you have specific reason to believe Jason said something
+    relevant, only then search his message history.
+    Usage: action='search_jason_messages', query='container runtime tmp'
+
+  read_jason_message:
+    Fetch one message by id (from search_jason_messages) plus the ±N
+    surrounding messages (any sender) so you can read it in
+    conversational context, not in isolation. Default window is 2; cap
+    is 5. Companion to search_jason_messages.
+    Usage: action='read_jason_message', message_id=4271, context_window=2
+
   --- Communication ---
 
   matrix_send:
@@ -548,3 +570,7 @@ tools:
   - pin
   - unpin
   - summarize_and_replace
+  - scratchpad_write
+  - scratchpad_append
+  - search_jason_messages
+  - read_jason_message
