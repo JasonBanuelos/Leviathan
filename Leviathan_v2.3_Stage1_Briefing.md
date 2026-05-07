@@ -454,10 +454,19 @@ semantic trigger for the next structural cycle. Same machinery whether
 the seed was a fresh user mission or a leaf that outgrew its size.
 `in_progress` carries `claimed_by` (cycle_id) and a heartbeat;
 abandoned claims revert to `needed` after a timeout (mirrors 1f's
-atomic-claim pattern, so the same primitive serves both, and parallel
-structural cycles can't double-decompose a goal). `failed` surfaces
-"the brainstormer tried and concluded this goal isn't decomposable as
-stated" — different signal, may want rephrasing or a different parent.
+atomic-claim pattern). The claim primitive's job in Stage 1 is
+**crash-recovery and re-entrancy safety** — a structural cycle that
+dies mid-decompose has its claim time out, the goal reverts to
+`needed`, the next structural cycle picks it up cleanly. Stage 1
+runs at most one structural cycle at a time (see §16.7); genuine
+concurrent structural decomposition is deferred. The same claim
+primitive supports parallel structural cycles if and when that
+becomes desirable, with no schema changes — but coherence concerns
+(DAG-topology write conflicts, soft-gate ambiguity across
+concurrent cycles, drift-flag races) make serial-with-claim-safety
+the right Stage-1 default. `failed` surfaces "the brainstormer
+tried and concluded this goal isn't decomposable as stated" —
+different signal, may want rephrasing or a different parent.
 
 **4. Triggers, semantic-first ranking:**
 
@@ -1345,6 +1354,22 @@ For reference when deciding what goes where:
    discipline if exploratory agents write to shared state.
    Stage 2+; design exploration only after 1e/1f/1g have settled.
 
+   Within (3), **parallel diffuse-vs-diffuse cycles are
+   structurally lower-risk than parallel structural-vs-structural
+   cycles**, even though both are postures. Diffuse mode's write
+   surface is narrow — memory_entries, scratchpad, scout-report
+   absorption — and does not mutate goal topology. Two diffuse
+   cycles operating on different concerns produce at worst
+   redundant findings the consolidator dedupes; they do not
+   produce incoherent DAG state. Structural cycles, by contrast,
+   write to goal topology and the soft-gate semantics depend on
+   "the next structural cycle" being unambiguous (§1g item 8),
+   which dissolves under concurrency. Implication: when Stage-2+
+   posture-parallelism gets designed, the diffuse-vs-diffuse
+   shape is the cleaner first step, and structural-vs-structural
+   stays serial with claim-recovery (per §1g item 3) until there
+   is a strong reason to revisit.
+
 ### 16.8 Validation strategy
 
 Once construction-quality is up:
@@ -1806,3 +1831,185 @@ Highest-leverage next pieces, roughly ordered:
   first. Anchor wording is consequential; a half-baked seed
   becomes the lineage terminus for retrieval and the structural-
   mode anchor for everything downstream.
+
+---
+
+## 20. Current state — end of session 2026-05-07 (evening)
+
+Design-discussion session. No code shipped. Briefing edits
+captured the parts of the discussion that were settled enough to
+land; the rest is recorded here as Stage-2+ design intent so it
+does not rot.
+
+§14, §15, §17, §18, §19 remain accurate as historical snapshots.
+This section adds Stage-2+ direction and supersedes nothing —
+§19's open-list is still the live next-up.
+
+### Briefing edits this session
+
+- §16.1 added a bullet on ARC compute capacity being loose (up
+  to 8 Genoa Zen 4 CPUs per Slurm job, effectively unconstrained
+  concurrent job count). Implication: Stage-2+ separate-process
+  designs (e.g. source-watcher daemons) carry operational
+  complexity, not compute cost. Commit cf09c69.
+- §1g item 3 reframed the `claimed_by`/heartbeat primitive as
+  crash-recovery and re-entrancy safety rather than concurrency
+  support. Stage 1 runs at most one structural cycle at a time;
+  the schema supports parallel structural if revisited later, no
+  changes needed.
+- §16.7 added a note within (3) that parallel diffuse-vs-diffuse
+  is structurally lower-risk than parallel structural-vs-
+  structural — diffuse's narrower write surface (memory,
+  scratchpad, scout reports; no DAG topology) means concurrent
+  diffuse cycles produce redundant findings rather than
+  incoherent DAG state. The cleaner first step into Stage-2+
+  posture-parallelism if it is ever pursued.
+
+### Design discussion this session — Stage-2+ direction, not yet implementable
+
+**Construction-quality parallelism shape: serial structural,
+parallel scout, deferred posture-parallelism.** Walked through
+three flavors of "parallel structural" and concluded none of
+them earn their coherence cost in Stage 1. The `decomposition_
+status` claim primitive's real Stage-1 job is crash-recovery,
+not concurrency. (Edit landed in §1g item 3.)
+
+**Freshness routing as typed queues with per-topic targets.**
+Cadence on staying-up-to-date is per-topic, not per-posture:
+SOTA-AI freshness routes to the structural queue (re-decomposes
+high-level goals as the world model updates), library-doc and
+codebase-self-knowledge freshness routes to the executive queue
+(decision-context for active work), low-priority background
+topics route to a diffuse queue. Each freshness topic registers
+with both a refresh cadence and a target queue. Sketched table
+shape:
+
+```
+freshness_topics(
+  topic_id, query_template, last_refreshed_at,
+  refresh_interval, target_queue, priority_within_queue
+)
+```
+
+The brainstormer "modes" stay a property of which queue work
+came from — same code path, addendum + context swap based on
+dispatch source (per §1g item 7's hybrid mechanics). No new
+agent types; no new "researcher" role (research is already
+the 1e scout primitive).
+
+**Event-driven freshness as a sharper shape than cadence-based
+polling for high-signal sources.** Pro devs have version-bump
+monitoring (Dependabot, Renovate, Snyk) but no equivalent for
+behavioral changes within stable APIs, cross-library
+implications, or engineering-blog-post drift. The AI-shaped
+version: per-source watcher daemons (RSS, Atom, GitHub
+releases, scraped-page diffing) that emit events into the
+scheduler queues when sources change. Each event carries the
+metadata for the brainstormer to act; events of high-priority
+sources (Anthropic / OpenAI / DeepMind / Meta AI papers, the
+specific libraries we depend on) trigger structural or
+executive cycles depending on the routing target.
+
+The architectural fold-in is small: `freshness_topics` gains a
+sibling `event_sources` table; tiny daemons per source-format
+emit events into existing queues. No new agent types. Two
+disciplines required to keep this from becoming an over-
+watching attractor:
+
+1. **Two-stage filter, not one.** Per-paper full brainstormer
+   cycles get expensive at scale. Scout-first (read abstract +
+   intro, score relevance against current goals); only if the
+   scout output clears a threshold does a full cycle fire.
+2. **Self-maintenance of the watcher fleet.** Stale sources,
+   broken parsers, and low-yield watches surface as drift flags
+   the structural cycle prunes. Same drift-flag primitive as
+   §1g item 5, applied to a different observable.
+
+**Code-gen as the leverage that makes this tractable.** Each
+freshness topic carries a generated script (scraper / parser /
+filter / proposer). The brainstormer generates the script when
+registering a topic, refines it when output quality is poor.
+This pushes the AI's "keeping up" output past digest-shaped
+toward proposal-shaped — the AI maintains a current world
+model on the human's behalf, surfacing only diffs/proposals/
+decisions rather than newsletter content. Selective *action*
+replaces selective *attention* as the analog of the human
+move.
+
+**Evidence-shaped vs vantage-shaped scouts.** The 1e scout
+primitive as currently sketched is implicitly evidence-shaped
+("find facts about X"). A different and complementary shape is
+vantage-shaped: "what other communities/disciplines have
+solved problems analogous to this, and what frame do they
+use?" or "find what's been written about this problem from a
+non-technical vantage." Different question template, different
+integration discipline, different value to a structural-mode
+decision.
+
+The case for surfacing this as a distinct shape: the model's
+weakest move in the design loop is recognizing-frames-as-
+frames; injecting alternative frames via tooling is the
+cheapest mitigation. Concrete proposal for whenever the §1g
+structural-mode addendum lands: before non-trivial structural
+commitments, dispatch (a) an evidence scout and (b) a vantage
+scout. Reasoning trace must show engagement with both. Brittle
+forcing function, but the cheapest available approximation of
+the reframing reflex.
+
+**The model-vs-human reframing-disposition observation.** Worth
+recording so the system's own self-model can incorporate it:
+the daemon-shape reframe in this session came from Jason
+asking "how do humans actually keep up?" — a vantage-shift
+question that the model would not have generated unprompted.
+Models trained on stochastic elaboration tend to deepen
+adequate frames rather than challenge them. Implication for
+Stage-2+ design: don't bet on the cognitive system recognizing
+frames-as-frames on its own; inject alternative frames via
+tools (analogy/vantage scouts), and let the structural cycle's
+job be evaluating which frame fits. Whether next-generation
+models will need this scaffolding less is genuinely open.
+
+### Open items / next session priorities
+
+§19's items 1-5 still apply unchanged. Add as Stage-2+ design
+notes (not Stage-1 work):
+
+- `event_sources` table shape and per-source-format daemon
+  inventory. Lands when source-watching becomes Stage-2+
+  scope; not before.
+- Vantage-scout question templates (analogy, disruption,
+  prior-art-on-the-human-experience-version). Lands with the
+  §1g structural-mode addendum at earliest, more likely
+  Stage-2+ when there is empirical signal on whether the
+  forced-vantage prompting produces real reframes vs.
+  performative-reframe theater.
+- A long-term-constraints section (§17 item 2) when written
+  could absorb the "self-maintenance of watcher fleet" and
+  "freshness_topics is part of structural-cycle output" notes
+  above; for now they live here.
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi` (PR open).
+  Session commits: cf09c69 (compute-capacity bullet), and this
+  commit (the §1g/§16.7/§20 edits).
+- Pipeline still OFFLINE. §15's "smoke-test happens once at
+  the end of Stage 1" still stands.
+- ARC, Slurm walltime, model selection unchanged from §14.
+- Production DB unchanged this session — design-only.
+
+### Don't do
+
+- §15's, §17's, §18's, and §19's "Don't do" lists still apply
+  in full.
+- Don't treat the §20 Stage-2+ notes as Stage-1 scope. The
+  freshness-topics table, event-source daemons, vantage-shaped
+  scouts, and parallel-diffuse posture all sit downstream of
+  Stage 1 completion. Their value here is keeping Stage-1
+  decisions compatible with the eventual direction, not adding
+  work to the critical path.
+- Don't try to settle "where do good ideas come from" before
+  building on what we have. The reframing-disposition
+  observation is recorded as design intent for the
+  vantage-scout shape; pushing it further is a research
+  question, not a Stage-1 question.
