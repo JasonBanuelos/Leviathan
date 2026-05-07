@@ -1217,6 +1217,19 @@ this pipeline. Until measured, design against the following:
   worker count (1f), and 1d's scheduler thresholds. Design assumes
   the current ceiling but flexes upward if the conversation lands
   somewhere generous.
+- **Compute capacity is loose, not constraining.** Up to 8 Genoa
+  Zen 4 CPUs per Slurm job, and effectively unconstrained
+  concurrent job count. Auxiliary processes (Stage-2+ source-
+  watcher daemons, additional consolidator-shaped jobs, anything
+  outside the main cognitive loop) do not bottleneck on CPU cores
+  or job slots. The binding constraint for parallelism design
+  stays the API rate ceiling and our memory-layer/scratchpad
+  coordination — not compute. Implication for Stage 2+ designs:
+  "separate process" answers to operational-shape questions (e.g.
+  the source-watcher daemon question) carry no compute-cost
+  penalty; the cost they carry is operational complexity (extra
+  process to monitor, recover, and coordinate DB access with),
+  not resources.
 
 ### 16.2 Per-call prompt budget
 
