@@ -401,83 +401,213 @@ Sub-stage label preserved as a placeholder so downstream sub-stage labels (1d, 1
 5. Smoke test: 4 independent leaf tasks run in ~1x the time of the longest, not 4x
 6. **Soak test: 24 hours under normal load before declaring Stage 1 complete**
 
-### Sub-stage 1g — Brainstormer structural mode + DAG hygiene
+### Sub-stage 1g — Structural-mode brainstormer
 
-The migration produced a DAG. Keeping it healthy as the system grows is its
-own concern. After exploring whether this needed a separate "hygiene agent,"
-the answer landed on no — DAG management IS planning, the brainstormer IS
-the planning agent, so structural-mode work is just the brainstormer with an
-expanded op surface and different focus.
+**Framing.** Every system goal serves a Jason goal; every Jason goal traces
+upward to high-level meta-goals (argmax Jason's r, the universal reward
+function, working-theory-of-ethics). The structural-mode brainstormer is
+the agent that maintains this trace and keeps the DAG at workable
+granularity. DAG hygiene is a consequence of the invariant, not a separate
+concern. DAG king, memory supports — structural mode reads memory for
+context but writes structurally to the DAG.
 
-1. **Extend the brainstormer's op surface.** Beyond `set_goal` (create) and
-   `update_task_goal` (assign), it gains:
-   - `merge_goals(from, to, reason)` — collapse semantic duplicates
-   - `split_goal(target_id)` — decompose a leaf that grew too large; uses
-     the same machinery as the migration's refine pass
-   - `delete_goal(id, reason)` — remove empty/abandoned goals
-   - `update_goal_description(id, new_description)`
-   - `update_goal_priority(id, new_priority)`
-   - `add_goal_edge(from, to, relation)` and `remove_goal_edge(from, to)`
-   These already exist as DB methods (added during 1a); 1g exposes them as
-   brainstormer tools.
+This is the same brainstormer agent, in a different mode, with different
+context augmentation and a wider op surface. Not a separate agent class
+(see item 7 below for the mode mechanics).
 
-2. **Augment context with structural signal.** The brainstormer's context
-   should always include task counts per goal and flag goals that have
-   crossed thresholds (size, age-since-last-task, etc.). Not free-form
-   "audit the DAG" — concrete numbers the agent can act on.
+**1. Construction first, maintenance last.** Op surface ordered by where
+the work actually lands:
 
-3. **Triggers that route into structural focus:**
-   - Threshold-based: any leaf exceeds N tasks → next brainstormer cycle
-     opens with "Structural focus: goal X has grown to N tasks. Consider
-     decomposing." Inline nudge, not a separate agent.
-   - Cadence-based: every Nth invocation, the brainstormer's context
-     includes a "DAG audit" section asking it to look for drift, sprawl,
-     stagnation. Cheap insurance against silent decay.
-   - Event-based: project completion → audit that subtree. New seed goal
-     marked needs_decomposition → next cycle decomposes before any task
-     planning happens under it.
+- *Creation (live in any cycle, additive):* `set_goal` (create new goal),
+  `add_goal_edge` (attach to existing goal), `update_task_goal` (assign
+  task to goal), `assign_task`. Same-meaning rephrase via
+  `update_goal_description` is also live.
+- *Decomposition (structural-mode only):* `split_goal(target_id)` —
+  decomposes a leaf that grew too large. Conceptually a `set_goal` of
+  children plus `add_goal_edge` from the original, so the live op
+  surface could do it; `split_goal` is the named entry point that
+  records intent and routes the prompt addendum.
+- *Maintenance (structural-mode only):* `merge_goals(from, to, reason)`,
+  `delete_goal(id, reason)`, `update_goal_priority`, `remove_goal_edge`,
+  scope-shifting `update_goal_description`. Destructive or restructuring;
+  unsafe in the hot path.
 
-4. **Self-sourced context, not user-supplied.** For initial decomposition
-   of a high-level seed (e.g. "Ace SWE-Bench so we can demonstrate
-   capability and earn institutional resources"), the brainstormer uses
-   its existing tools (`bash_readonly`, web search if available,
-   `database_query`, `recall`) to gather what it needs. Prompt-level
-   guidance encourages tool use; reasoning trace verifies it happened.
-   No human-supplied context paragraphs in the loop.
+The DB methods all exist (added during 1a). 1g exposes structural ones as
+brainstormer tools, gated by mode.
 
-5. **Recursive decomposition.** The brainstormer can flag the children it
-   creates as themselves needing decomposition if they're still too broad,
-   chaining structural cycles until the DAG settles at workable granularity.
-   Same mechanism whether the seed was a fresh user mission or an existing
-   leaf that grew past threshold.
+**2. Upward extension as a first-class structural mode.** Today's "roots"
+(SWE-Bench, env_awareness, orchestration) aren't real roots; they're
+orphaned mid-level goals. The structural-mode brainstormer's first
+non-trivial job, once the meta-goals land in the DAG (§17 next-session
+item 4), is connecting them upward. Mechanically this is `set_goal` (if
+a needed intermediate doesn't exist) plus `add_goal_edge` directed
+upward — same op surface as creating any new goal, distinguished by
+direction relative to existing structure. Recurring need, not a one-time
+migration: any new top-level goal that appears later wants the same
+treatment.
 
-6. **Distinction between live ops and structural ops:**
-   - Live ops (used during normal task planning): create_goal, assign_task,
-     update_description occasionally.
-   - Structural ops (gated to structural-mode cycles): merge_goals,
-     delete_goal, split_goal, update_priority, remove_edge. Destructive or
-     restructuring; not safe to call in the hot path of task planning.
+**3. Recursive decomposition flag.** New `decomposition_status` enum on
+goals: `needed | in_progress | satisfied | failed`. When the brainstormer
+creates a child goal that is itself still too broad, it sets `needed`.
+"Any goal with `decomposition_status='needed'`" is the highest-priority
+semantic trigger for the next structural cycle. Same machinery whether
+the seed was a fresh user mission or a leaf that outgrew its size.
+`in_progress` carries `claimed_by` (cycle_id) and a heartbeat;
+abandoned claims revert to `needed` after a timeout (mirrors 1f's
+atomic-claim pattern, so the same primitive serves both, and parallel
+structural cycles can't double-decompose a goal). `failed` surfaces
+"the brainstormer tried and concluded this goal isn't decomposable as
+stated" — different signal, may want rephrasing or a different parent.
 
-7. Smoke test: introduce a new high-level seed via Matrix; verify the
-   brainstormer enters structural mode, gathers context (visible in
-   reasoning trace), and produces a usable subtree before the next
-   task-planning cycle creates tasks under it.
+**4. Triggers, semantic-first ranking:**
 
-**Prerequisites:** 1a.5 (reasoning-trace capture especially — without it,
-"did the brainstormer actually consult web/memory?" is invisible), and the
-broader K2.6 accommodations. Don't start 1g until 1a.5 lands; otherwise we
-can't validate hygiene quality.
+1. *Semantic recognition (primary)* — the brainstormer reading the full
+   DAG state and noticing missing upward roots, duplicate goals, sibling
+   granularity drift, or oversized leaves. This is what the structural-
+   mode addendum + full-DAG-state context augmentation are designed to
+   produce. Recognition can fire mid-cycle.
+2. *Drift-flag from consolidator (secondary)* — per-goal counts,
+   threshold breaches, aspirational-orphan and stalled-subtree
+   detection (item 5 below). Routes into structural focus on the next
+   cycle. Replaces the older "threshold-based trigger" framing —
+   the consolidator computes the signal; the structural cycle reads it.
+3. *Event-based* — project completion triggers a subtree audit; new
+   top-level seed triggers an upward-extension cycle; any goal with
+   `decomposition_status='needed'` triggers a cycle on it.
+4. *Cadence backstop* — weekly fallback only, for the case where
+   nothing else fired. Not the primary mechanism; cheap insurance, no
+   more.
 
-**Open questions parked for now:**
-- How much should structural cycles burn of the brainstormer step budget?
-  (1a.5's step budget reduction interacts with this — structural work is
-  expensive; needs its own allotment.)
-- Should structural-mode prompts be a separate YAML role with its own
-  system prompt, or a contextual addendum on the standard brainstormer
-  prompt? Probably the latter: same agent, different focus, different
-  inputs in the user message.
-- "Aspirational orphan" detection — goals created with no follow-through
-  task creation. How long before flagging?
+**5. Aspirational orphans and stalled subtrees.** Two flavors of the
+same primitive — consolidator-emitted drift-flags pointing the
+structural cycle at corners of the DAG where structure exists but no
+work is flowing:
+
+- *Aspirational orphan* — a leaf goal with `status='active'`, zero
+  child tasks, zero child goals, N cycles since creation. The
+  brainstormer wrote it as wishful thinking and moved on, or split a
+  parent and only worked one of the children. Usually a brainstormer
+  mistake.
+- *Stalled subtree* — a non-leaf goal whose descendants exist but no
+  active or recently-completed leaf tasks live under it, M cycles
+  since last activity. Usually a state thing — priorities shifted,
+  blockers landed, the work was deprioritized. Surface for review,
+  don't auto-clean.
+
+Detection logic is shared: consolidator tracks per-goal
+`cycles_since_creation`, `last_descendant_activity`, `child_task_count`,
+`child_goal_count` (denormalized on goals or in a view; cheap, the
+consolidator already touches these counts). Categorization happens at
+flag-emission time. Both route into structural focus; the brainstormer
+decides per-case — decompose, downgrade priority, mark `pending`,
+delete via the soft gate (item 8), or rephrase. The flag is "look
+here," not "do X." N and M provisional, observation-set (probably 5-10
+cycles to start; tune from data).
+
+**6. Self-sourced context.** For decomposition of any non-trivial seed,
+the brainstormer uses its existing tools (`bash_readonly`,
+`database_query`, `recall`, web search when available) plus knowledge
+scouts once 1e's slice lands. Prompt-level guidance encourages tool use;
+reasoning trace verifies it happened. No human-supplied context
+paragraphs in the loop. Knowledge-extraction invitation before any
+non-trivial structural change lives in the prompt addendum.
+
+**7. Mode mechanics (hybrid).** Same code path, no separate
+`_run_structural_brainstormer_cycle` function. The runner conditionally
+appends the structural-mode prompt addendum and swaps in full-DAG-state
+context (not just the default 3-hop neighborhood) when triggers fire.
+Tool-layer cheap gate: structural ops check a `mode` flag in their
+closure and refuse if it's wrong, returning an error JSON the
+brainstormer sees as an observation. Recognition can fire mid-cycle —
+the brainstormer notices a structural concern while task-planning, the
+addendum and context flip on, the structural ops become callable. No
+hand-off, no separate invocation. The gate is the thing that catches a
+bad call cheaply if the prompt instruction alone fails.
+
+**8. Soft gate on destructive ops.** `delete_goal` and `merge_goals`
+don't execute on first call. The first call sets `mark_for_deletion`
+(or `mark_for_merge` with target) on the goal and writes the diff to
+the scratchpad. The next structural cycle sees the mark and either
+executes (if nothing vetoed it) or clears it (if the goal acquired new
+descendants, was re-prioritized, or the brainstormer changed its mind
+on inspection). One-cycle latency for one veto opportunity — cheap
+insurance against bad deletes when Jason isn't watching the lower tree
+closely. TTL on the mark is an open question; for now each cycle
+re-evaluates.
+
+**9. Token-aware self-throttling instead of step budget.** No `max_steps`
+for structural cycles. Each call's prompt-context section includes
+current prompt size and % of the §16 80K soft cap consumed. The
+addendum tells the brainstormer: as you cross 60-70% of the cap, start
+winding down — distill what you've decided into the scratchpad, set
+`decomposition_status` on in-progress goals, hand the baton to the
+next cycle via the recursive-decomposition flag. Hard backstop: if the
+brainstormer ignores the wind-down and breaches the 80K soft cap, the
+runner force-flushes (write current scratchpad state, exit cycle).
+Visibility lever for whether self-regulation actually works: reasoning
+trace + cycle-over-cycle scratchpad evolution. If cycles churn without
+scratchpad progress, add a step floor as a fallback. Pairs with
+prompt-size instrumentation in §17 next-session item 3.
+
+**10. DAG-quality invariants the structural brainstormer maintains:**
+
+- Branching factor 3-7 typical; outside this range, suspect mis-
+  decomposition.
+- Depth 3-5 hops typical from a meta-goal to a workable leaf.
+- Edges encode real dependencies — `contributes_to`, `requires`,
+  `related` used precisely, not interchangeably.
+- No semantic duplicates; merge candidates surface when two goals'
+  descriptions overlap meaningfully.
+- Operational descriptions — a goal's description should describe what
+  pursuing it looks like, not just what it is.
+
+These are state invariants, not just prompt phrasing, so they live here
+and the prompt addendum references them.
+
+**11. Visibility-over-approval throughout.** Every structural op writes
+a diff line to the scratchpad. Every cycle's structural actions are
+visible in the reasoning trace. Soft gate on destructive ops adds one
+veto opportunity; everything else trusts the brainstormer and surfaces
+the result. Approval gating that requires Jason to weigh in on lower-
+tree details breaks the moment he's too slow or absent; visibility +
+correctability scales.
+
+**12. Construction-quality slice (cross-reference).** The slice (§7
+"Construction-quality slice" earlier in this section) ships a focused
+subset of 1g: structural-mode prompt addendum, full-DAG-state context
+augmentation, recursive-decomposition flag mechanism, and
+creation/upward-extension ops (already live). Maintenance ops
+(merge/split/delete), soft gate, consolidator drift-flag detection
+(aspirational orphans, stalled subtrees), and the cadence backstop
+land in full 1g afterward.
+
+**Prerequisites:** 1a.5 (reasoning-trace capture, item 4 — without it,
+"did the brainstormer actually consult web/memory before that
+restructure?" is invisible). Top-level meta-goals seeded into the DAG
+(§17 next-session item 4) before upward extension can target real
+roots. 1d's structural priority class (§16.6) when there's multi-cycle
+or multi-worker competition for budget; the construction-quality
+slice runs without it.
+
+**Smoke test:** Introduce a new high-level seed via Matrix. Verify the
+brainstormer enters structural mode (addendum appears in prompt,
+full-DAG context loaded), gathers context with reasoning trace showing
+tool use, sets `decomposition_status='needed'` on appropriately broad
+children, and produces a usable subtree before the next task-planning
+cycle creates tasks under it.
+
+**Open questions parked:**
+- K2.6's self-regulation quality on the wind-down nudge — does the
+  model actually back off when told it's near the cap? Visibility via
+  reasoning trace + scratchpad evolution. If not, add a step floor.
+- TTL on `mark_for_deletion` vs each-cycle re-evaluation. Default is
+  re-evaluation; a TTL becomes worth it only if marks pile up
+  unexecuted.
+- Aspirational-orphan N and stalled-subtree M thresholds. Provisional,
+  observation-set.
+- Structural-mode prompt: separate YAML role or contextual addendum
+  on standard brainstormer prompt. Lean: addendum (same agent,
+  different focus, different inputs).
 
 
 ### Construction-quality slice — early deployment target (cross-cutting)
@@ -1067,6 +1197,15 @@ this pipeline. Until measured, design against the following:
   calls. We're at 5.7/min observed. The 3k/3h cap is not the
   binding constraint for any near-term parallel design; what
   binds is per-agent context quality and memory-layer throughput.
+- **The ceilings themselves are negotiable.** The 1000/hr and
+  3k/3h numbers are the default ARC tier, not a hard architectural
+  limit on the proxy. Worth a 4Help ticket exploring what ARC will
+  support given Moonshot's K2.6 swarm-design intent (300 sub-agents
+  in their reference); they may have headroom they're willing to
+  give us. Outcome affects scout fanout caps (§16.3), parallel-
+  worker count (1f), and 1d's scheduler thresholds. Design assumes
+  the current ceiling but flexes upward if the conversation lands
+  somewhere generous.
 
 ### 16.2 Per-call prompt budget
 
@@ -1354,3 +1493,97 @@ when it's written. Don't rewrite §16 to make room.
   briefing reframes (1, 2 above) land. Building against the
   about-to-be-rewritten §1g produces work that has to be
   redone.
+
+---
+
+## 18. Current state — end of session 2026-05-07
+
+§17's "Next session priorities" item 1 (§1g rewrite) shipped this
+session. §14, §15, §17 remain accurate as historical snapshots; this
+section supersedes §17's "Open items" item 1. Design-only session —
+no code changes, briefing edits only.
+
+### Briefing edits this session
+
+- §7 Sub-stage 1g rewritten from scratch. Renamed to "Structural-
+  mode brainstormer" (was "Brainstormer structural mode + DAG
+  hygiene"). Reordered creation-first, with maintenance ops as the
+  long tail. Triggers reranked semantic-first; cadence demoted to
+  weekly backstop. Upward extension promoted to a first-class
+  structural mode (cross-references the meta-goal seeding from §17
+  next-session item 4). Recursive-decomposition flag specified as
+  a `decomposition_status` enum (needed | in_progress | satisfied
+  | failed) with claim heartbeat mirroring 1f. Aspirational-orphan
+  and stalled-subtree detection resolved as two flavors of the
+  same consolidator-emitted drift-flag primitive. Mode mechanics
+  confirmed hybrid (same code path, runner appends addendum +
+  full-DAG context, tool-layer cheap gate on destructive ops).
+  Token-aware self-throttling replaces structural-cycle step
+  budget. Soft gate on destructive ops added. DAG-quality
+  invariants moved into 1g body.
+- §16.1 added a paragraph noting the 1000/hr and 3k/3h ARC
+  ceilings are negotiable, not architectural; flagged a 4Help
+  ticket as worth pursuing. Affects §16.3 fanout caps, 1f worker
+  count, 1d scheduler thresholds.
+
+### Design decisions reached this session
+
+- **Token-aware self-throttling over step budgets for structural
+  cycles.** Trust K2.6 to self-regulate via prompt-size context +
+  wind-down nudge; verify via reasoning trace and scratchpad
+  evolution. Hard backstop at the §16 80K soft cap. If
+  self-regulation proves weak in practice, add a step floor as
+  fallback.
+- **Soft gate on destructive ops.** `mark_for_deletion` /
+  `mark_for_merge` on first call; executes next cycle unless
+  vetoed. Cheap insurance against bad deletes when Jason isn't
+  watching the lower tree.
+- **Hybrid mode mechanics for structural mode.** Same code path;
+  runner conditionally appends addendum + swaps in full-DAG
+  context; tool layer gates destructive ops. No separate cycle
+  function; recognition can fire mid-cycle.
+- **`decomposition_status` as a four-value enum** (needed,
+  in_progress, satisfied, failed) with claim heartbeat. Mirrors
+  1f's atomic-claim pattern; supports parallel structural cycles
+  when 1f lands.
+- **Aspirational orphans and stalled subtrees** are surfaced as
+  consolidator drift-flags, not auto-cleaned. Brainstormer decides
+  per-case. Detection logic is shared; categorization happens at
+  flag-emission time.
+- **ARC rate-ceiling conversation** is a real lever, not a fixed
+  parameter. Worth pursuing.
+
+### Open items / next session priorities
+
+§17's items 2-7 still apply; item 1 is now shipped. New items:
+
+- **ARC 4Help ticket on rate ceilings** — explore what ARC will
+  support given Moonshot's K2.6 swarm-design intent. If they open
+  the budget materially, revisit §16.3 fanout caps, 1f parallel-
+  worker count, and 1d scheduler thresholds. Low-effort high-
+  optionality.
+- **Schema design for `decomposition_status`** — when 1g
+  construction-slice work begins, the column lands on goals with
+  the four-value enum and a claim-heartbeat sub-table (or
+  denormalized columns; design when implementing).
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi` (PR open). One
+  session commit (this one).
+- Pipeline still OFFLINE. §15's "smoke-test happens once at the
+  end of Stage 1" still stands.
+- ARC, Slurm walltime, model selection unchanged from §14.
+- Production DB unchanged this session — design-only.
+
+### Don't do
+
+- §15's and §17's "Don't do" lists still apply in full.
+- Don't add a `max_steps` for structural cycles when implementing
+  1g unless the wind-down nudge demonstrably fails. The
+  token-aware self-throttling design is the forcing function;
+  adding a step cap on top of it short-circuits the experiment of
+  whether K2.6 can self-regulate.
+- Don't make `delete_goal` or `merge_goals` execute on first call
+  during 1g implementation. The soft gate is the design; the
+  one-cycle latency is the cost of the veto opportunity.
