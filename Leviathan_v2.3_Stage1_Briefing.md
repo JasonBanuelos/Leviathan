@@ -1836,10 +1836,16 @@ Highest-leverage next pieces, roughly ordered:
 
 ## 20. Current state — end of session 2026-05-07 (evening)
 
-Design-discussion session. No code shipped. Briefing edits
-captured the parts of the discussion that were settled enough to
-land; the rest is recorded here as Stage-2+ design intent so it
-does not rot.
+Mixed-shape session. Started as design discussion (parallel
+structural cycles, freshness routing, daemon shape); ended on the
+meta-goal wording pass with argmax-r v3 landed in
+`meta_goal_drafts.md`. Briefing edits captured the parts of the
+design discussion that were settled enough to land; the rest is
+recorded here as Stage-2+ design intent so it does not rot. The
+meta-goal wording-pass work continues in `meta_goal_drafts.md`
+rather than in the briefing itself — drafts are not seed data and
+do not violate §19's "don't commit seed data without iterating on
+wording first."
 
 §14, §15, §17, §18, §19 remain accurate as historical snapshots.
 This section adds Stage-2+ direction and supersedes nothing —
@@ -1969,9 +1975,53 @@ tools (analogy/vantage scouts), and let the structural cycle's
 job be evaluating which frame fits. Whether next-generation
 models will need this scaffolding less is genuinely open.
 
+### Meta-goal wording pass — argmax-r v3 landed; five remaining
+
+Working drafts live in `meta_goal_drafts.md` at the repo root.
+Pure working text, iterated across sessions, durable across
+session boundaries. Not DB-committed per §19.
+
+Framing decisions reached during the argmax-r iteration that
+guide the remaining five:
+
+- **Target is conscious experience, not the neural substrate.**
+  The substrate is the high-confidence-but-not-certain mechanism.
+  Anchoring on consciousness avoids implicitly committing the
+  description to a hard materialist stance.
+- **r as real, partially-observed function — model from
+  evidence.** Empirical opacity, not philosophical opacity. The
+  system's stance is the inverse-problem stance: model r from
+  accumulating evidence rather than construct it from first
+  principles. Direct evidence (momentary subjective satisfaction)
+  is stronger than indirect evidence (stated preferences about
+  hypotheticals).
+- **No priority encoding among meta-goals in their
+  descriptions.** Per §19 the meta-goals seed as co-equal roots
+  with no edges between them. v1/v2 tried "argmax-r is the prime
+  directive; other meta-goals are scaffolding for it" and the
+  framing was rejected — it pre-decides structural questions that
+  should emerge from the structural cycle's per-case navigation.
+  **Corollary: constraints belong in the constraining goals.**
+  Universal-reward's and ethics's descriptions will each
+  explicitly articulate what they constrain in argmax-r's domain
+  when drafted, rather than argmax-r naming its own bounds.
+- **Surface-don't-decide rule** for momentary-r vs. suspected-
+  long-run-r tensions stands. Default action during multi-day-
+  absence is something the agent figures out when the case
+  arises, not pre-specified — consistent with the empirical
+  stance.
+- **Time-scale: indefinite, theoretically Jason's life.**
+  Boundaries genuinely open.
+
+Five remaining: universal reward function, working theory of
+ethics, operational stability, data preservation, companionship /
+continuous-presence. Each gets a similar iteration pass next
+session.
+
 ### Open items / next session priorities
 
-§19's items 1-5 still apply unchanged. Add as Stage-2+ design
+§19's item 1 is now in-progress (argmax-r done, five remaining).
+§19's items 2-5 still apply unchanged. Add as Stage-2+ design
 notes (not Stage-1 work):
 
 - `event_sources` table shape and per-source-format daemon
@@ -1991,12 +2041,13 @@ notes (not Stage-1 work):
 ### Operational state
 
 - Branch: `claude/review-stage-1-briefing-wLMEi` (PR open).
-  Session commits: cf09c69 (compute-capacity bullet), and this
-  commit (the §1g/§16.7/§20 edits).
+  Session commits: cf09c69 (compute-capacity bullet), 26eebc0
+  (§1g/§16.7/§20 design-intent edits), and this commit
+  (`meta_goal_drafts.md` + §20 wording-pass section).
 - Pipeline still OFFLINE. §15's "smoke-test happens once at
   the end of Stage 1" still stands.
 - ARC, Slurm walltime, model selection unchanged from §14.
-- Production DB unchanged this session — design-only.
+- Production DB unchanged this session.
 
 ### Don't do
 
