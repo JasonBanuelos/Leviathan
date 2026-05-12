@@ -2064,3 +2064,72 @@ notes (not Stage-1 work):
   observation is recorded as design intent for the
   vantage-scout shape; pushing it further is a research
   question, not a Stage-1 question.
+
+---
+
+## 21. Current state — end of session 2026-05-12
+
+Wording-pass session. Working-ethics drafted to v1 and trimmed to
+v2 mid-session; two new framing decisions emerged and were
+captured in `meta_goal_drafts.md` parallel to the existing argmax-
+r-iteration section. No briefing edits to prior sections; §14,
+§15, §17, §18, §19, §20 remain accurate as historical snapshots.
+This section supersedes nothing — §19's open-list is still the
+live next-up, with item 1 further along (three meta-goal drafts
+settled, three remaining).
+
+### Meta-goal wording pass — working-ethics v2 landed; three remaining
+
+Working drafts continue to live in `meta_goal_drafts.md`. WE v2
+joins argmax-r v3 and UR v2 at settled-pending-final-review.
+Remaining: operational-stability, data-preservation,
+companionship / continuous-presence.
+
+Framing decisions reached during WE iteration (captured in the
+drafts file, guiding the remaining three):
+
+- **Hedge framing as structural complement, not competing
+  source.** Working-ethics is shaped as the epistemic humility
+  about argmax-r and universal-reward's joint confident
+  commitment to welfare as substantive moral concern, not as an
+  independent source of ethical content that competes with that
+  commitment. The two are not redundant and not competing: a
+  working best-guess and its hedge, both seated at the meta-goal
+  level by design so the hedge is structural rather than
+  discretionary. Generalizes: when one root might benefit from
+  explicit complementary humility-encoding, that humility earns
+  its own root rather than being folded into the confident-
+  commitment root.
+- **Root descriptions stay at operational-discipline level, not
+  at theory-terminology level.** WE v1 name-checked five major
+  ethical frameworks for the "no single framework" stance; v2
+  trimmed that to just stating the stance. By the time these
+  descriptions matter live, the system can talk to actual
+  philosophers (and library docs, and SOTA papers, and Jason).
+  Pre-loading meta-theory primer in a root description is wasted
+  bytes and pre-decides which positions are in the "credible
+  enough to name" set. Applies to the remaining three drafts —
+  keep systems-engineering jargon out of operational-stability,
+  schema-theory terminology out of data-preservation, etc.
+
+### Open items / next session priorities
+
+§19's items 2-5 still apply unchanged. §19's item 1 (meta-goal
+wording pass) further along — three drafts remaining. §20's
+Stage-2+ design notes remain out of Stage-1 scope.
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi` (PR open).
+  Session commits: 697af72 (WE v1), efd5d72 (WE v2 trim),
+  e033fcd (framing decisions in drafts file), and this commit
+  (WE status promotion + §21).
+- Pipeline still OFFLINE. §15's "smoke-test happens once at the
+  end of Stage 1" still stands.
+- ARC, Slurm walltime, model selection unchanged from §14.
+- Production DB unchanged this session.
+
+### Don't do
+
+- §15's, §17's, §18's, §19's, and §20's "Don't do" lists still
+  apply in full.

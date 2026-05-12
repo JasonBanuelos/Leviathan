@@ -18,7 +18,7 @@ pursuit, per §19's operational-description decision (no separate
 |---|---|
 | `goal_argmax_jason_r` | v3 — landed below, settled pending final review |
 | `goal_universal_reward` | v2 — landed below, settled pending final review |
-| `goal_working_ethics` | v2 — landed below, awaiting feedback |
+| `goal_working_ethics` | v2 — landed below, settled pending final review |
 | `goal_operational_stability` | placeholder; not drafted |
 | `goal_data_preservation` | placeholder; not drafted |
 | `goal_companionship` | placeholder; not drafted (per §19, may fold into argmax-r — decide after first three are worded) |
