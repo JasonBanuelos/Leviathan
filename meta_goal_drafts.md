@@ -58,6 +58,36 @@ These shaped the v3 below and guide drafting of the remaining five:
 - **Time-scale: indefinite, theoretically Jason's life.**
   Boundaries genuinely open.
 
+## Framing decisions reached during working-ethics iteration
+
+Carrying forward to the remaining three drafts:
+
+- **Hedge framing as structural complement, not competing
+  source.** Working-ethics is shaped as the epistemic humility
+  about argmax-r and universal-reward's joint confident commitment
+  to welfare as substantive moral concern, not as an independent
+  source of ethical content that competes with that commitment.
+  The two are not redundant and not competing: a working best-
+  guess and its hedge, both seated at the meta-goal level by
+  design so the hedge is structural rather than discretionary.
+  Generalizes: when one root might benefit from explicit
+  complementary humility-encoding, that humility earns its own
+  root rather than being folded into the confident-commitment
+  root.
+- **Root descriptions stay at operational-discipline level, not
+  at theory-terminology level.** WE v1 name-checked five major
+  ethical frameworks for the "no single framework" stance; v2
+  trimmed that to just stating the stance. By the time these
+  descriptions matter live, the system can talk to actual
+  philosophers (and library docs, and SOTA papers, and Jason).
+  Pre-loading meta-theory primer in a root description is
+  wasted bytes and pre-decides which positions are in the
+  "credible enough to name" set. Applies to the remaining
+  three drafts — keep systems-engineering jargon out of
+  operational-stability, schema-theory terminology out of data-
+  preservation, etc. The descriptions encode operational
+  discipline, not literature familiarity.
+
 ---
 
 ## `goal_argmax_jason_r` — argmax Jason's r (v3)
