@@ -293,9 +293,9 @@ assumed complete on day one. Indefinite operation is the practical
 horizon: the system needs to be able to keep running, and to keep
 getting better at keeping itself running, on the same theoretical
 horizon the other roots are defined over — with the additional
-anchor that today must work, that the system tomorrow has to be the
-same system that was working today, with continuity preserved across
-whatever happened in between.
+anchor that today must work, that the system tomorrow has to be
+continuous with the system that was working today, with state
+preserved across whatever happened in between.
 
 Operationally this articulates the discipline by which the system
 manages its own continuity. The system watches itself — tracking

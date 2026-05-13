@@ -2133,3 +2133,84 @@ Stage-2+ design notes remain out of Stage-1 scope.
 
 - §15's, §17's, §18's, §19's, and §20's "Don't do" lists still
   apply in full.
+
+---
+
+## 22. Current state — end of session 2026-05-13
+
+Wording-pass session. Operational-stability drafted to v1, with a
+small wording softening agreed alongside; one Stage-2+ direction
+note emerged in passing. §14, §15, §17, §18, §19, §20, §21 remain
+accurate as historical snapshots. §19's open-list is still the live
+next-up, with item 1 further along (four meta-goal drafts at active
+status, two remaining).
+
+### Meta-goal wording pass — operational-stability v1 landed; two remaining
+
+Working drafts continue to live in `meta_goal_drafts.md`. OS v1
+joins argmax-r v3, UR v2, and WE v2 in the active-draft tier —
+though OS is still v1, not yet hardened in the way the other three
+are. Remaining: data-preservation, companionship / continuous-
+presence.
+
+A small wording tweak landed alongside the v1: the original "same
+system tomorrow as today" phrasing implicitly committed the
+description to a single-process identity view; softened to
+"continuous with the system that was working today" to leave room
+for eventual multi-process / version-pair operational shapes
+without forecasting them.
+
+### Design note this session — Stage-2+ direction, not yet implementable
+
+**Peer-supervisor pipelines as an operational-stability primitive.**
+Came up during operational-stability drafting. Current Stage-1
+recovery chain is single-watchdog (`watchdog.sh`) supervising a
+single cognitive pipeline. The natural Stage-2+ shape: multiple
+pipelines sharing (or operating on schema-compatible) DBs, with
+mutual or asymmetric supervision authority. Two flavors worth
+holding in mind — symmetric peer-supervision (two pipelines watch
+each other, either can restart the other, removing the single-
+process failure point at the watchdog itself); and stable-
+supervises-experimental (a known-good supervisor version with
+authority to restart and roll back a newer/experimental version,
+the supervisor doubling as the designated rollback target; natural
+fit for self-modification with bounded blast radius, since the
+experimental side gets to take risks the supervisor side does
+not).
+
+The v1 description already implicitly accommodates this evolution:
+the recovery-chain modification boundary moves outward as new
+recovery surfaces are built and exercised, and peer-supervisor
+pipelines are precisely such a surface. Real questions to settle
+when this becomes in scope: DB-compatibility discipline across
+versions, which side has authority over what, how the supervisor
+decides to promote the experimental, what the OS-update /
+supervisor-tree analogs from durable systems suggest about safe
+transitions. Out of Stage-1 scope; captured here so the direction
+is not lost.
+
+### Open items / next session priorities
+
+§19's items 2-5 still apply unchanged. §19's item 1 (meta-goal
+wording pass) further along — two drafts remaining. §20's Stage-2+
+design notes still out of Stage-1 scope, with the peer-supervisor
+shape added to the list above.
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi` (PR open).
+  Session commits: 13a684e (OS v1 draft), and this commit
+  (wording tweak + §22).
+- Pipeline still OFFLINE. §15's "smoke-test happens once at the
+  end of Stage 1" still stands.
+- ARC, Slurm walltime, model selection unchanged from §14.
+- Production DB unchanged this session.
+
+### Don't do
+
+- §15's, §17's, §18's, §19's, §20's, and §21's "Don't do" lists
+  still apply in full.
+- Don't try to settle the peer-supervisor shape ahead of Stage-2.
+  The v1 description's architecture-neutrality is intentional;
+  premature commitment to a specific multi-process shape would
+  pre-decide what real Stage-2 evidence should answer.
