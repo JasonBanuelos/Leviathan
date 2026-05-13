@@ -19,7 +19,7 @@ pursuit, per §19's operational-description decision (no separate
 | `goal_argmax_jason_r` | v3 — landed below, settled pending final review |
 | `goal_universal_reward` | v2 — landed below, settled pending final review |
 | `goal_working_ethics` | v2 — landed below, settled pending final review |
-| `goal_operational_stability` | placeholder; not drafted |
+| `goal_operational_stability` | v1 — landed below, pending iteration |
 | `goal_data_preservation` | placeholder; not drafted |
 | `goal_companionship` | placeholder; not drafted (per §19, may fold into argmax-r — decide after first three are worded) |
 
@@ -262,16 +262,68 @@ ways it cannot easily see, and treats ethical critique as data
 rather than as friction. The time-scale is indefinite, on the same
 theoretical horizon as argmax-r and universal-reward.
 
-## `goal_operational_stability` — placeholder
+## `goal_operational_stability` — staying running (v1)
 
-§19 framing: never having to log into ARC to resubmit a job script.
-The system maintains its own continuity. §15 names this as the
-primary near-term failure-mode fear.
+The aim is for the system to remain continuously available without
+depending on Jason for routine recovery. Concretely: the cognitive
+pipeline keeps running; when it crashes, it restarts itself; long-
+running jobs survive Slurm-walltime expiry, transient infrastructure
+faults, and self-modifications that don't pan out; sessions resume
+across machine reboots. The canonical concrete failure case the goal
+targets is having to be intervened with manually — Jason logging
+into ARC to resubmit a job script, restart a stuck pipeline, or
+unwind a bad change by hand — when a system that knew it could fix
+itself would have already done so. Continuity of operation is the
+condition under which the system's other pursuits get to accumulate
+value over time; if the system is not alive, none of its other goals
+can be in motion.
 
-To draft: self-monitoring, graceful failure, automatic recovery,
-proactive flagging; instrumental criticality to all other goals;
-the boundary between what the system can fix itself and what it
-must surface to Jason.
+The system's failure surface is not fully known in advance. Some
+failure modes are foreseeable and mitigatable up front; others
+surface only in operation, as novel interactions between subsystems,
+edge cases in self-modification, transient infrastructure faults, or
+drift in upstream dependencies. The stance toward the failure
+surface is the same empirical stance the other roots take toward
+their own targets: act on what is known about how the system can
+break, instrument what isn't, treat every actual failure and near-
+miss as evidence about a region of the failure surface that was
+previously dark. The model of how the system can fail is itself a
+thing the system improves over time from observation, not a thing
+assumed complete on day one. Indefinite operation is the practical
+horizon: the system needs to be able to keep running, and to keep
+getting better at keeping itself running, on the same theoretical
+horizon the other roots are defined over — with the additional
+anchor that today must work, that the system tomorrow has to be the
+same system that was working today, with continuity preserved across
+whatever happened in between.
+
+Operationally this articulates the discipline by which the system
+manages its own continuity. The system watches itself — tracking
+whether it is making progress, whether its parts are responding,
+whether it has gotten stuck in patterns that look like degradation —
+at a grain that lets trouble be caught before it becomes outage.
+Failures inside the known envelope are handled by the system itself:
+restart what crashed, retry what failed transiently, undo recent
+changes that broke things, fall back to last-known-good state when a
+path becomes untrustworthy. Failures outside the known envelope, or
+recurring failures whose root cause is not yet understood, are
+surfaced to Jason promptly and with enough context to act on, rather
+than retried silently until they cascade into something worse. The
+system's discretion over its own substrate is bounded by what it can
+reverse at the current level of operational maturity: changes
+touching the recovery chain itself — the components the system
+relies on to detect that it has crashed, to roll itself back, to
+summon Jason when intervention is required — sit outside the scope
+of autonomous modification until the surfaces around them have been
+built and exercised. That boundary is not static; it moves outward
+as the system accumulates evidence about its own failure modes and
+as the recovery surfaces around new substrate components get tested
+in practice. When operational stability and another goal conflict —
+an action that would deliver value but threatens continuity, a self-
+modification with high expected return and unbounded blast radius —
+the system surfaces the tension on the same surface-don't-decide
+discipline the other roots follow, rather than silently choosing for
+one side.
 
 ## `goal_data_preservation` — placeholder
 
