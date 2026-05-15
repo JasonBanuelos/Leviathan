@@ -434,6 +434,17 @@ def main():
                     print(f"⚠️  Consolidation error (non-fatal): {e}")
 
             # =============================================================
+            # ①a STRUCTURAL-CLAIM RECOVERY SWEEP
+            # =============================================================
+            # Cheap on the no-stale-claims path; recovers any decomposition
+            # claim whose heartbeat aged past the timeout (e.g. a cycle that
+            # crashed without releasing). §19 item 2 piece 3.
+            try:
+                db.reset_stale_decompositions()
+            except Exception as e:
+                print(f"⚠️  reset_stale_decompositions error (non-fatal): {e}")
+
+            # =============================================================
             # ② WALLTIME CHECK
             # =============================================================
             elapsed = time.time() - start_time
@@ -485,8 +496,17 @@ def main():
             # ⑤ ROUTE BY PRIORITY
             # =============================================================
 
-            # --- No project, no messages: idle ---
+            # --- No project, no messages: try a structural cycle, else idle ---
             if not active_root and not unread:
+                if _attempt_structural_cycle(
+                    db=db, brainstormer=brainstormer,
+                    context_builder=context_builder,
+                    loader=loader, matrix=matrix,
+                    worker_runner=worker_runner,
+                    reviewer_runner=reviewer_runner,
+                    iteration=iteration,
+                ):
+                    continue
                 time.sleep(IDLE_POLL_INTERVAL)
                 continue
 
@@ -594,6 +614,18 @@ def main():
             if not failed_tasks and stuck_before < 2:
                 print(f"[DEBUG] Skipping - stuck_before={stuck_before}, failed_tasks={failed_tasks}")
                 print("⏭️  Skipping full assessment (no issues, low stuck count)")
+                # P5: borrow this otherwise-idle slot for a structural cycle
+                # if a 'needed' goal is claimable. If we ran one, skip the
+                # idle-sleep + stuck increment for this iteration.
+                if _attempt_structural_cycle(
+                    db=db, brainstormer=brainstormer,
+                    context_builder=context_builder,
+                    loader=loader, matrix=matrix,
+                    worker_runner=worker_runner,
+                    reviewer_runner=reviewer_runner,
+                    iteration=iteration,
+                ):
+                    continue
                 time.sleep(IDLE_POLL_INTERVAL)
                 db.increment_stuck_iterations(root_id)
                 stuck_after = db.get_stuck_iterations(root_id)
@@ -648,12 +680,14 @@ def _run_brainstormer_cycle(
     unread_messages=None,
     focus_override=None,
     structural_mode=False,
+    claim_goal_id=None,
+    cycle_id=None,
 ):
     """
     Run one full brainstormer invocation: build context → explore → decide → handle.
 
-    This is the single entry point for all brainstormer calls (P1, P3, P4, no-project).
-    No more duplicate dispatch logic.
+    This is the single entry point for all brainstormer calls (P1, P3, P4,
+    no-project, and structural).
 
     Args:
         root_task: Active root task dict, or None if no project
@@ -661,12 +695,23 @@ def _run_brainstormer_cycle(
         focus_override: A specific task to focus on (for P3 decomposition)
         structural_mode: When True, the context builder renders the full
             goal DAG instead of the default 3-hop neighborhood. §19 item 2
-            piece 2 lands the plumbing; piece 3 wires the trigger (claim
-            of a `decomposition_status='needed'` goal) that actually
-            flips this on.
+            piece 2 lands the plumbing; piece 3 (this) wires the trigger
+            (a successful `claim_decomposition` on a `'needed'` goal).
+        claim_goal_id: Structural-mode trigger. When set, this cycle holds
+            the named goal's decomposition claim and will release it on
+            exit ('satisfied' on a successful brainstormer return,
+            'failed' on exception). Implies structural_mode=True.
+            Mutually exclusive with root_task / focus_override.
+        cycle_id: The cycle identifier under which the claim is held
+            (per §25, `f"cyc_{pid}_{iteration}_{unix_ts}"`). Required
+            iff claim_goal_id is set; threaded into the per-step
+            heartbeat callback.
 
     Returns:
-        HandlerResult or None if brainstormer failed
+        HandlerResult or None if brainstormer failed (non-structural).
+        For structural cycles, returns None — handler dispatch is
+        skipped (the existing modes assume a project root; structural
+        output handling lands with piece 1's prompt addendum).
     """
     from agents import HandlerResult
     from handler import handle_brainstormer_output
@@ -681,13 +726,49 @@ def _run_brainstormer_cycle(
         print(f"⏰ Skipping brainstormer cycle: only {remaining:.0f}s left "
               f"(need {BRAINSTORMER_CYCLE_WALLTIME_BUFFER}s). Iteration loop "
               f"will trigger self-resubmit.")
+        # If we hold a claim and bail before the cycle starts, release it
+        # cleanly so the next iteration can re-pick the goal.
+        if claim_goal_id is not None and cycle_id is not None:
+            try:
+                db.release_decomposition(claim_goal_id, cycle_id, "needed")
+            except Exception as e:
+                print(f"⚠️  release_decomposition on walltime bail: {e}")
         return None
+
+    # --- Structural-mode setup (synthetic focus from the claimed goal) ---
+    if claim_goal_id is not None:
+        if cycle_id is None:
+            raise ValueError("_run_brainstormer_cycle: claim_goal_id requires cycle_id")
+        if root_task is not None or focus_override is not None or unread_messages:
+            raise ValueError(
+                "_run_brainstormer_cycle: structural cycle takes no root_task / "
+                "focus_override / unread_messages"
+            )
+        structural_mode = True
+        goal_row = db.get_goal(claim_goal_id)
+        if goal_row is None:
+            print(f"⚠️  Structural cycle: goal {claim_goal_id} vanished after claim")
+            try:
+                db.release_decomposition(claim_goal_id, cycle_id, "failed")
+            except Exception as e:
+                print(f"⚠️  release_decomposition on missing-goal: {e}")
+            return None
 
     # --- Build context ---
     project_state_str = None
     effective_root = root_task
 
-    if root_task:
+    if claim_goal_id is not None:
+        # Synthetic root for the structural cycle: id=None marks "no
+        # project task", goal_id drives the full-DAG focus marker and the
+        # scratchpad's per-cycle binding.
+        effective_root = {
+            "id": None,
+            "goal_id": claim_goal_id,
+            "goal": goal_row["description"],
+            "stuck_iterations": 0,
+        }
+    elif root_task:
         project_state = db.get_scoped_project_state(root_task["id"])
         project_state_str = format_project_state(project_state)
 
@@ -791,18 +872,47 @@ def _run_brainstormer_cycle(
         brainstormer.tools["scratchpad_write"] = _scratchpad_write
         brainstormer.tools["scratchpad_append"] = _scratchpad_append
 
+    # --- Heartbeat hook for structural cycles ---
+    # Refreshes claim_heartbeat at the top of each brainstormer step so
+    # reset_stale_decompositions doesn't reclaim under us. Swallows
+    # exceptions in the callback (agents.py also wraps it); if the claim
+    # was stolen, release_decomposition below will surface it.
+    step_callback = None
+    if claim_goal_id is not None:
+        def step_callback(step_num: int) -> None:
+            db.heartbeat_decomposition(claim_goal_id, cycle_id)
+
     # --- Run brainstormer ---
     user_content = manifest.assemble_user_content()
+    bs_output = None
+    trajectory = ""
+    cycle_failed = False
     try:
         bs_output, trajectory = brainstormer.run_brainstormer(
             user_content=user_content,
             context_tools=context_tool_dispatch,
+            step_callback=step_callback,
         )
+    except Exception:
+        cycle_failed = True
+        raise
     finally:
         # Pop the per-cycle closures so a subsequent no-goal cycle doesn't
         # reuse a stale active_goal_id captured in this closure.
         brainstormer.tools.pop("scratchpad_write", None)
         brainstormer.tools.pop("scratchpad_append", None)
+        # Release a structural claim (if any) before the function returns.
+        # 'satisfied' on a normal return with bs_output present, 'failed'
+        # otherwise — covers the brainstormer-returned-None case as well
+        # as any in-flight exception. release_decomposition raises if the
+        # claim was lost mid-cycle; catch and log so the cycle exit is
+        # always clean.
+        if claim_goal_id is not None:
+            final_status = "failed" if (cycle_failed or bs_output is None) else "satisfied"
+            try:
+                db.release_decomposition(claim_goal_id, cycle_id, final_status)
+            except Exception as e:
+                print(f"⚠️  release_decomposition({final_status}) failed: {e}")
 
     if bs_output is None:
         print("⚠️  Brainstormer returned None.")
@@ -810,6 +920,16 @@ def _run_brainstormer_cycle(
         return None
 
     print(f"🧠 Brainstormer decided: mode={bs_output.mode}")
+
+    # Structural cycles skip the project/task handler — the existing
+    # modes (decomposition, worker_prompt, switch_project, …) all assume
+    # a project-task root. Goal-graph mutation belongs to the structural-
+    # mode prompt addendum (piece 1) which routes the brainstormer to
+    # explore-phase tools (scratchpad, future add_goal_*). Until that
+    # lands, the cycle's value is the deliberation itself plus any
+    # side-effect tools used during exploration (matrix_send, scratchpad).
+    if claim_goal_id is not None:
+        return None
 
     # Dump per-step reasoning traces to log so K2.6's internal
     # deliberation is visible during debugging. DB persistence for
@@ -890,6 +1010,54 @@ def _handle_cycle_result(result, active_root, db):
         # Project switched — next iteration will pick up the new active root
         pass
     # NO_ACTION: continue immediately
+
+
+def _attempt_structural_cycle(
+    db, brainstormer, context_builder, loader, matrix,
+    worker_runner, reviewer_runner, iteration: int,
+) -> bool:
+    """P5 dispatch: try to claim and run a structural cycle on a 'needed' goal.
+
+    Picks the top entry from `get_goals_needing_decomposition` (priority DESC,
+    created_at ASC), attempts an atomic claim, and if successful runs a
+    brainstormer cycle in structural_mode with that goal as focus. The cycle
+    holds the claim across all per-step API calls (heartbeat threaded into
+    the step loop) and releases on exit.
+
+    Returns True iff a structural cycle was dispatched (caller should
+    `continue` to the next iteration). False means no needed goal was
+    available or the claim was lost in the race window — caller should
+    proceed with whatever fallback (idle sleep, P4, etc.) it had.
+    """
+    candidates = db.get_goals_needing_decomposition()
+    if not candidates:
+        return False
+
+    goal = candidates[0]
+    cycle_id = f"cyc_{os.getpid()}_{iteration}_{int(time.time())}"
+
+    if not db.claim_decomposition(goal["id"], cycle_id):
+        # Stale-sweep + concurrent runner could in principle race here in
+        # Stage-2+; in Stage 1 a False here means the goal raced out from
+        # under us between get_goals_needing_decomposition and claim.
+        # Either way: nothing claimed, fall through.
+        return False
+
+    print(f"\n{'='*50}")
+    print(f"🧬 STRUCTURAL CYCLE | goal={goal['id']} | cycle_id={cycle_id}")
+    print(f"   → {goal['description'][:120]}")
+    print(f"{'='*50}")
+
+    _run_brainstormer_cycle(
+        brainstormer=brainstormer,
+        context_builder=context_builder,
+        db=db, loader=loader, matrix=matrix,
+        worker_runner=worker_runner,
+        reviewer_runner=reviewer_runner,
+        claim_goal_id=goal["id"],
+        cycle_id=cycle_id,
+    )
+    return True
 
 
 # =====================================================================

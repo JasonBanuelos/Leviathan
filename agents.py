@@ -14,7 +14,7 @@ Changes from v2.0:
 import json
 import os
 from enum import Enum
-from typing import Optional, Any, Literal
+from typing import Callable, Optional, Any, Literal
 from pydantic import BaseModel, Field
 from openai import OpenAI
 
@@ -445,6 +445,7 @@ class AgentRunner:
         self,
         user_content: str,
         context_tools: Optional[dict[str, Any]] = None,
+        step_callback: Optional[Callable[[int], None]] = None,
     ) -> tuple[Optional[BrainstormerOutput], str]:
         """
         Two-phase brainstormer loop with context management tools.
@@ -460,6 +461,12 @@ class AgentRunner:
             context_tools: Dict mapping tool names to callables for context management.
                            Keys: "recall", "forget", "pin", "unpin", "summarize_and_replace"
                            Each takes a string arg and returns a string observation.
+            step_callback: Optional callable invoked with the 1-indexed step
+                number at the top of each loop iteration. The structural-mode
+                runner uses this to refresh `claim_heartbeat` (§19 item 2 piece
+                3). Exceptions raised by the callback are swallowed so a lost
+                claim mid-cycle doesn't kill in-flight work — release_decomposition
+                will surface the lost claim cleanly at cycle end.
         """
         # Merge context tools with existing tools
         all_tools = dict(self.tools)
@@ -481,6 +488,12 @@ class AgentRunner:
         while step < self.max_steps:
             step += 1
             print(f"      [Brainstormer Step {step}/{self.max_steps}]")
+
+            if step_callback is not None:
+                try:
+                    step_callback(step)
+                except Exception as e:
+                    print(f"⚠️  step_callback raised (non-fatal): {type(e).__name__}: {e}")
 
             # Phase-transition nudges, sized to max_steps=12 (K2.6 budget).
             # Phases compress: Context (1-3) / Exploration (4-7) /
