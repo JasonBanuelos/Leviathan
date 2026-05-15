@@ -2294,3 +2294,91 @@ supervisor direction still out of Stage-1 scope.
   companionship needs an articulable distinct concern from
   argmax-r that survives examination, or it folds. Drafting cold
   risks generating prose that won't survive the question.
+
+---
+
+## 24. Current state — end of session 2026-05-15 (evening)
+
+Wording-pass session. Companionship resolved as a mid-level sub-
+goal under argmax-r rather than a co-equal root, and drafted to v2
+in one session pass. §19's item 1 (meta-goal wording pass) is now
+complete: all six original candidates have settled descriptions —
+five at meta-goal tier, companionship as a sub-goal under argmax-r.
+§14, §15, §17, §18, §19, §20, §21, §22, §23 remain accurate as
+historical snapshots.
+
+### Meta-goal wording pass — companionship v2 landed as sub-goal; pass complete
+
+Working drafts continue to live in `meta_goal_drafts.md`.
+Companionship took the fold-or-separate question first per §23's
+"Don't do" — and rather than landing on the original binary
+(fold-textually-into-argmax-r vs. earn-its-own-root), the
+resolution landed on a third reading: companionship-shaped
+behavior is a mid-level pursuit that contributes upward to argmax-
+r, same tier as SWE-Bench or env_awareness, not same tier as the
+meta-goals. The §19 placeholder's "may fold into argmax-r" was
+right structurally — the DAG `contributes_to` edge carries the
+relationship, not absorption into argmax-r's description text.
+
+Draft v1 landed with a soft "sits under argmax-r" sentence in the
+opening paragraph; v2 cut that sentence on the principle that the
+explicit programmatic DAG structure should carry the fact rather
+than the description prose restating it. Net ~220 words — terser
+than the meta-goals per §19's "lower-tree goals can be terser"
+decision, but still longer than typical sub-goals because the
+partnership content is unusually load-bearing for day-one operation.
+
+Framing decisions reached during companionship iteration (captured
+in the drafts file; carrying forward to seed-script work and to
+upward-extension drafts the structural cycle produces later):
+
+- **Fold-or-separate has a third reading: structural sub-goal.**
+  When a candidate root's distinct concern doesn't survive the
+  load-bearing test, check whether it earns a mid-level node
+  before assuming it has to collapse into the parent's description.
+  The DAG holds intent at all levels of generality per §15's "DAG
+  king" framing, so the fold can happen structurally via a
+  `contributes_to` edge rather than textually via absorption.
+- **DAG edges carry structural relationships; description text
+  doesn't repeat them.** Companionship's connection to argmax-r
+  lives on the edge, not in the prose. Generalizes to other
+  sub-goals the structural cycle adds later — let the structure
+  speak, reserve description prose for content the structure
+  cannot encode.
+- **Mid-level goals can warrant fuller descriptions when the
+  content is load-bearing for early operation.** §19's "lower-tree
+  goals can be terser" allows shorter wording, not mandates it.
+  Where a mid-level goal carries real operational weight from day
+  one — as companionship does — a fuller (~200w) description earns
+  its keep. Default for typical mid-level goals (the kinds the
+  structural cycle generates during upward extension) stays terse.
+
+### Open items / next session priorities
+
+§19's items 2-5 still apply unchanged. §19's item 1 (meta-goal
+wording pass) is now **COMPLETE** — all six original candidates
+have settled descriptions. The natural next step on this track is
+`seed_meta_goals.py` itself: idempotent script per §19's mechanics,
+lands the five meta-goals as co-equal roots (no edges between them)
+and `goal_companionship` with a `contributes_to` edge to
+`goal_argmax_jason_r`, plus the schema migration that drops
+`related` from `goal_edges`'s CHECK constraint and deletes the
+legacy `env_awareness related SWE-Bench` edge (§14). After that,
+§19's item 2 (§1g construction slice) becomes the active piece.
+
+§20's Stage-2+ design notes and §22's peer-supervisor direction
+still out of Stage-1 scope.
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi` (PR open).
+  Session commit: this commit (drafts file + §24).
+- Pipeline still OFFLINE. §15's "smoke-test happens once at the
+  end of Stage 1" still stands.
+- ARC, Slurm walltime, model selection unchanged from §14.
+- Production DB unchanged this session.
+
+### Don't do
+
+- §15's, §17's, §18's, §19's, §20's, §21's, §22's, and §23's
+  "Don't do" lists still apply in full.

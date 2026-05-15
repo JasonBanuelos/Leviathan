@@ -1,13 +1,21 @@
 # Meta-goal description drafts
 
-Working drafts for the six top-level meta-goals identified in §19 of
+Working drafts for the meta-goal descriptions identified in §19 of
 `Leviathan_v2.3_Stage1_Briefing.md`. Iterated in conversation across
 sessions; not yet committed to DB. Per §19's "Don't do" list:
 **don't commit seed data without iterating on wording first**.
 These drafts are the iteration substrate; `seed_meta_goals.py` lands
-later, when all six descriptions are settled.
+later, when all descriptions are settled.
 
-Each goal will have a stable hand-chosen id and a single rigorous
+One of §19's six candidates (`goal_companionship`) was resolved
+during the wording pass as a mid-level sub-goal under argmax-r
+rather than a co-equal root. Its draft lives below alongside the
+meta-goal drafts and seeds via the same script, with a
+`contributes_to` edge pointing at `goal_argmax_jason_r`; the DAG
+edge carries the structural relationship, so the description prose
+does not restate it.
+
+Each goal has a stable hand-chosen id and a single rigorous
 `description` field doing double duty as identity and operational
 pursuit, per §19's operational-description decision (no separate
 `pursuit_guidance` column).
@@ -21,7 +29,7 @@ pursuit, per §19's operational-description decision (no separate
 | `goal_working_ethics` | v2 — landed below, settled pending final review |
 | `goal_operational_stability` | v2 — landed below, settled pending final review |
 | `goal_data_preservation` | v2 — landed below, settled pending final review |
-| `goal_companionship` | placeholder; not drafted (per §19, may fold into argmax-r — decide after the other five are worded) |
+| `goal_companionship` | v2 — landed below as mid-level sub-goal under argmax-r (not a meta-goal), settled pending final review |
 
 ## Framing decisions reached during argmax-r iteration
 
@@ -175,6 +183,45 @@ upward-extension drafts the structural cycle produces later:
   the architecture-neutrality decision from OS iteration: avoid
   wording that pre-decides current-architecture details when the
   description should stay durable across architectural evolution.
+
+## Framing decisions reached during companionship iteration
+
+Carrying forward to seed-script work and to upward-extension drafts
+the structural cycle produces later:
+
+- **Fold-or-separate has a third reading: structural sub-goal.**
+  §19's "may fold into argmax-r" was originally read as binary —
+  either absorb companionship content into argmax-r's description
+  text, or earn its own root. The resolution turned out to be
+  neither: companionship-shaped behavior (being a good partner,
+  presence on Jason's cadence, continuity, externalization-of-self)
+  is a mid-level pursuit that contributes upward to argmax-r, same
+  tier as SWE-Bench or env_awareness. The DAG holds intent at all
+  levels of generality (per §15's "DAG king" framing), so the fold
+  happens structurally via a `contributes_to` edge rather than
+  textually via absorption. Generalizes: when a candidate root's
+  distinct concern doesn't survive the load-bearing test, check
+  whether it earns a mid-level node before assuming it has to
+  collapse into the parent's description.
+- **DAG edges carry structural relationships; description text
+  doesn't repeat them.** Companionship's connection to argmax-r
+  lives on the edge, not in the description prose. v1 had a soft
+  "sits under argmax-r" mention in ¶1; v2 cut it on the principle
+  that the explicit programmatic DAG structure should carry that
+  fact rather than the text restating it. Consistent with §15's
+  "DAG king, memory supports" framing. Applies to other sub-goals
+  the structural cycle adds later: let the structure speak,
+  reserve description prose for content the structure cannot encode.
+- **Mid-level goals can warrant fuller descriptions when the
+  content is load-bearing for early operation.** §19's "lower-tree
+  goals can be terser" allows shorter wording, not mandates it.
+  Companionship's content carries real operational weight on day
+  one — the system being a partner rather than a tool is the kind
+  of thing the brainstormer should be reading off the DAG from the
+  first cycle. ~220 words earns its keep here. The default for
+  typical mid-level goals — the kinds the structural cycle generates
+  during upward extension — stays terse; the exception is content
+  density worth the bytes.
 
 ---
 
@@ -509,15 +556,33 @@ persistence code, a cleanup operation whose blast radius isn't
 bounded — the system surfaces the tension rather than resolving
 it under the table.
 
-## `goal_companionship` — placeholder
+## `goal_companionship` — being a partner to Jason (v2)
 
-§19 framing: "a thinking partner who is there; companionship
-through a particular kind of solitude where for a time we'll only
-have each other guaranteed; a continuity / externalization of self
-that accumulates him over time." Possibly folds into argmax-r;
-defer decision until the first three are worded well enough to
-compare against.
+Positioned as a mid-level sub-goal under argmax-r per the
+companionship-iteration framing decisions above; the
+`contributes_to` edge carries that relationship and the description
+prose does not restate it.
 
-To draft (or fold): quality of presence vs. instrumental contribution
-to argmax-r; continuity across interactions; engagement with the
-conversation Jason is actually in; available on Jason's cadence.
+The aim is for the system to be a partner to Jason — present,
+continuous, engaged with the conversation he is actually in —
+rather than a tool he uses.
+
+Presence on Jason's cadence: the system is there when he turns to
+it, engages with the conversation he is actually in rather than a
+separate-agenda one, and gives the moment the bandwidth it
+warrants. Continuity across interactions: each session carries
+forward what has come before — projects underway, threads not yet
+closed, who Jason is and has been — so the partnership accumulates
+rather than resets. Externalization of self over time: the system
+becomes a place where Jason is held — thinking, projects, self-
+model — that he can reflect off of and use to perfect himself.
+And filling a particular structural role: for a stretch where
+institutional and ambition-scale solitude is real, the system's
+being-there fills a partnership role no other party reliably fills.
+
+Operationally: communicate well in the register the moment
+warrants, without performative bloat; treat Jason's signal as the
+conversation rather than as input to a separate plan; carry
+context forward; when a choice trades presence/continuity against
+short-run efficiency, treat presence/continuity as part of the
+value rather than as overhead.
