@@ -2214,3 +2214,83 @@ shape added to the list above.
   The v1 description's architecture-neutrality is intentional;
   premature commitment to a specific multi-process shape would
   pre-decide what real Stage-2 evidence should answer.
+
+---
+
+## 23. Current state — end of session 2026-05-15
+
+Wording-pass session. Data-preservation drafted to v1 and iterated
+to v2 mid-session; two new framing decisions emerged and were
+captured in `meta_goal_drafts.md`. §14, §15, §17, §18, §19, §20,
+§21, §22 remain accurate as historical snapshots. §19's open-list
+is still the live next-up, with item 1 further along (five meta-
+goal drafts at settled-pending-final-review, one remaining).
+
+### Meta-goal wording pass — data-preservation v2 landed; one remaining
+
+Working drafts continue to live in `meta_goal_drafts.md`. DP v2
+joins argmax-r v3, UR v2, WE v2, and OS v2 at settled-pending-
+final-review. Remaining: companionship / continuous-presence, with
+the open §19 question of whether it folds into argmax-r or earns
+its own root still unresolved.
+
+DP took two passes. v1 landed the full draft mirroring OS v2's
+three-paragraph shape (aim + concrete failure case → empirical
+stance → operational discipline) with the asymmetric cost of state
+loss vs. operational interruption — interrupted pipelines restart,
+lost durable state cannot be reconstructed — doing the work of
+justifying separate-rootness from operational-stability. v2 was a
+single targeted cut: an off-category example ("FOREIGN KEY
+constraints catching legitimate operations") was pulled from ¶2's
+failure-mode list, since FK constraints firing is data-preservation
+working as intended rather than a DP failure mode.
+
+Framing decisions reached during DP iteration (captured in the
+drafts file, guiding the remaining draft and upward-extension
+drafts the structural cycle produces later):
+
+- **The load-bearing distinct concern is what makes the root its
+  own root.** DP's asymmetric cost is named explicitly, threaded
+  through the operational discipline, and cited at the surface-
+  don't-decide transition rather than left implicit. Each root's
+  distinct-concern justification gets surfaced in the description
+  rather than assumed from the goal's name. For companionship, the
+  analog question is what carries the work of being a distinct
+  concern from argmax-r — that question gets answered in the
+  description if companionship stays as its own root, or absorbed
+  cleanly into argmax-r if not.
+- **Concrete-code naming by role, not by filename.** Where a
+  description points at code under operational discipline, the
+  durable framing is by role rather than by current filename.
+  Pattern-matches OS's architecture-neutrality decision: avoid
+  wording that pre-decides current-architecture details when the
+  description should stay durable across architectural evolution.
+
+### Open items / next session priorities
+
+§19's items 2-5 still apply unchanged. §19's item 1 (meta-goal
+wording pass) further along — one draft remaining, with the
+companionship fold-or-separate question to settle alongside or
+before drafting. §20's Stage-2+ design notes and §22's peer-
+supervisor direction still out of Stage-1 scope.
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi` (PR open).
+  Session commits: 6d8128b (DP v1), 70ed518 (DP v2), and this
+  commit (§23).
+- Pipeline still OFFLINE. §15's "smoke-test happens once at the
+  end of Stage 1" still stands.
+- ARC, Slurm walltime, model selection unchanged from §14.
+- Production DB unchanged this session.
+
+### Don't do
+
+- §15's, §17's, §18's, §19's, §20's, §21's, and §22's "Don't do"
+  lists still apply in full.
+- Don't draft companionship's description before the fold-or-
+  separate question is engaged with. The DP iteration's "load-
+  bearing distinct concern" framing decision is the test:
+  companionship needs an articulable distinct concern from
+  argmax-r that survives examination, or it folds. Drafting cold
+  risks generating prose that won't survive the question.
