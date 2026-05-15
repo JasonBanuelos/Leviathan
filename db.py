@@ -140,9 +140,27 @@ class MiniDatabase:
             description TEXT NOT NULL,
             status TEXT CHECK(status IN ('active', 'paused', 'done')) DEFAULT 'active',
             priority INT DEFAULT 0,
+            -- Stage 1 §1g construction slice: recursive-decomposition flag
+            -- with claim heartbeat. NULL on goals that don't need structural
+            -- decomposition attention. State machine:
+            --   NULL → 'needed' (set_decomposition_status, e.g. when a
+            --     structural cycle creates a still-broad child)
+            --   'needed' → 'in_progress' (claim_decomposition, atomic CAS)
+            --   'in_progress' → 'satisfied' | 'failed' | 'needed'
+            --     (release_decomposition; 'needed' is voluntary relinquish)
+            --   'in_progress' → 'needed' (reset_stale_decompositions, when
+            --     claim_heartbeat goes stale past the timeout)
+            decomposition_status TEXT CHECK(
+                decomposition_status IN ('needed', 'in_progress', 'satisfied', 'failed')
+            ) DEFAULT NULL,
+            claimed_by TEXT DEFAULT NULL,
+            claim_heartbeat TIMESTAMP DEFAULT NULL,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
+        -- The partial index on decomposition_status is created in
+        -- _run_migrations because legacy DBs may still be running this
+        -- script before the ALTER TABLE migration has added the column.
 
         CREATE TABLE IF NOT EXISTS goal_edges (
             from_goal TEXT NOT NULL REFERENCES goals(id),
@@ -382,6 +400,34 @@ class MiniDatabase:
                 if col not in mem_columns:
                     conn.execute(sql)
                     print(f"📦 Migration: added {col} column to memory_entries")
+
+            # Stage 1 §1g construction slice: decomposition_status + claim
+            # heartbeat columns on goals. CHECK constraints on ADD COLUMN
+            # require SQLite 3.25+ which is comfortably old; the production
+            # build is well past that.
+            cursor = conn.execute("PRAGMA table_info(goals)")
+            goal_columns = {row["name"] for row in cursor.fetchall()}
+            goal_migrations = {
+                "decomposition_status": (
+                    "ALTER TABLE goals ADD COLUMN decomposition_status TEXT "
+                    "CHECK(decomposition_status IN ('needed', 'in_progress', "
+                    "'satisfied', 'failed')) DEFAULT NULL"
+                ),
+                "claimed_by": "ALTER TABLE goals ADD COLUMN claimed_by TEXT DEFAULT NULL",
+                "claim_heartbeat": "ALTER TABLE goals ADD COLUMN claim_heartbeat TIMESTAMP DEFAULT NULL",
+            }
+            for col, sql in goal_migrations.items():
+                if col not in goal_columns:
+                    conn.execute(sql)
+                    print(f"📦 Migration: added {col} column to goals")
+            # Partial index is created via initialize_schema's IF NOT EXISTS;
+            # safe to re-run here for older DBs that ran initialize_schema
+            # before this index existed.
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_goals_decomposition_status "
+                "ON goals(decomposition_status) "
+                "WHERE decomposition_status IS NOT NULL"
+            )
 
             # Stage 1: one-time backfill of messages_fts for DBs that
             # accumulated message history before the FTS index existed.
@@ -1292,6 +1338,232 @@ class MiniDatabase:
                 (goal_id,)
             )
             return [dict(row) for row in cursor.fetchall()]
+
+    # =====================================================================
+    # DECOMPOSITION STATUS + CLAIM HEARTBEAT (Stage 1 §1g construction slice)
+    #
+    # The recursive-decomposition flag. A goal with decomposition_status
+    # 'needed' is the highest-priority semantic trigger for the next
+    # structural-mode brainstormer cycle (see briefing §1g item 3-4). The
+    # claim heartbeat exists so a structural cycle that dies mid-decompose
+    # has its claim time out and the goal reverts to 'needed', and the next
+    # cycle picks it up cleanly.
+    #
+    # Stage 1 runs at most one structural cycle at a time (§16.7), so the
+    # claim primitive's load-bearing job here is crash-recovery and
+    # re-entrancy safety, not concurrency. Same primitive supports parallel
+    # structural cycles when 1f-style parallelism lands, with no schema
+    # change.
+    # =====================================================================
+
+    # 2h: longer than the 60-90 min K2.6 structural cycle that §1g calls
+    # out, short enough that a crashed claim recovers within a couple of
+    # main-loop iterations. Callers can override.
+    DECOMPOSITION_CLAIM_TIMEOUT_SECONDS = 7200
+
+    def set_decomposition_status(
+        self, goal_id: str, status: Optional[str]
+    ) -> None:
+        """Set a goal's decomposition_status outside the claim machinery.
+
+        Used for the brainstormer marking a freshly-created child goal as
+        'needed', or for explicit termination back to 'satisfied' / 'failed'
+        / NULL on goals that aren't currently claimed. Refuses to set
+        'in_progress' here (that transition is claim_decomposition's job),
+        and refuses to overwrite an in-progress claim (release_decomposition
+        is the right path).
+
+        Pass status=None to clear the flag.
+        """
+        if status not in (None, "needed", "satisfied", "failed"):
+            raise ValueError(
+                f"set_decomposition_status: invalid status {status!r}. "
+                f"Use claim_decomposition for 'in_progress'; allowed values "
+                f"here are None, 'needed', 'satisfied', 'failed'."
+            )
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                "SELECT decomposition_status FROM goals WHERE id = ?",
+                (goal_id,),
+            )
+            row = cur.fetchone()
+            if row is None:
+                raise ValueError(f"No goal found with id {goal_id}")
+            current = row["decomposition_status"]
+            if current == "in_progress":
+                raise RuntimeError(
+                    f"Cannot set_decomposition_status on {goal_id}: claim is "
+                    f"in_progress. Use release_decomposition to terminate the "
+                    f"claim, or reset_stale_decompositions if the claim is dead."
+                )
+            conn.execute(
+                "UPDATE goals SET decomposition_status = ?, "
+                "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (status, goal_id),
+            )
+            conn.commit()
+        print(f"[DB] Goal {goal_id} decomposition_status: {current!r} -> {status!r}")
+
+    def claim_decomposition(self, goal_id: str, cycle_id: str) -> bool:
+        """Atomically claim a goal for structural-mode decomposition.
+
+        Transitions decomposition_status from 'needed' to 'in_progress' and
+        records claimed_by + claim_heartbeat. Single-statement CAS — safe
+        against concurrent claimants. Returns True if claimed, False if
+        someone else got it or the goal wasn't 'needed' / didn't exist.
+        """
+        if not cycle_id:
+            raise ValueError("claim_decomposition: cycle_id is required")
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                """UPDATE goals
+                   SET decomposition_status = 'in_progress',
+                       claimed_by = ?,
+                       claim_heartbeat = CURRENT_TIMESTAMP,
+                       updated_at = CURRENT_TIMESTAMP
+                   WHERE id = ?
+                     AND decomposition_status = 'needed'
+                     AND claimed_by IS NULL""",
+                (cycle_id, goal_id),
+            )
+            conn.commit()
+            claimed = cur.rowcount > 0
+        if claimed:
+            print(f"[DB] Goal {goal_id} decomposition claimed by {cycle_id}")
+        return claimed
+
+    def heartbeat_decomposition(self, goal_id: str, cycle_id: str) -> None:
+        """Refresh claim_heartbeat for a claim this cycle holds.
+
+        Raises RuntimeError if the goal is not in_progress under this
+        cycle_id — defensive against a stolen / lost claim.
+        """
+        if not cycle_id:
+            raise ValueError("heartbeat_decomposition: cycle_id is required")
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                """UPDATE goals
+                   SET claim_heartbeat = CURRENT_TIMESTAMP,
+                       updated_at = CURRENT_TIMESTAMP
+                   WHERE id = ?
+                     AND decomposition_status = 'in_progress'
+                     AND claimed_by = ?""",
+                (goal_id, cycle_id),
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                raise RuntimeError(
+                    f"heartbeat_decomposition: goal {goal_id} is not "
+                    f"in_progress under cycle {cycle_id} (claim lost or stale)"
+                )
+
+    def release_decomposition(
+        self, goal_id: str, cycle_id: str, final_status: str
+    ) -> None:
+        """Release a held claim with a terminal status.
+
+        final_status ∈ {'satisfied', 'failed', 'needed'}. 'satisfied' and
+        'failed' are the normal terminals. 'needed' is the voluntary
+        relinquish — the cycle decided not to finish the decomposition and
+        is handing it back for the next cycle without waiting for the
+        timeout sweep.
+
+        Raises RuntimeError if the goal is not in_progress under this
+        cycle_id.
+        """
+        if not cycle_id:
+            raise ValueError("release_decomposition: cycle_id is required")
+        if final_status not in ("satisfied", "failed", "needed"):
+            raise ValueError(
+                f"release_decomposition: invalid final_status {final_status!r}. "
+                f"Allowed: 'satisfied', 'failed', 'needed'."
+            )
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                """UPDATE goals
+                   SET decomposition_status = ?,
+                       claimed_by = NULL,
+                       claim_heartbeat = NULL,
+                       updated_at = CURRENT_TIMESTAMP
+                   WHERE id = ?
+                     AND decomposition_status = 'in_progress'
+                     AND claimed_by = ?""",
+                (final_status, goal_id, cycle_id),
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                raise RuntimeError(
+                    f"release_decomposition: goal {goal_id} is not "
+                    f"in_progress under cycle {cycle_id}"
+                )
+        print(f"[DB] Goal {goal_id} decomposition released by {cycle_id} -> {final_status!r}")
+
+    def reset_stale_decompositions(
+        self, timeout_seconds: int = DECOMPOSITION_CLAIM_TIMEOUT_SECONDS
+    ) -> int:
+        """Revert in_progress claims whose heartbeat is older than the timeout.
+
+        Atomic sweep; returns count of claims reverted. Clears claimed_by
+        and claim_heartbeat. The goal goes back to 'needed' so the next
+        structural cycle picks it up. Safe to call on every main-loop
+        iteration — cheap when there's nothing stale.
+        """
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive")
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                f"""UPDATE goals
+                    SET decomposition_status = 'needed',
+                        claimed_by = NULL,
+                        claim_heartbeat = NULL,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE decomposition_status = 'in_progress'
+                      AND claim_heartbeat IS NOT NULL
+                      AND (strftime('%s','now') - strftime('%s', claim_heartbeat))
+                          > ?""",
+                (timeout_seconds,),
+            )
+            conn.commit()
+            n = cur.rowcount
+        if n:
+            print(f"[DB] Reset {n} stale decomposition claim(s) "
+                  f"(timeout={timeout_seconds}s)")
+        return n
+
+    def get_decomposition_claim(self, goal_id: str) -> Optional[dict]:
+        """Return the claim fields for a goal, or None if no claim.
+
+        Returns {decomposition_status, claimed_by, claim_heartbeat} as a
+        dict when decomposition_status is not NULL, else None. Convenience
+        for callers that want claim state without reading the full row.
+        """
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                "SELECT decomposition_status, claimed_by, claim_heartbeat "
+                "FROM goals WHERE id = ?",
+                (goal_id,),
+            )
+            row = cur.fetchone()
+        if row is None or row["decomposition_status"] is None:
+            return None
+        return dict(row)
+
+    def get_goals_needing_decomposition(self) -> list[dict]:
+        """Return goals with decomposition_status='needed' and no active claim.
+
+        Ordered by priority DESC, then created_at ASC (older first within
+        the same priority). The structural-mode runner uses this to find
+        the next goal to claim. Excludes 'in_progress' so claimed-but-not-
+        yet-stale work isn't re-picked.
+        """
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                """SELECT * FROM goals
+                   WHERE decomposition_status = 'needed'
+                     AND claimed_by IS NULL
+                   ORDER BY priority DESC, created_at ASC"""
+            )
+            return [dict(row) for row in cur.fetchall()]
 
     # =====================================================================
     # SCRATCHPAD METHODS (new in v2.3 - sub-stage 1b)
