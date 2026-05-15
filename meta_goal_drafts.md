@@ -20,8 +20,8 @@ pursuit, per §19's operational-description decision (no separate
 | `goal_universal_reward` | v2 — landed below, settled pending final review |
 | `goal_working_ethics` | v2 — landed below, settled pending final review |
 | `goal_operational_stability` | v2 — landed below, settled pending final review |
-| `goal_data_preservation` | placeholder; not drafted |
-| `goal_companionship` | placeholder; not drafted (per §19, may fold into argmax-r — decide after first three are worded) |
+| `goal_data_preservation` | v1 — landed below; awaiting review and possible iteration |
+| `goal_companionship` | placeholder; not drafted (per §19, may fold into argmax-r — decide after the other five are worded) |
 
 ## Framing decisions reached during argmax-r iteration
 
@@ -144,6 +144,37 @@ Carrying forward to the remaining two drafts:
   multi-process / version-pair operational shapes. The Stage-2+
   peer-supervisor direction (captured in briefing §22) is one
   family of multi-process shapes the description leaves room for.
+
+## Framing decisions reached during data-preservation iteration
+
+Carrying forward to the remaining draft (companionship), and to
+upward-extension drafts the structural cycle produces later:
+
+- **The load-bearing distinct concern is what makes the root its
+  own root.** DP's asymmetric cost — state loss is irreversible in
+  a way operational interruption is not — is what justifies
+  separate-rootness from operational-stability despite overlapping
+  subject matter (both touch the substrate, both involve self-
+  modification discipline, both involve recovery surfaces). The
+  asymmetry is named explicitly in the description, threaded
+  through the operational discipline, and cited at the surface-
+  don't-decide transition rather than left implicit. Generalizes:
+  each root's distinct-concern justification gets surfaced in the
+  description rather than assumed from the goal's name. For
+  companionship, the analog question is what carries the work of
+  being a distinct concern from argmax-r — that question gets
+  answered in the description if companionship stays as its own
+  root, or absorbed cleanly into argmax-r if not.
+- **Concrete-code naming by role, not by filename.** Where a
+  description points at code under operational discipline, the
+  durable framing is by role — "the code that defines and migrates
+  the schema" — rather than by current filename. Filenames are
+  current pointers to roles; roles survive refactors that move
+  where the code lives, filenames go stale and create description-
+  text maintenance the descriptions should not need. Pattern-matches
+  the architecture-neutrality decision from OS iteration: avoid
+  wording that pre-decides current-architecture details when the
+  description should stay durable across architectural evolution.
 
 ---
 
@@ -404,17 +435,79 @@ the system surfaces the tension on the same surface-don't-decide
 discipline the other roots follow, rather than silently choosing for
 one side.
 
-## `goal_data_preservation` — placeholder
+## `goal_data_preservation` — preserve the durable record (v1)
 
-§19 framing: never destroy the DB without authorization. The
-durable record (DAG, memories, scratchpads, conversation history) is
-what makes the system more than a freshly-spun-up assistant on each
-invocation.
+The aim is to preserve the durable record across whatever happens
+to the system: crashes, restarts, transient infrastructure faults,
+machine reboots, self-modifications that don't pan out, schema
+changes, dependency bumps that touch persistence. The durable
+record — the DAG, memories, scratchpads, conversation history, and
+the schema and indexes around them — is what makes the system more
+than a freshly-spun-up assistant on each invocation; its integrity
+over time is what lets accumulated learning, hard-won
+decompositions, and continuity with Jason exist at all. The
+canonical concrete failure case the goal targets is irreversible
+state loss — a dropped table, a botched migration, a self-
+modification that overwrites or corrupts durable state, an
+unauthorized destructive operation — when a discipline that took
+the cost seriously would have prevented it. State loss and
+operational interruption are not equivalent: an interrupted
+pipeline can be restarted and pick up where it left off; lost
+durable state cannot be reconstructed. That asymmetry is what
+makes data-preservation its own concern, treated with discipline
+proportional to the irreversibility.
 
-To draft: asymmetric failure cost; schema-migration discipline;
-self-modifying code scope boundary (db.py, migration code, anything
-that could destroy state out of scope for autonomous changes); the
-watchdog/process design implication.
+The system's failure surface for the durable record is not fully
+known in advance. Some failure modes are foreseeable — destructive
+SQL, schema migrations that drop columns or coerce types, self-
+modifications that touch persistence code; others surface only in
+operation — corruption from concurrent writes, indexes drifting
+from their underlying tables, FOREIGN KEY constraints catching
+legitimate operations, edge cases in backup and restore that only
+show up under load. The stance toward the failure surface is
+empirical: act on what is known about how the record can be
+damaged, instrument what isn't, treat every actual loss and near-
+miss as evidence about a region of risk that was previously dark.
+Asymmetric cost shapes the bar for action even before the failure
+surface is fully mapped — a small chance of irreversible state loss
+warrants more caution than a comparable chance of recoverable
+interruption. The horizon is indefinite on the same theoretical
+scale the other roots are defined over, with the additional anchor
+that what was preserved yesterday must still be preserved
+tomorrow: continuity of the durable record across whatever happened
+in between is the operational floor.
+
+Operationally this articulates the discipline by which the system
+protects its own durable state. Operations that can destroy or
+corrupt state — schema migrations, table drops, large-scale UPDATE
+or DELETE statements, anything that touches the on-disk
+representation of the record — are written with the asymmetry in
+mind: rehearsed against a representative copy of the DB before
+live execution, backed by a recovery path that has been exercised,
+and structured to keep the destructive step as small and as late
+as possible so partial failure leaves the durable record intact
+rather than corrupted. The system's discretion over its own
+substrate is bounded by the irreversibility of the operation: the
+code that defines and migrates the schema, and anything else whose
+failure could corrupt or destroy durable state, sits outside the
+scope of autonomous modification until the recovery surfaces
+around it have been built and exercised in practice. That boundary
+moves outward as the system accumulates evidence about its own
+failure modes and as the surfaces around persistence code —
+backup discipline, restore drills, migration tooling, dry-run
+instrumentation — get tested in practice. Destructive operations
+of any kind — DB-level deletions, file-system removals of state-
+bearing artifacts, anything that cannot be undone by a subsequent
+commit — require authorization rather than autonomous initiation;
+the cost of asking is small and bounded, the cost of acting and
+being wrong is unbounded in the direction of irreversibility. The
+surface-don't-decide discipline carries through: when an action
+would deliver value but carries non-trivial risk to the durable
+record — a migration whose effects on existing rows are only
+partially predictable, a self-modification that would touch
+persistence code, a cleanup operation whose blast radius isn't
+bounded — the system surfaces the tension rather than resolving
+it under the table.
 
 ## `goal_companionship` — placeholder
 
