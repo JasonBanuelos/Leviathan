@@ -118,6 +118,7 @@ class ContextBuilder:
         root_task: Optional[dict] = None,
         unread_messages: Optional[list[dict]] = None,
         project_state_str: Optional[str] = None,
+        structural_mode: bool = False,
     ) -> ContextManifest:
         """
         Build the full context manifest for a brainstormer invocation.
@@ -126,6 +127,10 @@ class ContextBuilder:
             root_task: The active root task (project), or None if no project
             unread_messages: New messages from Jason (already marked as read)
             project_state_str: Formatted project state string
+            structural_mode: When True, the goal-context section renders the
+                full DAG (forest by DFS through `contributes_to`) rather than
+                the default 3-hop neighborhood. The runner flips this on for
+                structural-mode cycles per §19 item 2 / §1g item 7.
 
         Returns:
             A ContextManifest with all sections loaded
@@ -135,7 +140,10 @@ class ContextBuilder:
         # --- Goal context (if project is linked to a goal) ---
         goal_id = root_task.get("goal_id") if root_task else None
         if goal_id:
-            goal_context = self._format_goal_context(goal_id)
+            if structural_mode:
+                goal_context = self._format_full_dag_context(goal_id)
+            else:
+                goal_context = self._format_goal_context(goal_id)
             manifest.add_section("Goal context", goal_context, forgettable=False)
 
         # --- Scratchpad (per goal, persists across invocations) ---
@@ -529,6 +537,118 @@ class ContextBuilder:
             if projects:
                 for p in projects:
                     lines.append(f"  Project under {gid}: [{p['status']}] {p['id']}: {p['goal'][:50]}")
+
+        return "\n".join(lines)
+
+    def _format_full_dag_context(self, focus_goal_id: str) -> str:
+        """Render the entire goal DAG as a forest by DFS through `contributes_to`.
+
+        Multi-parent goals appear fully under the first parent encountered
+        (DFS order) and as a one-line stub under subsequent parents. The
+        full rendering annotates other parents inline. A trailing section
+        lists `requires` edges as flat cross-cutting dependencies. The
+        focused goal is marked with →.
+        """
+        dag = self.db.get_full_dag()
+        goals = dag["goals"]
+        edges = dag["edges"]
+
+        if not goals:
+            return "(no goals in DAG)"
+
+        goals_by_id = {g["id"]: g for g in goals}
+
+        # `child contributes_to parent`: from_goal is the child, to_goal the parent.
+        children_of: dict[str, list[dict]] = {}
+        parents_of: dict[str, list[str]] = {}
+        for e in edges:
+            if e["relation"] != "contributes_to":
+                continue
+            parent_id, child_id = e["to_goal"], e["from_goal"]
+            if parent_id not in goals_by_id or child_id not in goals_by_id:
+                continue
+            children_of.setdefault(parent_id, []).append(goals_by_id[child_id])
+            parents_of.setdefault(child_id, []).append(parent_id)
+
+        def sort_key(g: dict):
+            return (-(g.get("priority") or 0), g.get("created_at") or "")
+
+        for kids in children_of.values():
+            kids.sort(key=sort_key)
+
+        roots = [g for g in goals if g["id"] not in parents_of]
+        roots.sort(key=sort_key)
+
+        def fmt_status(g: dict) -> str:
+            st = g.get("status", "?")
+            ds = g.get("decomposition_status")
+            return f"[{st} | {ds}]" if ds else f"[{st}]"
+
+        rendered: set[str] = set()
+        primary_parent_of: dict[str, Optional[str]] = {}
+        lines = ["Goal DAG (structural hierarchy via contributes_to):"]
+
+        def render(goal: dict, depth: int, ancestors: list[str]) -> None:
+            gid = goal["id"]
+            indent = "  " * depth
+            marker = "→ " if gid == focus_goal_id else ""
+            prio = goal.get("priority") or 0
+
+            if gid in rendered:
+                primary = primary_parent_of.get(gid)
+                ref = f"[see above under {primary}]" if primary else "[see above as root]"
+                lines.append(
+                    f"{indent}- {marker}{gid} {fmt_status(goal)} (p:{prio}) {ref}"
+                )
+                return
+            rendered.add(gid)
+
+            entering_via = ancestors[-1] if ancestors else None
+            primary_parent_of[gid] = entering_via
+            extras = [p for p in parents_of.get(gid, []) if p != entering_via]
+            annotation = (
+                f" [also contributes_to: {', '.join(extras)}]" if extras else ""
+            )
+            desc = goal.get("description") or ""
+            lines.append(
+                f"{indent}- {marker}{gid} {fmt_status(goal)} (p:{prio}): {desc}{annotation}"
+            )
+
+            for child in children_of.get(gid, []):
+                if child["id"] in ancestors:
+                    # Defensive: edges are insert-time cycle-checked, but don't
+                    # infinite-loop if something slips through.
+                    continue
+                render(child, depth + 1, ancestors + [gid])
+
+        for root in roots:
+            render(root, 0, [])
+
+        # Goals unreachable from any root (cycle-locked or orphaned-with-children).
+        unrendered = [g for g in goals if g["id"] not in rendered]
+        if unrendered:
+            unrendered.sort(key=sort_key)
+            lines.append("")
+            lines.append("Disconnected goals (no path from any root):")
+            for g in unrendered:
+                marker = "→ " if g["id"] == focus_goal_id else ""
+                prio = g.get("priority") or 0
+                desc = g.get("description") or ""
+                lines.append(
+                    f"  - {marker}{g['id']} {fmt_status(g)} (p:{prio}): {desc}"
+                )
+
+        req_edges = [
+            e for e in edges
+            if e["relation"] == "requires"
+            and e["from_goal"] in goals_by_id
+            and e["to_goal"] in goals_by_id
+        ]
+        if req_edges:
+            lines.append("")
+            lines.append("Cross-cutting dependencies (requires):")
+            for e in req_edges:
+                lines.append(f"  - {e['from_goal']} --requires--> {e['to_goal']}")
 
         return "\n".join(lines)
 

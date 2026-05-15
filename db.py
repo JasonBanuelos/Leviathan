@@ -1285,6 +1285,26 @@ class MiniDatabase:
 
         return {"goals": goals, "edges": edges}
 
+    def get_full_dag(self) -> dict:
+        """Return the entire goal DAG.
+
+        Result shape matches `get_goal_neighborhood`:
+        {"goals": [...], "edges": [...]}. Excludes the `related` edge type
+        (retiring per §19; already excluded from lineage walks and
+        actionable-goals queries). Used by structural-mode context
+        rendering, which needs the full forest rather than a hop-bounded
+        neighborhood.
+        """
+        with self._get_connection() as conn:
+            goals = [dict(row) for row in conn.execute("SELECT * FROM goals").fetchall()]
+            edges = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT * FROM goal_edges WHERE relation IN ('contributes_to', 'requires')"
+                ).fetchall()
+            ]
+        return {"goals": goals, "edges": edges}
+
     def get_goal_lineage(self, goal_id: str, max_hops: int = 4) -> set:
         """Return {goal_id} ∪ goals reachable outward via contributes_to/requires.
 

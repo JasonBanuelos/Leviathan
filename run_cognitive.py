@@ -647,6 +647,7 @@ def _run_brainstormer_cycle(
     root_task=None,
     unread_messages=None,
     focus_override=None,
+    structural_mode=False,
 ):
     """
     Run one full brainstormer invocation: build context → explore → decide → handle.
@@ -658,6 +659,11 @@ def _run_brainstormer_cycle(
         root_task: Active root task dict, or None if no project
         unread_messages: List of unread message dicts, or None
         focus_override: A specific task to focus on (for P3 decomposition)
+        structural_mode: When True, the context builder renders the full
+            goal DAG instead of the default 3-hop neighborhood. §19 item 2
+            piece 2 lands the plumbing; piece 3 wires the trigger (claim
+            of a `decomposition_status='needed'` goal) that actually
+            flips this on.
 
     Returns:
         HandlerResult or None if brainstormer failed
@@ -698,6 +704,7 @@ def _run_brainstormer_cycle(
         root_task=effective_root,
         unread_messages=unread_messages,
         project_state_str=project_state_str,
+        structural_mode=structural_mode,
     )
 
     # --- Set up context tools ---
