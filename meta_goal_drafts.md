@@ -20,7 +20,7 @@ pursuit, per §19's operational-description decision (no separate
 | `goal_universal_reward` | v2 — landed below, settled pending final review |
 | `goal_working_ethics` | v2 — landed below, settled pending final review |
 | `goal_operational_stability` | v2 — landed below, settled pending final review |
-| `goal_data_preservation` | v1 — landed below; awaiting review and possible iteration |
+| `goal_data_preservation` | v2 — landed below, settled pending final review |
 | `goal_companionship` | placeholder; not drafted (per §19, may fold into argmax-r — decide after the other five are worded) |
 
 ## Framing decisions reached during argmax-r iteration
@@ -435,7 +435,7 @@ the system surfaces the tension on the same surface-don't-decide
 discipline the other roots follow, rather than silently choosing for
 one side.
 
-## `goal_data_preservation` — preserve the durable record (v1)
+## `goal_data_preservation` — preserve the durable record (v2)
 
 The aim is to preserve the durable record across whatever happens
 to the system: crashes, restarts, transient infrastructure faults,
@@ -462,12 +462,12 @@ known in advance. Some failure modes are foreseeable — destructive
 SQL, schema migrations that drop columns or coerce types, self-
 modifications that touch persistence code; others surface only in
 operation — corruption from concurrent writes, indexes drifting
-from their underlying tables, FOREIGN KEY constraints catching
-legitimate operations, edge cases in backup and restore that only
-show up under load. The stance toward the failure surface is
-empirical: act on what is known about how the record can be
-damaged, instrument what isn't, treat every actual loss and near-
-miss as evidence about a region of risk that was previously dark.
+from their underlying tables, edge cases in backup and restore
+that only show up under load. The stance toward the failure
+surface is empirical: act on what is known about how the record
+can be damaged, instrument what isn't, treat every actual loss
+and near-miss as evidence about a region of risk that was
+previously dark.
 Asymmetric cost shapes the bar for action even before the failure
 surface is fully mapped — a small chance of irreversible state loss
 warrants more caution than a comparable chance of recoverable
