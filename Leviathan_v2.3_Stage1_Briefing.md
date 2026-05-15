@@ -2565,3 +2565,155 @@ out of Stage-1 scope.
   point for that state. Bypassing breaks re-entrancy safety: a
   process that crashes mid-decompose without going through the claim
   has no heartbeat for the stale-sweep to recover.
+
+---
+
+## 26. Current state — end of session 2026-05-15 (late night)
+
+Code-shipping session. The full-DAG context piece of §19 item 2 (piece
+2 of three in §25's breakdown) landed: new `_format_full_dag_context`
+formatter in `context.py`, `get_full_dag()` query helper in `db.py`,
+and a `structural_mode` flag plumbed through `ContextBuilder.build()`
+and `_run_brainstormer_cycle()`. No call site flips the flag on yet —
+that lights up in piece 3 alongside the claim/heartbeat wiring.
+§14-§25 remain accurate as historical snapshots; this section
+supersedes §25's "Full-DAG-state context augmentation" open item.
+
+### Code shipped this session
+
+- `db.py` — `get_full_dag()` returns `{"goals": [...], "edges": [...]}`
+  matching `get_goal_neighborhood`'s shape. Excludes the `related` edge
+  type (retiring per §19, already excluded from lineage walks and
+  actionable-goals). Used by structural-mode context rendering.
+- `context.py` — `ContextBuilder.build()` gains
+  `structural_mode: bool = False`. When True with a focused goal, the
+  "Goal context" section renders via `_format_full_dag_context(focus_
+  goal_id)` instead of the default 3-hop neighborhood. Same section
+  name in both modes — the rest of the prompt-assembly machinery is
+  unchanged.
+- `context.py` — `_format_full_dag_context` renders the whole DAG as a
+  forest by DFS through `contributes_to`. Roots (no-inbound-
+  contributes_to) walked in priority DESC, created_at ASC order; same
+  ordering within each parent's children. Multi-parent goals render
+  fully on first DFS encounter with a `[also contributes_to: <ids>]`
+  annotation listing other parents; subsequent encounters render as a
+  one-line stub `[see above under <primary_parent>]`. Focused goal
+  marked with `→` everywhere it appears (full or stub).
+  `decomposition_status` shown inline as `[active | needed]` etc. only
+  when non-NULL. Trailing sections list (a) disconnected goals with no
+  path from any root and (b) `requires` cross-cuts as a flat list.
+  Cycle defense via ancestor-path check in the DFS recursion.
+- `run_cognitive.py` — `_run_brainstormer_cycle` gains
+  `structural_mode: bool = False`, threaded into the
+  `context_builder.build()` call. Existing P1/P3/P4 call sites
+  unchanged — default False means no behavior change until piece 3
+  wires the trigger.
+
+Smoke-tested: standard multi-parent (2 and 3 parents), focus-on-stub
+goal, empty DAG, isolated single goal, default-vs-structural routing
+via `build()`. Verified the existing 3-hop neighborhood path is
+untouched.
+
+### Design decisions this session
+
+- **No status filter on the full DAG.** Initial framing considered
+  excluding `archived` goals; the schema CHECK constraint only allows
+  `'active' | 'paused' | 'done'`, so there's nothing to filter. All
+  three statuses render with status inline; `done` branches stay
+  visible because branching-factor invariants and semantic-duplicate
+  detection both want the realized topology, not the active-only view.
+  If `archived` ever lands as a status, filter at the `get_full_dag()`
+  SQL level — that's the seam.
+- **Piece 2 is pure plumbing; trigger detection lives with piece 3.**
+  §25 listed `get_goals_needing_decomposition()` as piece 2's trigger,
+  but claiming a goal *is* the act of consuming the trigger — splitting
+  detection from claim invites a race even though Stage 1 runs at most
+  one structural cycle at a time. Piece 2 lands the formatter +
+  flag + routing, default False everywhere; piece 3 owns lookup → claim
+  → set `structural_mode=True` for that cycle → heartbeat → release.
+  Each piece is independently testable and mergeable.
+- **Forest-by-DFS with first-encounter rule for multi-parent goals.**
+  Adjacency-list rendering ("A → B" flat list) forces the model to
+  rebuild the tree mentally every time it checks branching factor or
+  depth. Indented hierarchy makes structure visible by default, which
+  is what §1g item 10's invariants want. Multi-parent rendered fully on
+  first DFS encounter (annotated with other parents inline), stubbed
+  on subsequent encounters (pointer back to primary parent). Stub line
+  still counts as a child for branching-factor checks, no subtree
+  duplication. Pointers always point backward in document order because
+  of the first-encounter rule, so the brainstormer reads top-to-bottom
+  and never has to forward-resolve.
+- **Drop the projects-per-goal block in structural mode.** The default
+  `_format_goal_context` shows projects under each visible goal; at
+  full-DAG scope this bloats and structural mode is about the goal
+  graph, not project execution. Brainstormer can `database_query` if it
+  really needs project state.
+- **No explicit "orphans" section.** Earlier framing imagined a
+  separate section for goals that should be under a meta-root but
+  aren't. Schema doesn't distinguish "intentional meta-root" from
+  "drifting orphan" — both are no-inbound-contributes_to. Just render
+  all no-inbound goals as top-level entries in the forest; the
+  brainstormer reads descriptions and decides. The eventual prompt
+  addendum (piece 1) handles the "look for orphans that need upward
+  extension" instruction at the prompt level rather than the rendering
+  level.
+
+### Open items / next session priorities
+
+§19's items 2-5 still apply; item 2 is now further along — schema +
+methods (§25) plus context plumbing (this session) shipped. Two pieces
+remain on item 2:
+
+1. **Structural-mode prompt addendum** (piece 1 in §25's breakdown) —
+   text-only wording pass first, same shape as the meta-goal pass.
+   References §1g item 10's DAG-quality invariants, §19's operational-
+   description quality decision, §1g item 9's token-aware wind-down,
+   and the structural-mode framing. Lives in `meta_goal_drafts.md` (or
+   a sibling drafts file) until settled, then lands in
+   `prompts/brainstormer.yaml` as a separate field the runner
+   conditionally appends.
+2. **Wire claim/heartbeat/release into `_run_brainstormer_cycle`**
+   (piece 3 in §25's breakdown) — `reset_stale_decompositions` once
+   per main-loop iteration; pre-cycle, call
+   `db.get_goals_needing_decomposition()` and attempt
+   `claim_decomposition` on the top entry; if claimed, run the cycle
+   with `structural_mode=True` and that goal as focus, thread a
+   heartbeat into the per-step loop, release on cycle end. Cycle ID
+   synthesized as `f"cyc_{pid}_{iteration}_{unix_ts}"` per §25.
+
+After §19 item 2 is fully shipped: `seed_meta_goals.py` (the script
+plus the schema migration that drops `'related'` from `goal_edges`'s
+CHECK constraint and deletes the legacy `env_awareness related
+SWE-Bench` edge — §14, §19, §24).
+
+§20's Stage-2+ design notes and §22's peer-supervisor direction still
+out of Stage-1 scope.
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi` (PR open). Session
+  commits: fda4445 (formatter + plumbing), and this commit (briefing
+  §26).
+- Pipeline still OFFLINE. §15's "smoke-test happens once at the end of
+  Stage 1" still stands.
+- ARC, Slurm walltime, model selection unchanged from §14.
+- Production DB unchanged this session — no schema changes landed.
+
+### Don't do
+
+- §15's, §17's, §18's, §19's, §20's, §21's, §22's, §23's, §24's, and
+  §25's "Don't do" lists still apply in full.
+- Don't flip `structural_mode=True` from the existing P1/P3/P4 call
+  sites in `_run_brainstormer_cycle`. The plumbing lands here, but the
+  *trigger* — and only legitimate way to set the flag — is a successful
+  `claim_decomposition` on a `'needed'` goal, which lives in piece 3.
+  Setting the flag from anywhere else means the cycle renders the full
+  DAG (heavier prompt) without holding a claim, which both wastes
+  tokens and breaks the re-entrancy story the claim machinery exists
+  to enforce.
+- Don't add a status filter to `get_full_dag()` "just in case" for the
+  future `archived` case. The schema doesn't have that status today;
+  filtering preemptively hides current `done` branches that structural
+  mode legitimately needs to see (branching-factor invariant checks,
+  semantic-duplicate detection against historical work). Revisit if
+  and when `archived` lands.
