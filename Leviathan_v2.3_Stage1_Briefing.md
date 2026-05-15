@@ -2717,3 +2717,204 @@ out of Stage-1 scope.
   mode legitimately needs to see (branching-factor invariant checks,
   semantic-duplicate detection against historical work). Revisit if
   and when `archived` lands.
+
+---
+
+## 27. Current state — end of session 2026-05-15 (very late night)
+
+Code-shipping session. The claim/heartbeat/release wiring piece of §19
+item 2 (piece 3 of three in §25's breakdown) landed: structural cycles
+now actually dispatch in the main loop, hold their claim across all
+per-step API calls, and release with the right terminal status. With
+this, §19 item 2 is one piece away from done — only the structural-
+mode prompt addendum (piece 1) remains. §14-§26 remain accurate as
+historical snapshots; this section supersedes §26's "Wire claim/
+heartbeat/release into `_run_brainstormer_cycle`" open item.
+
+### Code shipped this session
+
+- `agents.py` — `run_brainstormer` gains a `step_callback:
+  Optional[Callable[[int], None]]` parameter, invoked at the top of
+  each per-step loop iteration with the 1-indexed step number. Wrapped
+  in try/except so a heartbeat exception (e.g. a claim stolen by the
+  stale-sweep) doesn't kill in-flight work — `release_decomposition`
+  at cycle end surfaces the lost claim cleanly.
+- `run_cognitive.py` — `db.reset_stale_decompositions()` called once
+  per main-loop iteration (after consolidation, before walltime
+  check). Cheap on the no-stale-claims path; recovers crashed-claim
+  goals back to `'needed'` within one iteration of the timeout.
+- `run_cognitive.py` — `_attempt_structural_cycle(...)` helper. Picks
+  the top entry from `get_goals_needing_decomposition()` (priority
+  DESC, created_at ASC), attempts `claim_decomposition` with a
+  cycle_id of `f"cyc_{os.getpid()}_{iteration}_{int(time.time())}"`,
+  and if successful dispatches a structural cycle. Returns True iff a
+  cycle ran (caller `continue`s); False means no claimable goal —
+  caller proceeds with the existing idle/sleep behavior.
+- `run_cognitive.py` — `_run_brainstormer_cycle` gains `claim_goal_id`
+  and `cycle_id` parameters. When set: validates they travel together
+  and no `root_task`/`focus_override`/`unread_messages` is also
+  present; synthesizes an `effective_root` dict (`id=None`,
+  `goal_id=claim_goal_id`, `goal=<goal description>`) from the
+  goals-table row; flips `structural_mode=True`; threads a heartbeat
+  closure as `step_callback` to `brainstormer.run_brainstormer`; and
+  on the way out **skips `handle_brainstormer_output`**. The
+  brainstormer call is wrapped in try/except/finally — the finally
+  block releases the claim: `'satisfied'` on a clean return with
+  `bs_output`, `'failed'` on exception or `bs_output is None`,
+  `'needed'` on the pre-cycle walltime bail (graceful handoff for
+  the next iteration). `release_decomposition` raises if the claim
+  was lost mid-cycle; that's caught and logged so the cycle exit is
+  always clean.
+- `run_cognitive.py` — two P5 call sites for `_attempt_structural_
+  cycle`: the no-project/no-messages idle branch (was `time.sleep`
+  + `continue`) and the P4 skip branch (no failed/stuck tasks +
+  `stuck_iterations < 2`, was `time.sleep` + increment + `continue`).
+  Both fall through to their pre-existing idle behavior when no goal
+  can be claimed.
+
+Smoke-tested (eight scenarios via a stubbed-import harness): full
+claim → 3-step heartbeat → `'satisfied'` release; no-needed-goal
+no-op (run_brainstormer never called); brainstormer-raises →
+`'failed'` release + exception propagation to the main loop's
+consecutive-errors counter; `bs_output is None` (parser failure) →
+`'failed'` release; stale-claim sweep against a backdated heartbeat
+recovers the goal to `'needed'`; priority ordering (high-priority
+goal picked over older lower-priority one); scratchpad tools
+installed during cycle and popped after; walltime-bail → `'needed'`
+release (graceful handoff, run_brainstormer never called).
+
+### Design decisions this session
+
+- **P5 placement: fires only when the runner would otherwise idle.**
+  Two call sites: the no-project/no-msgs idle branch and the P4 skip
+  branch. Never preempts P1 (Jason messages), P2 (leaf execution), or
+  P3 (task decomposition). Structural cycles inherit the same Matrix-
+  responsiveness profile as today's P4 — a 60-90 min brainstormer
+  cycle delays the next message poll by exactly one cycle length.
+  Already true for P3/P4; structural mode doesn't introduce a new
+  responsiveness problem. The Stage-2+ fix is §20's typed-queue +
+  event-driven freshness design, not a Stage-1 workaround on
+  structural specifically. Rejected (a) preempt-everything-when-
+  claimable (would starve message handling) and (b) only-no-project-
+  no-msgs (too restrictive — structural cycles would never fire
+  while a project is active).
+- **Release status mapping: satisfied / failed / needed by
+  call-site signal, not by inspecting `bs_output.mode`.** Clean
+  return with `bs_output` set → `'satisfied'`. Exception during
+  `run_brainstormer` or `bs_output is None` → `'failed'`. Pre-cycle
+  walltime bail → `'needed'` (the cycle never started; hand back).
+  Rejected the inspect-`bs_output.mode` mapping: until piece 1's
+  prompt addendum lands, the brainstormer has no guidance about
+  what a "successful" structural cycle's output mode should be,
+  so any mode→status mapping is premature. The current mapping
+  also keeps mid-cycle voluntary-relinquish (`'needed'`) plumbed
+  in `db.release_decomposition` for future use without committing
+  to a specific runner-side trigger yet.
+- **Structural cycles skip `handle_brainstormer_output`.** The
+  existing dispatch modes (`decomposition`, `worker_prompt`,
+  `switch_project`, `set_goal`, etc.) all assume a project-task
+  `active_root` — `_handle_decomposition` creates child tasks under
+  it, `_handle_worker_prompt` dispatches a worker, etc. None of
+  these are right for goal-graph mutation. Piece 1's prompt addendum
+  will route the brainstormer to explore-phase tools (scratchpad,
+  and likely future `add_goal_*` tools) instead. Until then, a
+  structural cycle's value is the deliberation itself plus side-
+  effect tools used during exploration (`matrix_send`,
+  `scratchpad_write`/`_append`, `recall`/`pin`).
+- **Heartbeat as `step_callback` in `agents.py`, not a background
+  thread.** Synchronous with the per-step loop, no concurrency
+  concerns, no thread-lifecycle plumbing. The 2-hour stale timeout
+  (§25) is generous relative to per-step latency (~5-7 min ×
+  max_steps=12 = 60-84 min total), so a single heartbeat at the top
+  of each step keeps `claim_heartbeat` well under the timeout for
+  the entire cycle even if the final step is slow. Callback
+  exceptions are swallowed at both the call site (in agents.py) and
+  the closure body (in run_cognitive.py); a lost claim mid-cycle
+  surfaces at release time and gets logged without aborting the
+  in-flight deliberation, which has already produced value.
+- **Synthetic `effective_root` with `id=None` for structural
+  cycles.** `goal_id` drives the full-DAG focus marker (§26's
+  `_format_full_dag_context`) and the scratchpad's per-cycle
+  binding; `goal=<description>` flows into the "Current focus +
+  Project state" section as the focus prose. `id=None` is the
+  unambiguous "no project task" signal — the handler-bypass branch
+  catches structural cycles before any code path tries to treat
+  the synthetic root as a real task row.
+- **`reset_stale_decompositions` runs once at iteration top, not
+  per call site.** The sweep is cheap regardless of stale count;
+  putting it at the iteration top means both P5 call sites see a
+  freshly-swept claim table without each having to invoke it.
+
+### Open items / next session priorities
+
+§19's items 2-5 still apply; item 2 is now nearly complete — schema
++ methods (§25), context plumbing (§26), and claim/heartbeat
+wiring (this session) all shipped. One piece remains on item 2:
+
+1. **Structural-mode prompt addendum** (piece 1 in §25's breakdown)
+   — text-only wording pass first, same shape as the meta-goal pass.
+   References §1g item 10's DAG-quality invariants, §19's
+   operational-description quality decision, §1g item 9's token-
+   aware wind-down, and the structural-mode framing. Lives in
+   `meta_goal_drafts.md` (or a sibling drafts file) until settled,
+   then lands in `prompts/brainstormer.yaml` as a separate field
+   the runner conditionally appends.
+
+After piece 1: `seed_meta_goals.py` (the script plus the schema
+migration that drops `'related'` from `goal_edges`'s CHECK
+constraint and deletes the legacy `env_awareness related SWE-Bench`
+edge — §14, §19, §24).
+
+§19 items 3-5, §20's Stage-2+ design notes, and §22's peer-
+supervisor direction all out of immediate scope.
+
+A semi-loose end worth flagging for piece 1: the brainstormer in
+structural mode currently has no goal-graph mutation tools (no
+`add_goal`, no `add_goal_edge` exposed via the agents.py
+dispatcher). Piece 1's prompt addendum will need to either route
+mutation through `database_query` (currently SELECT-only — would
+need a structural-mode-only write surface) or land new dedicated
+tools alongside the addendum. The handler-bypass keeps this
+deferrable: a piece-1 cycle that only uses scratchpad and
+matrix_send produces real value as deliberation even without
+mutation tools.
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi` (PR open). Session
+  commits: 0249fcf (claim/heartbeat/release wiring), and this commit
+  (briefing §27).
+- Pipeline still OFFLINE. §15's "smoke-test happens once at the end
+  of Stage 1" still stands.
+- ARC, Slurm walltime, model selection unchanged from §14.
+- Production DB unchanged this session — no schema changes landed.
+  The §25 schema additions and §26 context-plumbing additions will
+  land together on next pipeline init.
+
+### Don't do
+
+- §15's, §17's, §18's, §19's, §20's, §21's, §22's, §23's, §24's,
+  §25's, and §26's "Don't do" lists still apply in full.
+- Don't bypass `_attempt_structural_cycle` to set
+  `claim_goal_id`/`cycle_id` directly on a `_run_brainstormer_cycle`
+  call. The helper is the only legitimate entry point: it owns the
+  `get_goals_needing_decomposition` → `claim_decomposition` →
+  cycle-id synthesis sequence. Bypassing means calling the cycle
+  with a goal_id that isn't actually claimed (or worse, is claimed
+  by someone else's cycle_id), which the heartbeat and release will
+  both fail on.
+- Don't route structural-mode `bs_output` through
+  `handle_brainstormer_output`. The bypass is intentional: the
+  existing modes assume a project-task root, and forcing structural
+  output through them either silently no-ops or auto-creates a
+  spurious project. Piece 1's prompt addendum is where structural-
+  mode output handling lands.
+- Don't add a structural-cycle preemption slot above P1 (Jason
+  messages) without first revisiting §20's typed-queue design.
+  Stage 1 stays serial and post-routing; the Matrix-responsiveness
+  story is the same as P4's, not a regression.
+- Don't shorten the 2-hour stale timeout based on the smoke-test
+  results — those use synthetic 3-step cycles, not real K2.6
+  budgets. The 7200s default stays until empirical cycle-length
+  data lands. `reset_stale_decompositions` takes an override
+  parameter for when that data shows up.
