@@ -2382,3 +2382,186 @@ still out of Stage-1 scope.
 
 - §15's, §17's, §18's, §19's, §20's, §21's, §22's, and §23's
   "Don't do" lists still apply in full.
+
+---
+
+## 25. Current state — end of session 2026-05-15 (night)
+
+Code-shipping session. The schema piece of §19's item 2 (the §1g
+construction slice) landed: `decomposition_status` enum + claim
+heartbeat columns on `goals`, plus the db.py method surface for the
+state machine. §24's "natural next step is `seed_meta_goals.py`" was
+deferred per Jason's preference — saving the seed for the end of the
+slice in case anything we change about the system shifts what the seed
+should land. §14-§24 remain accurate as historical snapshots; this
+section supersedes §18's "Schema design for `decomposition_status`"
+open item.
+
+### Code shipped this session
+
+- `db.py` schema — three new columns on `goals`: `decomposition_status`
+  TEXT with CHECK constraint (`needed | in_progress | satisfied |
+  failed`, default NULL), `claimed_by` TEXT, `claim_heartbeat`
+  TIMESTAMP. Partial index `idx_goals_decomposition_status` on the
+  enum column, restricted to rows where the column is non-NULL so the
+  index stays small. Migration path covers both fresh DBs (CREATE
+  TABLE includes the new columns directly) and legacy DBs (ALTER
+  TABLE ADD COLUMN per missing column). Index is created exclusively
+  in `_run_migrations` so legacy DBs running the initialize_schema
+  script before the ALTER TABLE migration don't trip on the missing
+  column.
+- `db.py` methods — seven, mirroring 1f's atomic-claim pattern per
+  §1g item 3:
+  - `set_decomposition_status(goal_id, status)` — entry-point for
+    marking a fresh child as `'needed'` (or terminating to
+    `'satisfied'` / `'failed'` / NULL on a non-in_progress goal).
+    Refuses `'in_progress'` (claim's job) and refuses to overwrite an
+    active claim (release's job).
+  - `claim_decomposition(goal_id, cycle_id)` — atomic CAS:
+    `'needed'` + `claimed_by IS NULL` → `'in_progress'` with
+    `claimed_by`, `claim_heartbeat=CURRENT_TIMESTAMP`. Single-statement
+    UPDATE, returns True/False. Safe against concurrent claimants.
+  - `heartbeat_decomposition(goal_id, cycle_id)` — refresh
+    `claim_heartbeat`. Raises if the goal isn't `'in_progress'` under
+    this cycle_id (defensive against a stolen / lost claim).
+  - `release_decomposition(goal_id, cycle_id, final_status)` —
+    `'in_progress'` → `'satisfied'` | `'failed'` | `'needed'`, clears
+    `claimed_by` and `claim_heartbeat`. The `'needed'` terminus is the
+    voluntary-relinquish path; the cycle hands the goal back without
+    waiting for the timeout sweep.
+  - `reset_stale_decompositions(timeout_seconds=7200)` — atomic sweep
+    on `'in_progress'` rows whose `claim_heartbeat` is older than the
+    timeout. Returns reverted count. Cheap when nothing is stale;
+    safe to call every main-loop iteration.
+  - `get_decomposition_claim(goal_id)` — read helper returning the
+    three claim fields as a dict, or None when status is NULL.
+  - `get_goals_needing_decomposition()` — read helper for the
+    structural-mode trigger. Returns `'needed'` + unclaimed goals,
+    ordered by priority DESC, created_at ASC.
+
+Smoke-tested: fresh-DB schema + index, legacy-DB migration with
+existing rows + index landing post-migration, idempotent re-init,
+full claim-flow (set → claim → heartbeat → release), double-claim
+CAS failure, wrong-cycle heartbeat raise, in_progress guard on
+set_decomposition_status, stale-heartbeat sweep against a backdated
+heartbeat, non-sweep on a fresh claim, voluntary relinquish via
+release(`'needed'`), invalid-status guards on both
+set_decomposition_status and release_decomposition.
+
+### Design decisions this session
+
+- **Denormalized columns on `goals`, not a sub-table.** §18 left
+  this open; settled here on shape grounds. The cardinality is
+  strictly 1:0..1 per goal, so a sub-table buys no structural
+  benefit. Atomic CAS on a single row is a one-statement UPDATE
+  against a single column, cleaner than a sub-table join. Matches
+  the existing `status` enum-via-CHECK pattern. Sparse columns are
+  cheap in SQLite. Partial index keeps the index small.
+- **2-hour stale-claim timeout (7200s).** §1g calls out 60-90 min
+  K2.6 structural cycles. 2h leaves comfortable buffer over the
+  longest legitimate cycle while recovering from a crashed claim
+  within one or two main-loop iterations. Method takes an override
+  parameter so the runner can shorten it once empirical cycle-length
+  data is in.
+- **TIMESTAMP for `claim_heartbeat`, not INTEGER unix epoch.**
+  Matches existing `created_at` / `updated_at` / `last_beat`
+  convention. Stale-sweep arithmetic does
+  `strftime('%s','now') - strftime('%s', claim_heartbeat)`, which is
+  marginally slower than INTEGER but well below the visibility
+  threshold for a once-per-iteration sweep.
+- **Voluntary-relinquish via `release_decomposition(status='needed')`.**
+  Distinct from the timeout sweep. A cycle that decides mid-flight not
+  to finish the decomposition can hand the goal back cleanly without
+  waiting two hours. Captures the "I claimed this, looked at it,
+  changed my mind" path explicitly rather than via crash-recovery.
+- **`set_decomposition_status` rejects `'in_progress'`.** The
+  `'in_progress'` transition is claim_decomposition's job; allowing
+  it via the generic setter would invite the brainstormer to skip the
+  claim machinery and break re-entrancy safety. Forced funnel through
+  the claim is a static invariant the brainstormer can't accidentally
+  violate.
+- **Partial index on `decomposition_status WHERE NOT NULL`.** The
+  vast majority of goals will have NULL on this column; the partial
+  predicate keeps them out of the index entirely. Speeds up the
+  `get_goals_needing_decomposition` lookup (highest-priority
+  structural trigger) and the stale-sweep query without paying a
+  full-index cost on every goal insert.
+
+### Open items / next session priorities
+
+§19's items 2-5 still apply; item 2 is now partially shipped (schema
+piece done, two pieces remain). Item 1 (meta-goal wording pass) is
+complete per §24; `seed_meta_goals.py` itself is deferred to the end
+of §19 item 2 per this session's framing decision (see Don't do).
+
+Pieces of §19 item 2 remaining, roughly ordered:
+
+1. **Structural-mode prompt addendum** — contextual addendum on the
+   standard brainstormer prompt (§17 item 5: not a separate YAML).
+   Text-only wording pass first, same shape as the meta-goal pass.
+   References §1g item 10's DAG-quality invariants, §19's
+   operational-description quality decision, §1g item 9's token-aware
+   wind-down, and the structural-mode framing (every system goal
+   serves a Jason goal; every Jason goal traces upward). Lives in
+   `meta_goal_drafts.md` (or a sibling drafts file) until settled,
+   then lands in `prompts/brainstormer.yaml` as a separate field that
+   the runner conditionally appends.
+2. **Full-DAG-state context augmentation** — `context.py`'s
+   `_format_goal_context` currently calls
+   `db.get_goal_neighborhood(goal_id, max_hops=3)`. Structural-mode
+   cycles want the full DAG instead. New formatter
+   (`_format_full_dag_context` or similar) plus runner logic in
+   `run_cognitive.py` that decides which formatter to call. Trigger
+   logic: `db.get_goals_needing_decomposition()` from this session is
+   the primary persistent trigger; mid-cycle semantic recognition
+   stays as a §1g concern that this slice doesn't fully solve.
+3. **Wire claim/heartbeat/release into `_run_brainstormer_cycle`** —
+   when running a structural cycle on a `'needed'` goal, the runner
+   calls claim_decomposition at the start, threads a heartbeat into
+   the existing per-step loop, and releases on cycle end. Cycle ID is
+   synthesized as `f"cyc_{pid}_{iteration}_{unix_ts}"`. `reset_stale_
+   decompositions` runs once per main-loop iteration as a cheap
+   recovery sweep.
+
+After §19 item 2 is fully shipped: `seed_meta_goals.py` (the script
+plus the schema migration that drops `'related'` from `goal_edges`'s
+CHECK constraint and deletes the legacy `env_awareness related
+SWE-Bench` edge — §14, §19, §24).
+
+§20's Stage-2+ design notes and §22's peer-supervisor direction still
+out of Stage-1 scope.
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi` (PR open). Session
+  commits: ccc5ad2 (schema + methods), and this commit (briefing
+  §25).
+- Pipeline still OFFLINE. §15's "smoke-test happens once at the end
+  of Stage 1" still stands.
+- ARC, Slurm walltime, model selection unchanged from §14.
+- Production DB unchanged this session — schema additions
+  (decomposition_status + claimed_by + claim_heartbeat columns,
+  idx_goals_decomposition_status) will land on next pipeline init
+  via `initialize_schema` + `_run_migrations`.
+
+### Don't do
+
+- §15's, §17's, §18's, §19's, §20's, §21's, §22's, §23's, and §24's
+  "Don't do" lists still apply in full.
+- Don't ship `seed_meta_goals.py` until §19 item 2 is fully landed.
+  Jason's framing for this session: the seed is sensitive to anything
+  in the structural-mode design that might still shift, and a settled
+  seed is cheaper to write after the surrounding system is settled
+  than to rewrite after the fact. The five settled meta-goal
+  descriptions in `meta_goal_drafts.md` stand; the script is queued.
+- Don't make the structural-mode prompt addendum a separate
+  `brainstormer_structural.yaml` role. §17 item 5 + §1g item 7 both
+  call for a contextual addendum on the standard prompt, not a
+  separate role. The hybrid mode mechanics require the same code
+  path; a separate YAML would force a different code path.
+- Don't bypass `claim_decomposition` to write `'in_progress'`
+  directly via `set_decomposition_status`. The setter refuses
+  `'in_progress'` precisely so the claim machinery is the only entry
+  point for that state. Bypassing breaks re-entrancy safety: a
+  process that crashes mid-decompose without going through the claim
+  has no heartbeat for the stale-sweep to recover.
