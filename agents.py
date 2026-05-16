@@ -82,6 +82,13 @@ class GoalEdge(BaseModel):
     )
 
 
+# Structural-mode add_goal_edge action narrows the relation to the two live
+# types; `related` is retired per §19 (cleanup migration lands with the
+# meta-goal seed pass). Keeping GoalEdge above unchanged keeps the existing
+# decide-mode set_goal handler working until that migration lands.
+StructuralRelation = Literal["contributes_to", "requires"]
+
+
 class BrainstormerAction(BaseModel):
     """One step of the brainstormer's explore/decide loop."""
     thought_process: str = Field(
@@ -100,6 +107,10 @@ class BrainstormerAction(BaseModel):
         "scratchpad_append",
         "search_jason_messages",
         "read_jason_message",
+        "set_goal",
+        "add_goal_edge",
+        "set_decomposition_status",
+        "mark_goal_done",
         "decide",
     ] = Field(
         description="The action to take this step."
@@ -149,6 +160,51 @@ class BrainstormerAction(BaseModel):
         "(default 2, capped at 5 server-side)."
     )
 
+    # --- Structural-mode mutation fields (§19 item 2 piece 2) ---
+    # Only meaningful in structural cycles; the dispatcher returns a 'no
+    # tool available' observation in non-structural cycles so partial wiring
+    # cannot accidentally mutate the DAG outside the intended mode.
+    goal_description: Optional[str] = Field(
+        default=None,
+        description="Description of the new goal (action='set_goal'). "
+        "Top-level goals (no inbound contributes_to edge) get described at "
+        "meta-goal-seed rigor; lower-tree goals can be terser."
+    )
+    goal_priority: Optional[int] = Field(
+        default=None,
+        description="Priority for the new goal — higher is more important "
+        "(action='set_goal'; default 0)."
+    )
+    goal_edges: Optional[list[GoalEdge]] = Field(
+        default=None,
+        description="Edges connecting the new goal to existing goals "
+        "(action='set_goal'). Use contributes_to for 'this advances that' "
+        "and requires for 'cannot begin until that is done'."
+    )
+    goal_id: Optional[str] = Field(
+        default=None,
+        description="The goal being operated on. For action='add_goal_edge' "
+        "this is the from_goal (the child). For action='set_decomposition_status' "
+        "and action='mark_goal_done', the goal whose state is being changed."
+    )
+    to_goal: Optional[str] = Field(
+        default=None,
+        description="Target goal for action='add_goal_edge' (the parent for "
+        "a contributes_to edge, the prerequisite for a requires edge)."
+    )
+    relation: Optional[StructuralRelation] = Field(
+        default=None,
+        description="Edge relation for action='add_goal_edge'."
+    )
+    new_decomposition_status: Optional[Literal["needed", "satisfied", "failed"]] = Field(
+        default=None,
+        description="Target decomposition_status for action='set_decomposition_status'. "
+        "Most commonly 'needed' on a freshly-created child too broad to act on "
+        "directly — sets the recursive-decomposition flag a future structural "
+        "cycle will pick up. Cannot set 'in_progress' here (that is "
+        "claim_decomposition's job)."
+    )
+
     # Final decision — only for action='decide'
     decision: Optional[str] = Field(
         default=None,
@@ -169,6 +225,7 @@ class BrainstormerOutput(BaseModel):
         "set_goal",
         "mark_goal_done",
         "restart_system",
+        "structural_done",
     ] = Field(description="The type of decision being made.")
 
     # --- Decomposition ---
@@ -267,6 +324,18 @@ class BrainstormerOutput(BaseModel):
         description="Reason for system restart (mode='restart_system')."
     )
 
+    # --- Structural done ---
+    terminal_status: Optional[Literal["satisfied", "failed", "needed"]] = Field(
+        default=None,
+        description="Terminal signal for a structural-mode cycle "
+        "(mode='structural_done'). 'satisfied' = no further structural work on "
+        "this focus is required (decomposed cleanly, already atomic, or closed "
+        "via mark_goal_done). 'failed' = the focus as written prevents naming "
+        "sensible children; needs rephrase. 'needed' = made progress but the "
+        "focus is not done — hand off to the next structural cycle. Maps "
+        "directly to release_decomposition's final_status."
+    )
+
     # --- Universal: task resolution ---
     resolved_task_ids: list[str] = Field(
         default_factory=list,
@@ -342,6 +411,17 @@ class AgentRunner:
         self.role = role
         self.config = prompt_loader.load(role)
         self.system_prompt = self.config["system_prompt"]
+        # Optional addendum appended to system_prompt when run_brainstormer
+        # is called with structural_mode=True. Empty string when the YAML
+        # has no such field, which is the case for every role except the
+        # brainstormer. Placement is end-of-system-prompt by design (§28):
+        # the addendum's overrides — postural register, mutation tools,
+        # wind-down protocol — need to come *after* the base prompt's
+        # 4-phase / decision-mode / step-budget rhythms for the override
+        # to read cleanly.
+        self.structural_mode_addendum = self.config.get(
+            "structural_mode_addendum", ""
+        )
         self.max_steps = self.config["max_steps"]
         self.temperature = self.config["temperature"]
         self.tools = tools or {}
@@ -446,6 +526,8 @@ class AgentRunner:
         user_content: str,
         context_tools: Optional[dict[str, Any]] = None,
         step_callback: Optional[Callable[[int], None]] = None,
+        structural_mode: bool = False,
+        context_manifest: Optional[Any] = None,
     ) -> tuple[Optional[BrainstormerOutput], str]:
         """
         Two-phase brainstormer loop with context management tools.
@@ -467,14 +549,36 @@ class AgentRunner:
                 3). Exceptions raised by the callback are swallowed so a lost
                 claim mid-cycle doesn't kill in-flight work — release_decomposition
                 will surface the lost claim cleanly at cycle end.
+            structural_mode: When True, append self.structural_mode_addendum to
+                the system prompt for the duration of this run (§19 item 2
+                piece 4). The mutation tools (set_goal, add_goal_edge,
+                set_decomposition_status, mark_goal_done) the addendum
+                references are wired by the runner alongside the structural-
+                mode flag; agents.py's dispatcher returns a 'no tool available'
+                observation when the tool key is absent, so a non-structural
+                cycle cannot accidentally mutate the DAG even if its action
+                slipped through.
+            context_manifest: Optional ContextManifest the runner refreshes
+                between steps. In structural mode we recompute pct_80k from
+                the live message stack at the top of each step and update the
+                manifest's prompt-size section, then re-render messages[1] so
+                the brainstormer always sees a live value (§19 item 2 piece 1
+                — pct_80k surfacing). Duck-typed (no context.py import) to
+                keep the layering clean.
         """
         # Merge context tools with existing tools
         all_tools = dict(self.tools)
         if context_tools:
             all_tools.update(context_tools)
 
+        system_content = self.system_prompt
+        if structural_mode and self.structural_mode_addendum:
+            system_content = (
+                self.system_prompt + "\n\n" + self.structural_mode_addendum
+            )
+
         messages = [
-            {"role": "system", "content": self.system_prompt},
+            {"role": "system", "content": system_content},
             {"role": "user", "content": user_content},
         ]
 
@@ -527,6 +631,26 @@ class AgentRunner:
             # Prune in-place so subsequent appends still see the
             # condensed history. Cheap (just slicing); idempotent.
             messages = self._prune_brainstormer_messages(messages)
+
+            # Structural-mode pct_80k refresh: recompute from the current
+            # message stack and re-render messages[1] off the manifest so
+            # the brainstormer sees a live wind-down threshold. Same
+            # chars/4/80K heuristic _call_api uses for its [PromptSize] log
+            # line, so the values match. No-op when the manifest isn't
+            # provided (e.g. tests calling run_brainstormer directly).
+            if structural_mode and context_manifest is not None:
+                live_chars = sum(len(m.get("content", "")) for m in messages)
+                live_pct_80k = (live_chars / 4) / 80_000 * 100
+                try:
+                    context_manifest.set_prompt_size_status(live_pct_80k)
+                    messages[1] = {
+                        "role": "user",
+                        "content": context_manifest.assemble_user_content(),
+                    }
+                except Exception as e:
+                    print(f"⚠️  pct_80k refresh skipped (non-fatal): "
+                          f"{type(e).__name__}: {e}")
+
             raw_json = self._call_api(messages, BrainstormerAction)
             self.reasoning_history.append(self.last_reasoning)
             parsed = self._parse_response(raw_json, BrainstormerAction, messages)
@@ -577,6 +701,18 @@ class AgentRunner:
         })
         try:
             messages = self._prune_brainstormer_messages(messages)
+            if structural_mode and context_manifest is not None:
+                live_chars = sum(len(m.get("content", "")) for m in messages)
+                live_pct_80k = (live_chars / 4) / 80_000 * 100
+                try:
+                    context_manifest.set_prompt_size_status(live_pct_80k)
+                    messages[1] = {
+                        "role": "user",
+                        "content": context_manifest.assemble_user_content(),
+                    }
+                except Exception as e:
+                    print(f"⚠️  pct_80k refresh skipped (non-fatal): "
+                          f"{type(e).__name__}: {e}")
             raw_json = self._call_api(messages, BrainstormerAction)
             self.reasoning_history.append(self.last_reasoning)
             parsed = self._parse_response(raw_json, BrainstormerAction, messages)
@@ -686,6 +822,59 @@ class AgentRunner:
             if "read_jason_message" in tools:
                 return tools["read_jason_message"](mid, window)
             return '{"error": "No read_jason_message tool available"}'
+
+        # --- Structural-mode mutation tools (§19 item 2 piece 2) ---
+        # Each requires the tool to be installed by the runner; absent-tool
+        # observations are the structural-mode gate (§1g item 7). DB methods
+        # already exist; the tool callables wrap them with JSON-shape returns.
+
+        elif action == "set_goal":
+            desc = parsed.goal_description or ""
+            priority = parsed.goal_priority if parsed.goal_priority is not None else 0
+            edges = parsed.goal_edges or []
+            print(f"      [SetGoal]: priority={priority} edges={len(edges)} "
+                  f"desc={desc[:80]}")
+            if not desc.strip():
+                return '{"error": "set_goal requires goal_description"}'
+            if "set_goal" in tools:
+                edge_dicts = [
+                    {"to_goal": e.to_goal, "relation": e.relation} for e in edges
+                ]
+                return tools["set_goal"](desc, priority, edge_dicts)
+            return '{"error": "No set_goal tool available (structural mode only)"}'
+
+        elif action == "add_goal_edge":
+            from_goal = parsed.goal_id or ""
+            to_goal = parsed.to_goal or ""
+            relation = parsed.relation or ""
+            print(f"      [AddEdge]: {from_goal} --{relation}--> {to_goal}")
+            if not from_goal or not to_goal or not relation:
+                return ('{"error": "add_goal_edge requires goal_id (from), '
+                        'to_goal, and relation"}')
+            if "add_goal_edge" in tools:
+                return tools["add_goal_edge"](from_goal, to_goal, relation)
+            return '{"error": "No add_goal_edge tool available (structural mode only)"}'
+
+        elif action == "set_decomposition_status":
+            gid = parsed.goal_id or ""
+            new_status = parsed.new_decomposition_status or ""
+            print(f"      [SetDecompStatus]: {gid} -> {new_status}")
+            if not gid or not new_status:
+                return ('{"error": "set_decomposition_status requires goal_id '
+                        'and new_decomposition_status"}')
+            if "set_decomposition_status" in tools:
+                return tools["set_decomposition_status"](gid, new_status)
+            return ('{"error": "No set_decomposition_status tool available '
+                    '(structural mode only)"}')
+
+        elif action == "mark_goal_done":
+            gid = parsed.goal_id or ""
+            print(f"      [MarkGoalDone]: {gid}")
+            if not gid:
+                return '{"error": "mark_goal_done requires goal_id"}'
+            if "mark_goal_done" in tools:
+                return tools["mark_goal_done"](gid)
+            return '{"error": "No mark_goal_done tool available (structural mode only)"}'
 
         else:
             return f'{{"error": "Unknown action: {action}"}}'

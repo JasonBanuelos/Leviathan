@@ -693,15 +693,22 @@ def _run_brainstormer_cycle(
         root_task: Active root task dict, or None if no project
         unread_messages: List of unread message dicts, or None
         focus_override: A specific task to focus on (for P3 decomposition)
-        structural_mode: When True, the context builder renders the full
-            goal DAG instead of the default 3-hop neighborhood. §19 item 2
-            piece 2 lands the plumbing; piece 3 (this) wires the trigger
-            (a successful `claim_decomposition` on a `'needed'` goal).
+        structural_mode: When True, (a) the context builder renders the
+            full goal DAG instead of the default 3-hop neighborhood
+            (§19 item 2 piece 2), (b) run_brainstormer appends the
+            structural-mode addendum to the system prompt and refreshes
+            pct_80k each step against the live manifest (piece 4 + piece 1),
+            and (c) the mutation tools (set_goal, add_goal_edge,
+            set_decomposition_status, mark_goal_done) are installed on
+            brainstormer.tools for the duration of the cycle (piece 2).
+            Triggered by claim_goal_id below.
         claim_goal_id: Structural-mode trigger. When set, this cycle holds
             the named goal's decomposition claim and will release it on
-            exit ('satisfied' on a successful brainstormer return,
-            'failed' on exception). Implies structural_mode=True.
-            Mutually exclusive with root_task / focus_override.
+            exit. Release status comes from bs_output.terminal_status when
+            the brainstormer emits one (piece 3); else 'satisfied' on a
+            clean return, 'failed' on exception or None. Implies
+            structural_mode=True. Mutually exclusive with root_task /
+            focus_override.
         cycle_id: The cycle identifier under which the claim is held
             (per §25, `f"cyc_{pid}_{iteration}_{unix_ts}"`). Required
             iff claim_goal_id is set; threaded into the per-step
@@ -872,6 +879,63 @@ def _run_brainstormer_cycle(
         brainstormer.tools["scratchpad_write"] = _scratchpad_write
         brainstormer.tools["scratchpad_append"] = _scratchpad_append
 
+    # --- Structural-mode mutation tools (§19 item 2 piece 2) ---
+    # Installed only when this cycle holds a decomposition claim. The
+    # agents.py dispatcher returns a "no tool available" observation when
+    # the keys are absent, so any non-structural cycle whose brainstormer
+    # somehow emits a mutation action gets a clean no-op + error JSON
+    # rather than a stray DB write. This is the §1g item 7 gate.
+    if claim_goal_id is not None:
+        def _set_goal_tool(description: str, priority: int, edges: list) -> str:
+            try:
+                new_id = make_id("goal")
+                db.create_goal(
+                    goal_id=new_id,
+                    description=description,
+                    priority=priority,
+                    edges=edges or None,
+                )
+            except Exception as e:
+                return json.dumps({"error": f"{type(e).__name__}: {e}"})
+            return json.dumps({
+                "ok": True,
+                "goal_id": new_id,
+                "edges_added": len(edges or []),
+            })
+
+        def _add_goal_edge_tool(from_goal: str, to_goal: str, relation: str) -> str:
+            try:
+                db.add_goal_edge(from_goal, to_goal, relation)
+            except Exception as e:
+                return json.dumps({"error": f"{type(e).__name__}: {e}"})
+            return json.dumps({
+                "ok": True,
+                "from_goal": from_goal,
+                "to_goal": to_goal,
+                "relation": relation,
+            })
+
+        def _set_decomposition_status_tool(gid: str, new_status: str) -> str:
+            try:
+                db.set_decomposition_status(gid, new_status)
+            except Exception as e:
+                return json.dumps({"error": f"{type(e).__name__}: {e}"})
+            return json.dumps({
+                "ok": True, "goal_id": gid, "decomposition_status": new_status,
+            })
+
+        def _mark_goal_done_tool(gid: str) -> str:
+            try:
+                db.update_goal_status(gid, "done")
+            except Exception as e:
+                return json.dumps({"error": f"{type(e).__name__}: {e}"})
+            return json.dumps({"ok": True, "goal_id": gid, "status": "done"})
+
+        brainstormer.tools["set_goal"] = _set_goal_tool
+        brainstormer.tools["add_goal_edge"] = _add_goal_edge_tool
+        brainstormer.tools["set_decomposition_status"] = _set_decomposition_status_tool
+        brainstormer.tools["mark_goal_done"] = _mark_goal_done_tool
+
     # --- Heartbeat hook for structural cycles ---
     # Refreshes claim_heartbeat at the top of each brainstormer step so
     # reset_stale_decompositions doesn't reclaim under us. Swallows
@@ -892,6 +956,8 @@ def _run_brainstormer_cycle(
             user_content=user_content,
             context_tools=context_tool_dispatch,
             step_callback=step_callback,
+            structural_mode=structural_mode,
+            context_manifest=manifest if structural_mode else None,
         )
     except Exception:
         cycle_failed = True
@@ -901,14 +967,27 @@ def _run_brainstormer_cycle(
         # reuse a stale active_goal_id captured in this closure.
         brainstormer.tools.pop("scratchpad_write", None)
         brainstormer.tools.pop("scratchpad_append", None)
+        # Pop the structural-mode mutation tools so a subsequent non-
+        # structural cycle can't accidentally pick them up via the runner's
+        # tool dict. §1g item 7 structural-only gate.
+        for _k in ("set_goal", "add_goal_edge",
+                   "set_decomposition_status", "mark_goal_done"):
+            brainstormer.tools.pop(_k, None)
         # Release a structural claim (if any) before the function returns.
-        # 'satisfied' on a normal return with bs_output present, 'failed'
-        # otherwise — covers the brainstormer-returned-None case as well
-        # as any in-flight exception. release_decomposition raises if the
-        # claim was lost mid-cycle; catch and log so the cycle exit is
-        # always clean.
+        # Default ladder:
+        #   exception or bs_output is None → 'failed'
+        #   bs_output.terminal_status set  → use it (§19 item 2 piece 3:
+        #     brainstormer-initiated terminal signal)
+        #   otherwise                      → 'satisfied'
+        # release_decomposition raises if the claim was lost mid-cycle;
+        # catch and log so the cycle exit is always clean.
         if claim_goal_id is not None:
-            final_status = "failed" if (cycle_failed or bs_output is None) else "satisfied"
+            if cycle_failed or bs_output is None:
+                final_status = "failed"
+            else:
+                final_status = (
+                    getattr(bs_output, "terminal_status", None) or "satisfied"
+                )
             try:
                 db.release_decomposition(claim_goal_id, cycle_id, final_status)
             except Exception as e:
@@ -923,11 +1002,11 @@ def _run_brainstormer_cycle(
 
     # Structural cycles skip the project/task handler — the existing
     # modes (decomposition, worker_prompt, switch_project, …) all assume
-    # a project-task root. Goal-graph mutation belongs to the structural-
-    # mode prompt addendum (piece 1) which routes the brainstormer to
-    # explore-phase tools (scratchpad, future add_goal_*). Until that
-    # lands, the cycle's value is the deliberation itself plus any
-    # side-effect tools used during exploration (matrix_send, scratchpad).
+    # a project-task root. Goal-graph mutations happen mid-cycle via the
+    # explore-phase mutation tools wired above (set_goal, add_goal_edge,
+    # set_decomposition_status, mark_goal_done); the decide-mode output
+    # carries only the terminal_status signal, which the finally block
+    # above already mapped to release_decomposition's final_status.
     if claim_goal_id is not None:
         return None
 

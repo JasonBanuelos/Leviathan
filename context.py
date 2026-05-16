@@ -62,6 +62,26 @@ class ContextManifest:
         self.sections[name]["tokens"] = new_tokens
         return old_tokens - new_tokens  # positive = freed tokens
 
+    # Structural mode surfaces current prompt-stack size via this section so
+    # the brainstormer can run the wind-down protocol against a measured
+    # value rather than introspecting (which K2.6 can't do reliably). The
+    # runner refreshes it before every step; the placeholder text shows up
+    # only on step 1 before the first refresh and on the initial build.
+    PROMPT_SIZE_SECTION_NAME = "Prompt-size status"
+
+    def set_prompt_size_status(self, pct_80k: float) -> None:
+        """Render current % of the 80K soft cap into the prompt-size section."""
+        content = (
+            f"pct_80k = {pct_80k:.1f}%  "
+            f"(80,000-token soft cap per §16.2; wind down past 60-70%)"
+        )
+        if self.PROMPT_SIZE_SECTION_NAME in self.sections:
+            self.replace_section(self.PROMPT_SIZE_SECTION_NAME, content)
+        else:
+            self.add_section(
+                self.PROMPT_SIZE_SECTION_NAME, content, forgettable=False
+            )
+
     def get_used_tokens(self) -> int:
         return sum(s["tokens"] for s in self.sections.values())
 
@@ -136,6 +156,12 @@ class ContextBuilder:
             A ContextManifest with all sections loaded
         """
         manifest = ContextManifest(total_budget=self.token_budget)
+
+        # --- Prompt-size status (structural mode only) ---
+        # Initialised at 0.0%; the runner refreshes it before every API call
+        # in run_brainstormer. §19 item 2 piece 1 (pct_80k surfacing).
+        if structural_mode:
+            manifest.set_prompt_size_status(0.0)
 
         # --- Goal context (if project is linked to a goal) ---
         goal_id = root_task.get("goal_id") if root_task else None
