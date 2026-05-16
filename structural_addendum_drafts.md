@@ -34,7 +34,7 @@ These shape v1 and guide iteration:
   protocol — context-pct threshold → distill → mark children →
   end — because handing the baton needs sequence, not just judgment.
 - **Op-surface honesty: addendum written for the design end-state.**
-  Mutation tools (`add_goal`, `add_goal_edge`, `set_decomposition_
+  Mutation tools (`set_goal`, `add_goal_edge`, `set_decomposition_
   status` on children) wired as `BrainstormerAction` branches, with
   the structural-mode-only gate from §1g item 7 routing through the
   `structural_mode` flag the cycle already carries. The addendum
@@ -91,7 +91,7 @@ pipeline run:
   block. The §17-item-3 instrumentation already computes it on every
   `_call_api`; this just exposes it to the brainstormer in-prompt.
 - Mutation tools as `BrainstormerAction` branches in `agents.py` —
-  `add_goal`, `add_goal_edge`, `set_decomposition_status` on
+  `set_goal`, `add_goal_edge`, `set_decomposition_status` on
   children. DB methods already exist (added during 1a; `set_
   decomposition_status` added in §25). The structural-mode-only
   gate from §1g item 7 routes through the `structural_mode` flag.
@@ -145,7 +145,7 @@ tends to undo itself the next cycle; one driven by what the system
 actually knows tends to compound.
 
 Decompose iteratively, not in one shot. In structural mode the DAG
-mutation tools — add_goal, add_goal_edge, set_decomposition_status — are
+mutation tools — set_goal, add_goal_edge, set_decomposition_status — are
 available alongside the standard explore-phase tools, so you write to the
 DAG mid-cycle as you work, not at the end via a single decision. Add
 children one at a time; for any child that is itself too broad to act on
