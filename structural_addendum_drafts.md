@@ -17,7 +17,9 @@ context.
 
 | Version | Status |
 |---|---|
-| v1 | Drafted below, pending review |
+| v1 | Superseded by v1.1 (commit dbeb24b) |
+| v1.1 | Superseded by v1.2 |
+| v1.2 | Shipped to YAML alongside §19 item 2 pieces 1-4 |
 
 ## Framing decisions reached during the framing pass
 
@@ -120,7 +122,13 @@ pipeline run:
 
 ---
 
-## v1 — structural-mode prompt addendum
+## v1.2 — structural-mode prompt addendum
+
+v1.2 change vs v1.1: added `mark_goal_done` to the in-text mutation-tools
+list. It already appeared in the satisfied bullet and the out-of-scope-code
+block, but the "DAG mutation tools" sentence read as if only `set_goal`,
+`add_goal_edge`, and `set_decomposition_status` were available. Closing
+the gap removes the inference step the reader had to make.
 
 ```
 ============================================================================
@@ -158,9 +166,10 @@ tends to undo itself the next cycle; one driven by what the system
 actually knows tends to compound.
 
 Decompose iteratively, not in one shot. In structural mode the DAG
-mutation tools — set_goal, add_goal_edge, set_decomposition_status — are
-available alongside the standard explore-phase tools, so you write to the
-DAG mid-cycle as you work, not at the end via a single decision. Add
+mutation tools — set_goal, add_goal_edge, set_decomposition_status,
+mark_goal_done — are available alongside the standard explore-phase
+tools, so you write to the DAG mid-cycle as you work, not at the end via
+a single decision. Add
 children one at a time; for any child that is itself too broad to act on
 directly, set its decomposition_status='needed' so a future structural
 cycle picks it up. Recursive decomposition is the design, not a deferral.
