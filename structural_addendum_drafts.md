@@ -81,6 +81,14 @@ These shape v1 and guide iteration:
   carrying terminal status in `bs_output` is left to land alongside
   the runner-side handling. The addendum names the three signals
   conceptually without pinning the schema.
+- **Terminal-signal scoping.** `failed` is reserved specifically for
+  the rephrase case: the focus, as written, prevents the brainstormer
+  from naming sensible children. `satisfied` covers all "no further
+  decomposition needed on this focus" outcomes — decomposed cleanly,
+  already atomic, or closed via `mark_goal_done` because the focus
+  turned out to be incoherent. Deletion of incoherent goals stays
+  out of the construction slice (full-1g maintenance per §1g item 1);
+  for piece 1, `mark_goal_done` is the closure path.
 
 ## Out-of-scope code work this addendum implies
 
@@ -92,9 +100,14 @@ pipeline run:
   `_call_api`; this just exposes it to the brainstormer in-prompt.
 - Mutation tools as `BrainstormerAction` branches in `agents.py` —
   `set_goal`, `add_goal_edge`, `set_decomposition_status` on
-  children. DB methods already exist (added during 1a; `set_
-  decomposition_status` added in §25). The structural-mode-only
-  gate from §1g item 7 routes through the `structural_mode` flag.
+  children, and `mark_goal_done` (closure path for incoherent-focus
+  cases routing to `satisfied`). DB methods already exist (added
+  during 1a; `set_decomposition_status` added in §25).
+  `mark_goal_done` currently exists as a base-prompt decide-mode but
+  the §27 handler-bypass means it would not fire from inside a
+  structural cycle — needs the explore-phase action shape. The
+  structural-mode-only gate from §1g item 7 routes through the
+  `structural_mode` flag.
 - `bs_output` schema extension + runner-side handling — terminal-
   state signals (`satisfied | failed | needed`) the brainstormer can
   emit. Maps to `release_decomposition`'s `final_status` argument.
@@ -184,13 +197,16 @@ threshold.
 
 End the cycle with one of three terminal signals:
 
-- Done (satisfied): the focus is decomposed into children at workable
-  granularity, the subtree's shape reads correctly, and no further
-  structural work on this goal is required.
-- Can't decompose this (failed): the focus, as stated, cannot be
-  decomposed — usually because it is mis-named, mis-scoped, or in the
-  wrong place in the DAG. Note the obstacle in the scratchpad with enough
-  context for the next cycle to act on (often a rephrase or re-parenting).
+- Done (satisfied): no further structural work on this goal is required.
+  Most commonly: you decomposed it into children at workable granularity
+  and the subtree's shape reads correctly. Sometimes: examination revealed
+  the focus is already atomic and workable as a leaf, or is incoherent and
+  you closed it via mark_goal_done — in either case, no children needed.
+- Needs rephrase (failed): the focus, as written, prevents you from
+  naming sensible children — mis-named, mis-scoped, or otherwise unclear
+  in a way that needs words before decomposition can succeed. Note the
+  diagnosis in the scratchpad with enough context for the next cycle to
+  rephrase via update_goal_description and re-attempt.
 - Hand off (needed): you made progress but the focus is not done — usually
   because the wind-down threshold arrived first. Your scratchpad carries
   the state for the next structural cycle to resume from.
