@@ -3523,3 +3523,271 @@ condensed to:
   ships and the data decides; preemptive plumbing for an
   un-observed failure mode is exactly the
   over-engineering this stage of the project has been pruning.
+
+---
+
+## 31. Current state — end of session 2026-05-16 (late night)
+
+Code-shipping session. §17 item 7 / §1g item 5 (the consolidator
+self-data extension) shipped end-to-end alongside Option 2's DAG-shape
+summary stats. The construction-quality slice's fifth and final piece
+per §7 is now in. With this, the only pre-boot gating item is
+`seed_meta_goals.py`. §14-§30 remain accurate as historical snapshots;
+this section supersedes §17 item 7 / §30 open-list item 3's pointer to
+the consolidator self-data extension.
+
+### Code shipped this session
+
+- `db.py` schema — three new columns on `goals`: `iteration_at_creation`
+  INT (stamped from `system_state.main_loop_iteration` at create_goal
+  time via a COALESCE subquery, so every call site picks it up without
+  signature change), `last_descendant_activity_at` TIMESTAMP and
+  `last_descendant_activity_iteration` INT (denormalized by the
+  consolidator each pass when descendant tasks have moved past the
+  stored value). New `goal_drift_flags` table with composite PK
+  (goal_id, flag_type), index on goal_id, and a CHECK constraint on
+  the two-value `flag_type` enum. Migration adds the three goal
+  columns + backfills `iteration_at_creation` for any pre-existing
+  goal with the current `main_loop_iteration` value so legacy rows
+  get the same N-cycle grace window as a freshly-created goal. The
+  iteration counter itself is seeded via INSERT-OR-IGNORE on
+  `system_state` so restarts preserve it.
+- `db.py` methods — new surface for the consolidator and the
+  structural-cycle dispatcher:
+  - `get_main_loop_iteration()` / `increment_main_loop_iteration()` —
+    persistent cumulative counter, incremented by the main loop at
+    the top of each iteration.
+  - `get_all_active_goals_with_drift_state()` — returns active goals
+    joined with `child_task_count` and `child_goal_count` for the
+    drift detector's per-goal pass.
+  - `get_max_descendant_task_activity(goal_id)` — recursive-CTE walk
+    of the contributes_to subtree; returns the newest descendant
+    `tasks.updated_at`.
+  - `update_goal_descendant_activity(goal_id, at, iter)` — refresh
+    `last_descendant_activity_*` only when newer than stored (the
+    iteration anchor pins to the most recent observation, not the
+    most recent check).
+  - `upsert_drift_flag(goal_id, flag_type, reason)` /
+    `clear_drift_flag(goal_id, flag_type)` /
+    `get_drift_flags(goal_id=None)` — the per-flag CRUD surface.
+    Upsert preserves `first_flagged_at` across refreshes and
+    refreshes `last_seen_at`.
+  - `get_drift_flagged_goals()` — joined view returning active,
+    unclaimed goals with at least one flag. Aggregates flag types
+    and reasons; orders by priority DESC, earliest_flagged_at ASC.
+  - `compute_dag_shape_stats()` — Option-2 summary stats (status,
+    decomposition_status, branching-factor histogram, depth
+    histogram via BFS from no-inbound roots, top-10 active goals by
+    direct task count). Pure SQL, no caching.
+- `consolidation.py` — `_emit_drift_flags()` runs every consolidation
+  pass alongside `_distill_scratchpads`. Refreshes descendant-activity
+  tracking per active goal, applies the two detection rules (orphan:
+  active leaf + no descendants + cycles_since_creation ≥ N=5;
+  stalled: non-leaf + descendants + cycles_since_activity ≥ M=10),
+  upserts or clears flags accordingly. Sweeps any flag whose goal is
+  no longer active so the structural-cycle dispatcher never sees
+  stale pointers. Module-level constants `ORPHAN_THRESHOLD_CYCLES`
+  and `STALLED_THRESHOLD_CYCLES` carry the §1g item 5 provisionals
+  for easy tuning post-boot.
+- `run_cognitive.py` — main loop bumps `db.increment_main_loop_iteration`
+  at the top of every iteration (alongside the existing local-only
+  iteration counter; the local one stays for cycle_id synthesis).
+  `_attempt_structural_cycle` extended with two candidate sources
+  per §1g item 4's trigger ranking: decomposition-needed goals tried
+  first (existing path), drift-flagged goals as fallback (the new
+  path). The flagged-goal path marks the goal `decomposition_status=
+  'needed'` just-in-time so the same `claim_decomposition` machinery
+  applies, then claims and dispatches the cycle. The brainstormer
+  reads the flag context in the new "Drift flags" section to decide
+  the right action per-case (decompose, close via `mark_goal_done`,
+  signal `terminal_status='failed'` for rephrase).
+- `context.py` — structural-mode builds now install two new sections
+  alongside the existing full-DAG render:
+  - "Drift flags" — every currently-flagged goal with its flag
+    type(s) and reason text, grouped by goal_id, focus goal first
+    with a "→" marker. Forgettable=False (load-bearing for the
+    cycle's recognize-and-work loop).
+  - "DAG shape" — summary stats from `compute_dag_shape_stats`,
+    formatted as a compact priors block alongside the indented
+    full-DAG render. Captures the §7 "task counts unbalanced"
+    example as the tasks_per_goal_top block.
+  - `_format_full_dag_context` accepts a `drift_flags_by_goal` map
+    and annotates flagged goals inline with `[🚩 flag_type, ...]`
+    next to their existing status block.
+- `prompts/brainstormer.yaml` — `structural_mode_addendum` bumped to
+  v1.3. Rewrote the cycle-entry paragraph to acknowledge both routing
+  paths (explicit `decomposition_status='needed'` vs.
+  consolidator-emitted drift flag), pointed at the new "Drift flags"
+  and "DAG shape" context sections by name, expanded the
+  `'satisfied'` terminal-status definition to cover drift-flag cases
+  (false-positive on inspection; action taken that will let the flag
+  auto-clear), and reinforced the auto-clear discipline (the
+  brainstormer doesn't clear drift flags directly — the consolidator
+  does on the next pass once the underlying condition has shifted).
+- `structural_addendum_drafts.md` — status table extended with the
+  v1.3 row plus a short note on what the version added.
+
+### Smoke-test results
+
+Stubbed-LLM end-to-end harness (`_smoke_drift_flags.py`, not committed)
+exercising 35 assertions across 10 scenarios:
+
+- Schema migration on fresh DB installs all three new goal columns,
+  the `goal_drift_flags` table, and seeds `main_loop_iteration=0`.
+  Counter increments correctly.
+- `create_goal` stamps `iteration_at_creation` from the live counter
+  (verified at iter=0 and iter=3).
+- Orphan rule fires at exactly `>= ORPHAN_THRESHOLD_CYCLES` and not
+  before; auto-clears when a child task arrives.
+- Stalled rule fires past `STALLED_THRESHOLD_CYCLES` of descendant
+  inactivity; auto-clears when descendant `tasks.updated_at` advances.
+- `get_drift_flagged_goals` orders by priority DESC and filters
+  done-status goals out of the result.
+- `_attempt_structural_cycle` picks a drift-flagged goal when no
+  decomposition-needed goal exists, sets `decomposition_status=
+  'needed'` and claims atomically; release ladder lands `'satisfied'`
+  cleanly with no lingering claim.
+- decomposition-needed beats drift-flag when both are present (the
+  §1g item 4 trigger ranking enforced at the dispatcher level, not
+  the prompt level).
+- Structural-mode context build installs the "Drift flags" and
+  "DAG shape" sections; non-structural build leaves them off. The
+  full-DAG render carries the "🚩" annotation on flagged goals.
+- Drift-flag section text correctly puts the focus goal first with
+  a "→" marker, lists flag types, includes reason snippets.
+
+Pipeline stays OFFLINE per §15. Live shakedown is the smoke-test
+boot after `seed_meta_goals.py` lands.
+
+### Design decisions this session
+
+- **Drift flags live in a dedicated `goal_drift_flags` table, not
+  denormalized columns on `goals`.** Composite PK (goal_id, flag_type)
+  supports multiple concurrent flag types per goal (a goal could be
+  both orphan-shaped and stalled — though the rule structure makes
+  this rare). Separate table also keeps the first_flagged_at /
+  last_seen_at history out of the goals row, which is read hot by
+  every context build.
+- **Routing path: extend `_attempt_structural_cycle` to consider
+  drift-flagged goals after decomposition-needed.** Sets
+  `decomposition_status='needed'` just-in-time so the existing claim
+  machinery handles both paths uniformly. The semantic stretch (now
+  `'needed'` can mean either "fresh and broad" or "drift-flag-driven")
+  is absorbed by the prompt addendum's dual-path framing rather than
+  a parallel claim primitive. Cheaper plumbing, same correctness.
+- **Auto-clear, not explicit dismissal.** Flags clear on the next
+  consolidator pass once the underlying condition (active leaf with
+  zero descendants / non-leaf with stalled descendants) stops
+  holding. The brainstormer doesn't clear flags directly — it acts,
+  the consolidator observes the effect, the flag clears. Same
+  discipline as "the system surfaces what it sees, the brainstormer
+  decides what to do about it." A done/paused goal's flags get swept
+  the same pass as the status transition.
+- **Cycle-based thresholds, not wall-clock.** `cycles_since_creation`
+  reads off `current_iteration - iteration_at_creation`;
+  `cycles_since_activity` reads off `current_iteration -
+  last_descendant_activity_iteration` with `iteration_at_creation` as
+  the baseline when no activity has ever been observed. Wall-clock
+  was the alternative for stalled-subtree (where activity is
+  timestamp-shaped); cycles won because they ignore time spent with
+  the pipeline offline. Five iterations under K2.6 is hours of
+  wall-clock; the threshold should fire on "the system has done
+  things and this goal still hasn't moved", not "this many wall-clock
+  hours have passed."
+- **Option 2 (DAG-shape summary stats) included.** The §7
+  construction-slice item 5 example "task counts per goal are
+  unbalanced" is captured directly via the tasks_per_goal_top block.
+  Pure SQL recomputed each context build, no caching, no schema.
+  The §7 "concrete signals rather than ad-hoc recognition" framing
+  is satisfied for the per-goal case (drift flags) and the global
+  case (DAG-shape stats) together.
+- **Snapshot/diff/behavioral-pattern emission deferred.** §17 item 7
+  names these as part of the consolidator self-data extension, but
+  they slide into Stage-2+ self-awareness substrate (§15's "self-
+  awareness is a layered discipline") rather than the §1g item 5
+  drift-flag detection that the construction-quality slice
+  specifically calls for. Drift flags + DAG-shape stats are the
+  concrete pieces; broader self-data lands later.
+
+### Open items / next session priorities
+
+§19's items 4-5 still apply; the consolidator self-data extension
+(previously §17 item 7 / §30 open-list footnote) is now shipped.
+§29's open list collapses to:
+
+1. **`seed_meta_goals.py`** — same as §30 item 1: idempotent
+   INSERT-OR-IGNORE on the v2-settled meta-goal set with the
+   schema migration that drops `'related'` from `goal_edges`'s
+   CHECK constraint and deletes the legacy `env_awareness related
+   SWE-Bench` edge (§14, §19, §24). The "no live code path
+   branches on `relation='related'`" check before shipping is now
+   slightly broader — confirm `get_drift_flagged_goals` and the
+   drift-flag detector also stay relation-agnostic (they do; the
+   detector uses `child_goal_count` which already filters to
+   `contributes_to`, and `get_drift_flagged_goals` doesn't read
+   edges at all).
+2. **Smoke-test boot** — first online run after seed-meta-goals
+   lands. Adds to §30's watch list: drift flags actually emit on
+   the right goals (the four 40+ task SWE-Bench leaves per §14
+   are stalled-subtree candidates; aspirational orphans appear if
+   the structural cycle creates `'needed'` children it abandons
+   without working); structural cycles route through the
+   flagged-goal path when no decomposition-needed entries exist;
+   the addendum's dual-path framing reads cleanly; the "DAG
+   shape" stats actually surface the kinds of unbalanced
+   distributions the prompt's invariant priors are meant to
+   detect.
+3. **§19 items 4-5** stay as written: the long-term constraints
+   section (§17 item 2; lands as §32+), and the ARC 4Help ticket
+   on rate ceilings (§18). §20's vantage-scout shape is still
+   downstream of the smoke-test boot.
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi` (PR open). This
+  session's commits land the consolidator self-data extension plus
+  this briefing entry.
+- Pipeline still OFFLINE. §15's "smoke-test happens once at the end
+  of Stage 1" still stands; `seed_meta_goals.py` is the last gating
+  piece.
+- ARC, Slurm walltime, model selection unchanged from §14.
+- Production DB unchanged this session — the new schema (three
+  goal columns + `goal_drift_flags` table + `main_loop_iteration`
+  system_state row) lands on next pipeline init via
+  `initialize_schema` + `_run_migrations`. The migration is
+  idempotent and the backfill stamps existing goals with the
+  current counter value so no goal false-flags on first run.
+
+### Don't do
+
+- §15's, §17's, §18's, §19's, §20's, §21's, §22's, §23's, §24's,
+  §25's, §26's, §27's, §28's, §29's, and §30's "Don't do" lists
+  still apply in full.
+- Don't tune `ORPHAN_THRESHOLD_CYCLES` or `STALLED_THRESHOLD_CYCLES`
+  away from 5/10 without empirical data from the smoke-test boot.
+  Both are §1g item 5 provisionals ("observation-set, probably 5-10
+  cycles to start"); tightening or loosening pre-boot is guessing.
+- Don't add "downgrade priority" or "rephrase via update_goal_
+  description" mutation tools to the structural-mode op surface
+  before the §1g maintenance-ops design pass. The construction
+  slice intentionally lands the *signal* (drift flags) ahead of
+  the full action surface — the brainstormer responds to drift
+  flags today with decomposition, closure, or `terminal_status=
+  'failed'`. Priority and description-rephrase tools are full-1g
+  maintenance ops; landing them here muddles the construction-vs-
+  maintenance line.
+- Don't denormalize drift-flag emission to live on the `goals` row
+  (e.g. a single `drift_flag_type` column). The composite-PK table
+  shape supports the auto-clear-by-condition rule cleanly because
+  refreshes preserve `first_flagged_at` and the per-flag age signal
+  feeds the routing order. A denormalized-on-goals column would
+  conflate "this goal is flagged" with "this goal's flag is fresh
+  vs aged," and lose the multi-flag-type capacity (orphan AND
+  stalled simultaneously, which is rare but valid).
+- Don't bypass the consolidator to clear drift flags from the
+  brainstormer's structural cycle. The auto-clear rule is the
+  forcing function for the brainstormer to actually resolve the
+  condition rather than dismiss the symptom. A brainstormer-side
+  clear tool would let the model dismiss flags without changing
+  the structural state that caused them, which defeats the
+  recognize-and-work loop the slice is designed to enable.
