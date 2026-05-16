@@ -52,7 +52,11 @@ system_prompt: |
 
   - run_bash_readonly: read files, list directories, grep — the same
     read-only-allowlist the parent brainstormer uses. Useful for inspecting
-    code, configs, and on-disk state.
+    code, configs, and on-disk state. The allowlist also includes
+    `search_web "query"` (Tavily-backed web search returning JSON results
+    with title, URL, snippet) and `fetch_doc "URL"` (extracts readable
+    content from a URL, up to ~50KB). Use these for external research
+    when memory and the codebase don't have the answer.
   - database_query: a SELECT-only SQL surface over the cognitive pipeline's
     SQLite database. The schema includes tasks, goals, goal_edges,
     memory_entries, messages, scratchpads, and related tables. Useful for

@@ -3397,6 +3397,63 @@ The live system stays OFFLINE per §15. This is substrate
 verification, not live validation — the real shakedown is the
 smoke-test boot once `seed_meta_goals.py` lands.
 
+### Design note for the long-term-constraints section (§31+ when written)
+
+Surfaced mid-session while resolving "should the scout have web
+search." Belongs in the long-term-constraints section (§17 item 2,
+landing as §31 or whichever number is open then) because it touches
+the scope boundary for self-modification.
+
+**The scripts-in-bin / allowlist-as-gate seam.** `env_adapter.py`'s
+READONLY_COMMANDS allowlist (line 37 onward) gates which executables
+the brainstormer and scouts can reach via `run_bash_readonly`. The
+allowlist already includes `search_web` and `fetch_doc`, which on
+ARC resolve to a Tavily-backed Python script Jason wrote early on.
+The pattern — scripts-in-bin reachable via bash, gated by the
+readonly allowlist — is the **de-facto Stage-1 extension surface**
+for the agent's tool inventory.
+
+What this gives us, cheaply:
+- Lowest-blast-radius slice of self-modification: a bad tool fails
+  at exec or returns a bad observation; it doesn't crash the
+  pipeline.
+- The allowlist is in version control — growing it is a code
+  change, visible and reviewable. The brainstormer cannot grant
+  itself new readonly capabilities at runtime.
+- Asymmetric write/read: the worker (full bash) can author tools
+  by writing files; the brainstormer/scout can read existing
+  allowlisted tools but cannot grow the allowlist. The planner
+  cannot silently grant itself new exploration capabilities; the
+  executor can build things.
+- Unix discipline (stdin/stdout/JSON, exit codes, subprocess
+  isolation, pipes) is well-understood and provides clean
+  composition.
+
+What the long-term-constraints section should call out:
+- **Tool inventory drift is real.** Right now the consolidator
+  cannot surface "you have 47 tools, 12 unused for 30 days,
+  prune candidates" — that's §1g-stalled-subtree-shaped work
+  applied to filesystem state. Stage-2+ when a proper tool
+  inventory subsystem lands.
+- **API key / secret discipline** for self-authored tools stays
+  as standard Unix env-var practice. Worth naming explicitly so
+  the trajectory is not "agent invents novel secret-management
+  patterns."
+- **Dependency / venv discipline** becomes real once tools want
+  libraries beyond the system-wide install. Stage-2+ problem;
+  premature now.
+- **Tool authoring as a first-class brainstormer action** is
+  Stage-2+ self-modification. The worker can already write
+  scripts (full bash); promoting this to a brainstormer-level
+  capability with explicit allowlist-management gating is a
+  designed move, not a drift-in.
+- **The allowlist itself is a long-term-constraints artifact.**
+  Self-modification scope per §15's "excluding db.py and
+  migration code" arguably extends to `env_adapter.py`'s
+  allowlist — growing the readonly surface is the same shape of
+  decision as a schema migration, and probably wants the same
+  out-of-scope-for-self-modification treatment.
+
 ### Open items / next session priorities
 
 §19's items 4-5 still apply; item 3 is now shipped. §29's open list
