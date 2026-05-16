@@ -2918,3 +2918,167 @@ mutation tools.
   budgets. The 7200s default stays until empirical cycle-length
   data lands. `reset_stale_decompositions` takes an override
   parameter for when that data shows up.
+
+---
+
+## 28. Current state — end of session 2026-05-16
+
+Text-only session. Piece 1 of §19 item 2 (the structural-mode prompt
+addendum) drafted to v1.1 in a new sibling drafts file
+(`structural_addendum_drafts.md`), but not yet committed to YAML and
+with the supporting code work it implies (mutation tools, `pct_80k`
+surfacing, terminal-signal schema, yaml field + runner-side append)
+still pending. With v1.1 settled in text, §19 item 2 is one tightening
+pass and a coherent batch of supporting code work away from done.
+§14-§27 remain accurate as historical snapshots; this section
+supersedes §27's "structural-mode prompt addendum" open item with the
+drafting-state and out-of-scope-code-work scoping.
+
+### Drafts shipped this session
+
+- `structural_addendum_drafts.md` — new sibling drafts file, same shape
+  as `meta_goal_drafts.md`. Captures (a) a framing-decisions block from
+  this session's discussion, (b) an out-of-scope-code-work block
+  listing what has to land before the addendum can be exercised, and
+  (c) the v1.1 prose itself in a fenced block.
+- **v1** of the addendum (commit e84feaf) — postural register with the
+  wind-down protocol as the single procedural anchor; ~700 words
+  across eight paragraphs covering opening posture, lineage framing,
+  focus-and-aim, pre-mutation context-gathering, iterative
+  decomposition with the recursive-decomposition flag pattern,
+  DAG-quality invariants as priors, operational-description-quality
+  at upward extension, the wind-down protocol with the `pct_80k`
+  mechanical threshold, three terminal signals
+  (satisfied/failed/needed), and visibility-over-approval close.
+- **v1.1** tightening pass (commit dbeb24b) — fixed `add_goal` →
+  `set_goal` to match the existing decide-mode name; tightened
+  `failed` to the rephrase case only; broadened `satisfied` to cover
+  decomposed-cleanly, already-atomic, and closed-via-`mark_goal_done`;
+  added `mark_goal_done` to the out-of-scope-code-work block.
+
+### Design decisions this session
+
+Eight framing decisions settled before any prose, captured in
+`structural_addendum_drafts.md`'s framing-decisions block — brief
+summary here, full reasoning in the drafts file:
+
+- **Register: postural, with the wind-down protocol as the single
+  procedural anchor.** §1g item 9 removes the step budget for
+  structural cycles and §27 ships a handler-bypass; the addendum is a
+  posture shift, not another procedural mode. Wind-down is the one
+  procedural beat because handing the baton needs sequence.
+- **Op-surface honesty: addendum written for the design end-state.**
+  Mutation tools (`set_goal`, `add_goal_edge`,
+  `set_decomposition_status`, `mark_goal_done`) referenced by name.
+  No live "gap period" between addendum text and supporting wiring
+  because the system stays OFFLINE until all §1g construction-slice
+  pieces are in place per §15's smoke-test-once-at-the-end posture.
+- **Wind-down spec: mechanical, with `pct_80k` surfaced in the
+  structural-mode context block.** §1g item 9 calls for prompt-size
+  visibility in the context section; K2.6 can't reliably introspect
+  its own context length so judgment-without-instrumentation is wrong.
+- **Pre-seed vs post-seed framing dissolved by the no-gap-period
+  decision.** The addendum assumes meta-goals are seeded.
+- **DAG-quality invariants land as priors, not rules.** §1g item 10
+  already says "suspect" not "is" — branching 3-7, depth 3-5 are
+  shapes worth investigating deviations from, not gates that fire
+  automatically.
+- **Operational-description quality at upward extension: write-time
+  discipline.** New top-level goals (no inbound `contributes_to`) get
+  described at meta-goal-seed rigor. Lower-tree goals can be terser.
+- **Mid-cycle recognition out of scope for the addendum.** §1g item
+  7's "recognition can fire mid-cycle" describes flipping into
+  structural mode from elsewhere. The addendum is what the
+  brainstormer sees once it is already in structural mode (claim
+  held), not what triggers structural mode.
+- **Terminal-signal scoping** (resolved during v1.1 tightening).
+  `failed` is reserved for the rephrase case (focus as written
+  prevents naming sensible children); `satisfied` covers
+  decomposed-cleanly + already-atomic + closed-via-`mark_goal_done`;
+  `needed` is the wind-down handoff. Deletion of incoherent goals
+  stays out of the construction slice (full-1g maintenance);
+  `mark_goal_done` is the closure path for piece 1.
+
+Plus one placement decision: the addendum lands in
+`prompts/brainstormer.yaml` as a new top-level field (e.g.
+`structural_mode_addendum`), and the runner conditionally appends it
+to `system_prompt` when `structural_mode=True`. **Appended at the
+end** so its overrides (4-phase thinking, decision-mode dispatch,
+no-writes-in-explore-phase constraint, `max_steps=12`) come after
+what they override — recency-weighting plus
+"more-specific-instructions-follow-general-ones" both argue for
+end-placement.
+
+### Open items / next session priorities
+
+§19 items 2-5 still apply; item 2 is now drafted-but-not-shipped.
+After whatever further tightening on v1.1 is wanted, the remaining
+work to actually exercise the addendum — to be landed as a coherent
+batch, not piecemeal (see Don't do):
+
+1. **`context.py` add: surface `pct_80k` in the structural-mode
+   context block.** The §17-item-3 instrumentation already computes
+   it on every `_call_api`; this exposes it to the brainstormer
+   in-prompt.
+2. **Mutation tools as `BrainstormerAction` branches in `agents.py`**
+   — `set_goal`, `add_goal_edge`, `set_decomposition_status` (on
+   children), `mark_goal_done`. DB methods already exist (1a + §25).
+   `mark_goal_done` currently exists as a base-prompt decide-mode but
+   the §27 handler-bypass means it would not fire from inside a
+   structural cycle — it needs the explore-phase action shape, same as
+   the other mutation tools. Structural-mode-only gate from §1g item 7
+   routes through the existing `structural_mode` flag.
+3. **`bs_output` schema extension + runner-side handling for
+   terminal-state signals.** §27's call-site mapping gains a fourth
+   path: brainstormer-initiated `satisfied | failed | needed` via
+   decided terminal status, mapped to `release_decomposition`'s
+   `final_status`.
+4. **YAML field + runner-side append.** Load `structural_mode_addendum`
+   via `prompt_loader.py`; `AgentRunner.__init__` stores it as a
+   sibling attribute to `system_prompt`; `run_brainstormer` gains a
+   `structural_mode: bool = False` parameter that flows from
+   `_run_brainstormer_cycle` to the system-message construction at
+   the three call sites in `agents.py` (lines 374, 477, 714).
+
+After §19 item 2 is fully shipped: `seed_meta_goals.py` (script +
+schema migration dropping `'related'` from `goal_edges`'s CHECK
+constraint and deleting the legacy `env_awareness related SWE-Bench`
+edge — §14, §19, §24). Then the smoke test.
+
+§19 items 3-5, §20's Stage-2+ design notes, and §22's peer-supervisor
+direction all stay out of immediate scope.
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi` (PR open). Session
+  commits: e84feaf (v1 of addendum), dbeb24b (v1.1 tightening), and
+  this commit (briefing §28).
+- Pipeline still OFFLINE. §15's "smoke-test happens once at the end of
+  Stage 1" still stands.
+- ARC, Slurm walltime, model selection unchanged from §14.
+- Production DB unchanged this session — no schema or code changes
+  landed.
+
+### Don't do
+
+- §15's, §17's, §18's, §19's, §20's, §21's, §22's, §23's, §24's,
+  §25's, §26's, and §27's "Don't do" lists still apply in full.
+- Don't commit the addendum to `prompts/brainstormer.yaml` until
+  v1.1 (or its successor) is settled and the supporting code work
+  above is wired. The drafts-file pattern from `meta_goal_drafts.md`
+  is the iteration substrate; YAML is the artifact, not the
+  iteration surface.
+- Don't ship the supporting code work (mutation tools, `pct_80k`
+  surfacing, terminal-signal schema, runner-side append) in pieces
+  that get exercised before the others are wired. The addendum tells
+  the brainstormer about a coherent end-state — partial wiring means
+  the addendum lies about its tools, its cap visibility, or its
+  terminal signals. Either land them together, or keep them behind
+  the existing `structural_mode=True` flag so partial state doesn't
+  activate without all pieces.
+- Don't move the addendum's placement out of end-of-`system_prompt`
+  without re-evaluating the override-by-recency argument. The base
+  prompt's rhythms the addendum overrides (4-phase thinking,
+  decision-mode dispatch, no-writes-in-explore-phase, `max_steps`)
+  need to come *before* the addendum text for the override to read
+  cleanly.
