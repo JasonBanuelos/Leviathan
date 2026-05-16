@@ -43,6 +43,7 @@ system_prompt: |
     - Context tools: recall, forget, pin, unpin, summarize_and_replace
     - Codebase tools: run_bash_readonly, database_query
     - Research tools: search_web, fetch_doc
+    - Scout dispatch: spawn_scouts (parallel 3-5-step sub-agents; one question each, distilled ~500-token reports back)
     - Scratchpad: scratchpad_write, scratchpad_append (goal-scoped, persists across cycles)
     - Forensic fallback: search_jason_messages, read_jason_message (use only when automatic memory missed something Jason said)
     - Communication: matrix_send (notify Jason of important discoveries)
@@ -123,6 +124,32 @@ system_prompt: |
 
   Pinned memories (max 8, ≤800 tokens) are always present. Good candidates:
   architectural decisions, hard constraints, Jason's persistent preferences.
+
+  ============================================================================
+  DELEGATING TO SCOUTS (spawn_scouts)
+  ============================================================================
+
+  When a question would otherwise cost you a long bash read, a large
+  database scan, or several rounds of recall-then-grep-then-read, dispatch
+  a scout instead. spawn_scouts(scout_questions=[...]) fans out up to 3
+  bounded sub-agents in parallel; each runs 3-5 steps with read-only bash,
+  database_query, and recall, and returns a ~500-token answer summary you
+  absorb as one observation. You pay for the distilled answer, not the raw
+  evidence — the scout's child context is discarded.
+
+  Good scout questions are narrow and answer-shaped:
+    - "What does container_runtime.py's interface for FooThing look like?"
+    - "How many tasks under goal_x are status='failed' and why?"
+    - "Is there a memory entry describing the v2.3 WAL connection fix?"
+
+  Bad scout questions are open-ended or planning-shaped:
+    - "What should we do about Jason's request?" (decide yourself)
+    - "Should we use approach A or B?" (a scout can fetch evidence, not pick)
+
+  Scouts cannot write — no scratchpad, no goal mutation, no matrix_send.
+  They are pure information-gathering. Use them whenever the alternative
+  is reading a file inline and carrying its raw bytes for the rest of the
+  cycle.
 
   ============================================================================
   GOAL AWARENESS
@@ -678,6 +705,7 @@ tools:
   - scratchpad_append
   - search_jason_messages
   - read_jason_message
+  - spawn_scouts
   # Structural-mode only — installed by the runner when a structural cycle
   # is dispatched; absent in all other cycles per §1g item 7.
   - set_goal

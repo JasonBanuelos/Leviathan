@@ -111,6 +111,7 @@ class BrainstormerAction(BaseModel):
         "add_goal_edge",
         "set_decomposition_status",
         "mark_goal_done",
+        "spawn_scouts",
         "decide",
     ] = Field(
         description="The action to take this step."
@@ -203,6 +204,18 @@ class BrainstormerAction(BaseModel):
         "directly — sets the recursive-decomposition flag a future structural "
         "cycle will pick up. Cannot set 'in_progress' here (that is "
         "claim_decomposition's job)."
+    )
+
+    # --- Knowledge-scout dispatch (§19 item 3 / sub-stage 1e) ---
+    scout_questions: Optional[list[str]] = Field(
+        default=None,
+        description="One or more questions for parallel knowledge scouts "
+        "(action='spawn_scouts'). Each scout answers ONE question independently "
+        "and returns a distilled ScoutReport. The runner caps fanout at 3 (§16.3); "
+        "extra questions are dropped with a warning. Best for 'what should I know "
+        "about X before acting' questions where you would otherwise read large "
+        "files or run expensive bash inline — the scout pays for the raw context, "
+        "you pay only for its ~500-token summary."
     )
 
     # Final decision — only for action='decide'
@@ -366,6 +379,87 @@ class ReviewerOutput(BaseModel):
     passed: bool = Field(description="True ONLY if ALL success criteria are met with evidence.")
     evaluation_details: str = Field(
         description="Fact-based report of which criteria passed/failed and why."
+    )
+
+
+# =====================================================================
+# Knowledge Scout (Stage 1 sub-stage 1e, construction-quality slice)
+# =====================================================================
+#
+# Scouts are bounded sub-agents the brainstormer dispatches with a single
+# question; each scout returns a distilled ScoutReport that lands in the
+# parent's message history as one observation. The toolkit is narrow on
+# purpose (briefing §5.3): no decide, no scratchpad, no goal mutation, no
+# matrix_send. Termination is via action='finish' with the answer payload,
+# not via the brainstormer's two-phase decide mechanic.
+
+ScoutConfidence = Literal["low", "medium", "high"]
+
+
+class ScoutAction(BaseModel):
+    """One step of a knowledge scout's bounded loop."""
+    thought_process: str = Field(
+        description="What are you considering this step?"
+    )
+    action: Literal[
+        "run_bash_readonly",
+        "database_query",
+        "recall",
+        "finish",
+    ] = Field(description="The action to take this step.")
+
+    bash_command: Optional[str] = Field(
+        default=None,
+        description="Read-only bash command (action='run_bash_readonly')."
+    )
+    sql_query: Optional[str] = Field(
+        default=None,
+        description="SQL SELECT (action='database_query')."
+    )
+    query: Optional[str] = Field(
+        default=None,
+        description="Memory search query (action='recall')."
+    )
+
+    # Terminal payload — only set when action='finish'.
+    answer_summary: Optional[str] = Field(
+        default=None,
+        description="Distilled answer to the dispatched question. Aim for ~500 "
+        "tokens; the runner hard-truncates above that to bound parent absorption "
+        "(§16.3). Required when action='finish'."
+    )
+    confidence: Optional[ScoutConfidence] = Field(
+        default=None,
+        description="How directly the evidence answered the question. 'high' = "
+        "direct evidence; 'medium' = inference from partial evidence; 'low' = "
+        "could not find what was asked. Required when action='finish'."
+    )
+    sources: Optional[list[str]] = Field(
+        default=None,
+        description="Short identifiers (memory ids, file paths, goal ids, table "
+        "names) the parent can use to verify or follow up. Required when "
+        "action='finish'; an empty list is acceptable if the answer is grounded "
+        "in absence-of-evidence."
+    )
+
+
+class ScoutReport(BaseModel):
+    """Structured result of one scout dispatch — what the parent receives."""
+    question: str = Field(description="The question the scout was dispatched with.")
+    answer_summary: str = Field(description="Distilled answer, truncated at ~500 tokens.")
+    confidence: ScoutConfidence = Field(description="Calibrated confidence in the answer.")
+    sources: list[str] = Field(
+        default_factory=list,
+        description="Short identifiers backing the answer."
+    )
+    steps_used: int = Field(
+        description="How many scout steps were consumed."
+    )
+    failure_mode: Optional[Literal["max_steps", "parse_error", "exception"]] = Field(
+        default=None,
+        description="Set when the scout did not return a clean finish. The parent "
+        "still receives the report (with low confidence and whatever partial "
+        "answer was assembled) so a failed scout does not crash the fanout."
     )
 
 
@@ -876,8 +970,184 @@ class AgentRunner:
                 return tools["mark_goal_done"](gid)
             return '{"error": "No mark_goal_done tool available (structural mode only)"}'
 
+        elif action == "spawn_scouts":
+            questions = parsed.scout_questions or []
+            print(f"      [SpawnScouts]: {len(questions)} question(s)")
+            if not questions:
+                return '{"error": "spawn_scouts requires scout_questions (a non-empty list of strings)"}'
+            if "spawn_scouts" in tools:
+                return tools["spawn_scouts"](questions)
+            return '{"error": "No spawn_scouts tool available"}'
+
         else:
             return f'{{"error": "Unknown action: {action}"}}'
+
+    # -----------------------------------------------------------------
+    # Knowledge-scout loop (Stage 1 sub-stage 1e)
+    # -----------------------------------------------------------------
+
+    # ~500 tokens at the chars/4 heuristic = 2000 chars. The parent absorbs
+    # this once per scout per fanout; the cap is the bound on parent-side
+    # context bloat (§16.3 — "per-scout output cap ~500 tokens; at fanout=5
+    # the parent absorbs ≤2.5K of new context per dispatch").
+    SCOUT_ANSWER_CHAR_CAP = 2000
+
+    def run_knowledge_scout(
+        self,
+        question: str,
+        scope_context: str = "",
+    ) -> ScoutReport:
+        """Dispatch this AgentRunner as a single knowledge scout.
+
+        One question in, one ScoutReport out. The runner is configured for
+        the `knowledge_scout` role; the loop runs up to `self.max_steps`
+        steps (5 by default, per the YAML) and terminates on action='finish'
+        with the answer payload.
+
+        Failure modes (max_steps, parse error, exception) are caught and
+        turned into a low-confidence ScoutReport with `failure_mode` set —
+        the parent fanout aggregator gets a report no matter what so a
+        single bad scout never crashes the fanout.
+
+        Args:
+            question: The question to answer. Becomes the user-turn content.
+            scope_context: Optional small context blob (~1K tokens) the
+                parent wants the scout to start from. The briefing budget
+                for scope context is tight; longer blobs are sent through
+                as-is and trimmed only by the message-pruning step.
+
+        Returns:
+            ScoutReport — always; never raises.
+        """
+        question = (question or "").strip()
+        if not question:
+            return ScoutReport(
+                question="",
+                answer_summary="(empty question dispatched; nothing to answer)",
+                confidence="low",
+                sources=[],
+                steps_used=0,
+                failure_mode="parse_error",
+            )
+
+        user_content_parts = [f"## Question\n\n{question}"]
+        if scope_context and scope_context.strip():
+            user_content_parts.append(f"## Scope context\n\n{scope_context.strip()}")
+        user_content = "\n\n---\n\n".join(user_content_parts)
+
+        messages = [
+            {"role": "system", "content": self.system_prompt},
+            {"role": "user", "content": user_content},
+        ]
+
+        self.reasoning_history = []
+        step = 0
+
+        try:
+            while step < self.max_steps:
+                step += 1
+                print(f"      [Scout Step {step}/{self.max_steps}]")
+
+                # Final-step nudge: at the last step we want a finish, not
+                # another tool call that produces no answer.
+                if step == self.max_steps:
+                    messages.append({
+                        "role": "user",
+                        "content": "⚠️ FINAL STEP. You MUST set action='finish' now "
+                                   "with answer_summary + confidence + sources. If you "
+                                   "could not find what was asked, finish with "
+                                   "confidence='low' and explain briefly."
+                    })
+
+                raw_json = self._call_api(messages, ScoutAction)
+                self.reasoning_history.append(self.last_reasoning)
+                parsed = self._parse_response(raw_json, ScoutAction, messages)
+
+                if parsed is None:
+                    return ScoutReport(
+                        question=question,
+                        answer_summary="(scout failed to produce valid JSON after retry)",
+                        confidence="low",
+                        sources=[],
+                        steps_used=step,
+                        failure_mode="parse_error",
+                    )
+
+                messages.append({"role": "assistant", "content": raw_json})
+
+                if parsed.action == "finish":
+                    answer = (parsed.answer_summary or "").strip()
+                    if not answer:
+                        return ScoutReport(
+                            question=question,
+                            answer_summary="(scout finished without an answer_summary)",
+                            confidence="low",
+                            sources=parsed.sources or [],
+                            steps_used=step,
+                            failure_mode="parse_error",
+                        )
+                    if len(answer) > self.SCOUT_ANSWER_CHAR_CAP:
+                        answer = answer[: self.SCOUT_ANSWER_CHAR_CAP - 50] + \
+                            "\n... [truncated at scout output cap]"
+                    return ScoutReport(
+                        question=question,
+                        answer_summary=answer,
+                        confidence=parsed.confidence or "low",
+                        sources=parsed.sources or [],
+                        steps_used=step,
+                    )
+
+                # Tool dispatch — narrow toolkit, missing-tool path returns
+                # an error JSON the scout reads as an observation.
+                if parsed.action == "run_bash_readonly":
+                    cmd = parsed.bash_command or ""
+                    print(f"      [Scout bash]: {cmd[:120]}")
+                    if "bash_readonly" in self.tools:
+                        observation = self.tools["bash_readonly"](cmd)
+                    else:
+                        observation = '{"error": "No bash_readonly tool available"}'
+                elif parsed.action == "database_query":
+                    sql = parsed.sql_query or ""
+                    print(f"      [Scout SQL]: {sql[:120]}")
+                    if "database_query" in self.tools:
+                        observation = self.tools["database_query"](sql)
+                    else:
+                        observation = '{"error": "No database_query tool available"}'
+                elif parsed.action == "recall":
+                    q = parsed.query or ""
+                    print(f"      [Scout recall]: {q[:120]}")
+                    if "recall" in self.tools:
+                        observation = self.tools["recall"](q)
+                    else:
+                        observation = '{"error": "No recall tool available"}'
+                else:
+                    observation = f'{{"error": "Unknown scout action: {parsed.action}"}}'
+
+                messages.append({
+                    "role": "user",
+                    "content": f"Observation:\n{observation}\n\nWhat is your next action?"
+                })
+
+            # Loop ran out without a finish (the final-step nudge above
+            # should have forced one). Return whatever we can salvage.
+            return ScoutReport(
+                question=question,
+                answer_summary="(scout exhausted step budget without producing a finish)",
+                confidence="low",
+                sources=[],
+                steps_used=step,
+                failure_mode="max_steps",
+            )
+
+        except Exception as e:
+            return ScoutReport(
+                question=question,
+                answer_summary=f"(scout raised {type(e).__name__}: {e})",
+                confidence="low",
+                sources=[],
+                steps_used=step,
+                failure_mode="exception",
+            )
 
     # -----------------------------------------------------------------
     # Worker agentic loop (unchanged from v2.0)

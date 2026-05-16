@@ -376,6 +376,19 @@ def main():
             },
             stream=True,
         )
+        # Knowledge-scout dispatch (Stage 1 sub-stage 1e). Installed after
+        # construction so the factory can pass the brainstormer's client +
+        # model through to each scout (shared client = thread-safe httpx,
+        # one connection pool for the fanout). Available in both task-
+        # planning and structural cycles — the addendum and base prompt
+        # both reference spawn_scouts in their tool manifests.
+        brainstormer.tools["spawn_scouts"] = _make_spawn_scouts_tool(
+            loader=loader,
+            readonly_adapter=readonly_adapter,
+            db=db,
+            parent_client=brainstormer.client,
+            parent_model=brainstormer.model,
+        )
         worker_runner = AgentRunner(
             role="worker", prompt_loader=loader,
             tools={"bash": env_adapter.execute},
@@ -1224,6 +1237,141 @@ def _matrix_send_tool(matrix, db, msg: str) -> str:
         return json.dumps({"sent": True})
     except Exception as e:
         return json.dumps({"error": str(e)})
+
+
+def _make_scout_recall_tool(db):
+    """Stateless recall for knowledge scouts.
+
+    Same FTS5 search as ContextTools.recall but with no manifest mutation —
+    the scout has its own throwaway context and doesn't share the parent's
+    "Recalled memories" section. Returns the same JSON shape the parent's
+    recall does so the model's prior on what to do with the result carries
+    over.
+    """
+    def scout_recall(query: str) -> str:
+        import json
+        if not query or not query.strip():
+            return json.dumps({"error": "Empty query. Provide search terms."})
+        try:
+            results = db.search_memories(query.strip(), limit=5, active_only=True)
+        except Exception as e:
+            return json.dumps({"error": f"{type(e).__name__}: {e}"})
+        if not results:
+            return json.dumps({"results": [], "note": "No matching memories found."})
+        for entry in results:
+            try:
+                db.touch_memory(entry["id"])
+            except Exception:
+                pass
+        formatted = [{
+            "id": e["id"],
+            "category": e.get("category", "?"),
+            "content": e.get("content", ""),
+            "tags": e.get("tags", ""),
+            "source_timestamp": e.get("source_timestamp", ""),
+        } for e in results]
+        return json.dumps({"results": formatted, "count": len(formatted)})
+    return scout_recall
+
+
+# Hardcoded fanout cap per briefing §16.3 — the substitute for the
+# rate-aware scheduler (sub-stage 1d) until that lands. Worst-case math:
+# fanout=3 × 5 steps × 10 min ≈ 36 calls in an hour, well below the
+# 1000/hr ceiling. Tightening or loosening this requires updating §16.3
+# in lockstep.
+SCOUT_FANOUT_CAP = 3
+
+
+def _make_spawn_scouts_tool(loader, readonly_adapter, db, parent_client, parent_model):
+    """spawn_scouts dispatcher for the brainstormer.
+
+    Each call fans out up to SCOUT_FANOUT_CAP knowledge scouts in parallel
+    threads, collects their ScoutReports, and returns one aggregated JSON
+    observation the parent absorbs as a single message (briefing §5.3 +
+    §7 sub-stage 1e + §16.3). Scouts run with a narrow toolkit
+    (bash_readonly + database_query + a stateless recall) — no scratchpad,
+    no goal mutation, no matrix_send, no decide-mode dispatch.
+
+    Threading note: each scout gets its OWN AgentRunner instance (mutable
+    `reasoning_history` etc. — sharing across threads would corrupt
+    traces). The OpenAI client is shared because the SDK is thread-safe
+    under httpx; same for the env adapter (subprocess-spawning is OS-level
+    concurrent). db._get_connection() opens a fresh connection per call
+    so concurrent reads under WAL are safe per §16.5's per-thread
+    connection discipline.
+    """
+    import concurrent.futures
+    import json
+
+    scout_recall = _make_scout_recall_tool(db)
+    scout_db_query = _make_db_query_tool(db)
+
+    def _run_one_scout(question: str):
+        from agents import AgentRunner
+        scout = AgentRunner(
+            role="knowledge_scout",
+            prompt_loader=loader,
+            tools={
+                "bash_readonly": readonly_adapter.execute,
+                "database_query": scout_db_query,
+                "recall": scout_recall,
+            },
+            client=parent_client,
+            model=parent_model,
+            stream=True,
+        )
+        return scout.run_knowledge_scout(question)
+
+    def spawn_scouts(questions):
+        if not isinstance(questions, list):
+            return json.dumps({"error": "scout_questions must be a list of strings"})
+        cleaned = [(q or "").strip() for q in questions if isinstance(q, str)]
+        cleaned = [q for q in cleaned if q]
+        if not cleaned:
+            return json.dumps({"error": "scout_questions list was empty after cleaning"})
+
+        dropped = []
+        if len(cleaned) > SCOUT_FANOUT_CAP:
+            dropped = cleaned[SCOUT_FANOUT_CAP:]
+            cleaned = cleaned[:SCOUT_FANOUT_CAP]
+            print(f"⚠️  spawn_scouts: capping fanout at {SCOUT_FANOUT_CAP}; "
+                  f"dropping {len(dropped)} question(s).")
+
+        print(f"🔭 Spawning {len(cleaned)} scout(s) in parallel.")
+        reports = [None] * len(cleaned)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=SCOUT_FANOUT_CAP) as pool:
+            future_to_idx = {pool.submit(_run_one_scout, q): i
+                             for i, q in enumerate(cleaned)}
+            for fut in concurrent.futures.as_completed(future_to_idx):
+                idx = future_to_idx[fut]
+                try:
+                    reports[idx] = fut.result()
+                except Exception as e:
+                    # Defensive: run_knowledge_scout already catches its own
+                    # exceptions and returns a low-confidence report. If
+                    # something escapes anyway, synthesize a failure report
+                    # here rather than crashing the fanout.
+                    from agents import ScoutReport
+                    reports[idx] = ScoutReport(
+                        question=cleaned[idx],
+                        answer_summary=f"(scout dispatch raised {type(e).__name__}: {e})",
+                        confidence="low",
+                        sources=[],
+                        steps_used=0,
+                        failure_mode="exception",
+                    )
+
+        # Aggregate into one observation. Soft-return discipline: failed
+        # scouts appear in the same `reports` list with confidence='low'
+        # and failure_mode set, per the design decision in this session.
+        payload = {
+            "fanout": len(cleaned),
+            "dropped_overflow_questions": dropped,
+            "reports": [r.model_dump() for r in reports],
+        }
+        return json.dumps(payload)
+
+    return spawn_scouts
 
 
 # =====================================================================
