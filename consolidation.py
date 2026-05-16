@@ -39,6 +39,17 @@ class ConsolidationResponse(BaseModel):
     entries: list[MemoryEntry]
 
 
+# Drift-flag thresholds for the consolidator's self-data emission.
+# Both expressed in main-loop iterations per briefing §1g item 5
+# ("probably 5-10 cycles to start; tune from data"). N is short because
+# an active leaf with no descendants is suspicious quickly; M is longer
+# because subtrees legitimately go quiet during long-running work and
+# we want the flag to mean "something has stopped flowing", not "today
+# was slow."
+ORPHAN_THRESHOLD_CYCLES = 5
+STALLED_THRESHOLD_CYCLES = 10
+
+
 class ConsolidationEngine:
     """
     Processes raw chronicle data into semantic memory entries.
@@ -80,6 +91,20 @@ class ConsolidationEngine:
                 did_work = True
         except Exception as e:
             print(f"⚠️  Scratchpad distillation error (non-fatal): {type(e).__name__}: {e}")
+            traceback.print_exc()
+
+        # Drift-flag emission (§1g item 5). Pure-SQL detection, no LLM
+        # calls. Runs every iteration so flags reflect current state for
+        # the next structural cycle. Non-fatal on error; partial state is
+        # fine because everything re-derives from the goals/tasks tables.
+        try:
+            emitted, cleared = self._emit_drift_flags()
+            if emitted or cleared:
+                did_work = True
+                print(f"🚩 Drift flags: +{emitted} emitted, "
+                      f"-{cleared} cleared.")
+        except Exception as e:
+            print(f"⚠️  Drift-flag emission error (non-fatal): {type(e).__name__}: {e}")
             traceback.print_exc()
 
         # Quick check: anything to process?
@@ -188,6 +213,141 @@ class ConsolidationEngine:
                 print(f"⚠️  Distillation error for goal {goal_id}: {type(e).__name__}: {e}")
                 traceback.print_exc()
         return distilled
+
+    def _emit_drift_flags(self) -> tuple[int, int]:
+        """Refresh per-goal drift state and emit/clear aspirational-orphan
+        and stalled-subtree flags per §1g item 5.
+
+        Steps per pass:
+          1. Read the current main-loop iteration counter.
+          2. For each active goal, refresh
+             last_descendant_activity_{at, iteration} when descendant
+             tasks have moved since the last refresh.
+          3. Apply the two detection rules. Flags are upserted while
+             conditions hold; flags whose conditions stopped holding are
+             cleared so the brainstormer never sees stale signals.
+
+        Returns (emitted_new, cleared) counts for logging. Re-emitting an
+        existing flag is not counted as "emitted" — only first emission.
+        """
+        current_iter = self.db.get_main_loop_iteration()
+        goals = self.db.get_all_active_goals_with_drift_state()
+        if not goals:
+            return 0, 0
+
+        # Existing flags keyed by (goal_id, flag_type) so we can detect
+        # which need clearing this pass.
+        existing = {
+            (f["goal_id"], f["flag_type"]): f for f in self.db.get_drift_flags()
+        }
+
+        emitted_new = 0
+        cleared = 0
+
+        for g in goals:
+            gid = g["id"]
+            child_tasks = g.get("child_task_count") or 0
+            child_goals = g.get("child_goal_count") or 0
+            has_descendants = child_tasks > 0 or child_goals > 0
+
+            # --- Refresh descendant-activity tracking ---
+            try:
+                max_at = self.db.get_max_descendant_task_activity(gid)
+            except Exception:
+                max_at = None
+            if max_at:
+                # Update only when newer than the stored value; the method
+                # is idempotent if nothing moved.
+                self.db.update_goal_descendant_activity(gid, max_at, current_iter)
+
+            # --- Derive cycles-since values ---
+            iter_at_creation = g.get("iteration_at_creation")
+            if iter_at_creation is None:
+                cycles_since_creation = 0
+            else:
+                cycles_since_creation = max(0, current_iter - iter_at_creation)
+
+            # Re-read activity iteration after the potential update above.
+            # The DB row in `g` is stale at this point, so refetch.
+            try:
+                refreshed = self.db.get_goal(gid) or g
+            except Exception:
+                refreshed = g
+            last_activity_iter = refreshed.get("last_descendant_activity_iteration")
+            if last_activity_iter is None:
+                # No descendant activity ever observed; fall back to
+                # iteration_at_creation so stalled-subtree timing starts
+                # ticking from when the parent goal was created.
+                baseline_iter = iter_at_creation if iter_at_creation is not None else current_iter
+            else:
+                baseline_iter = last_activity_iter
+            cycles_since_activity = max(0, current_iter - baseline_iter)
+
+            # --- Aspirational orphan rule ---
+            # Active leaf (no descendants of either kind), N+ cycles since
+            # creation. "leaf" here means structurally childless, not
+            # 'decomposition_status=needed' — a needed-but-empty goal can
+            # be both freshly-marked-needed AND an aspirational orphan,
+            # which is fine; the brainstormer reads the reasons together.
+            is_orphan = (
+                not has_descendants
+                and cycles_since_creation >= ORPHAN_THRESHOLD_CYCLES
+            )
+            orphan_key = (gid, "aspirational_orphan")
+            if is_orphan:
+                reason = (
+                    f"active leaf, no child tasks/goals, "
+                    f"{cycles_since_creation} cycles since creation "
+                    f"(threshold {ORPHAN_THRESHOLD_CYCLES})"
+                )
+                if self.db.upsert_drift_flag(gid, "aspirational_orphan", reason):
+                    emitted_new += 1
+            elif orphan_key in existing:
+                if self.db.clear_drift_flag(gid, "aspirational_orphan"):
+                    cleared += 1
+
+            # --- Stalled subtree rule ---
+            # Non-leaf goal whose descendants exist but haven't moved
+            # past the stalled threshold. Requires has_descendants so
+            # this never overlaps the orphan rule.
+            is_stalled = (
+                has_descendants
+                and cycles_since_activity >= STALLED_THRESHOLD_CYCLES
+            )
+            stalled_key = (gid, "stalled_subtree")
+            if is_stalled:
+                if last_activity_iter is None:
+                    activity_clause = (
+                        f"never observed (baseline = iteration_at_creation)"
+                    )
+                else:
+                    activity_clause = (
+                        f"{cycles_since_activity} cycles ago"
+                    )
+                reason = (
+                    f"non-leaf with descendants "
+                    f"(tasks={child_tasks}, child_goals={child_goals}); "
+                    f"last descendant activity {activity_clause} "
+                    f"(threshold {STALLED_THRESHOLD_CYCLES})"
+                )
+                if self.db.upsert_drift_flag(gid, "stalled_subtree", reason):
+                    emitted_new += 1
+            elif stalled_key in existing:
+                if self.db.clear_drift_flag(gid, "stalled_subtree"):
+                    cleared += 1
+
+        # Sweep flags pointing at goals that are no longer active. These
+        # don't appear in `goals` (the source query filters status='active'),
+        # so the per-goal loop above doesn't see them. The drift surface
+        # should not retain stale pointers — a done/paused goal isn't a
+        # candidate for structural attention.
+        active_ids = {g["id"] for g in goals}
+        for (gid, flag_type), _row in existing.items():
+            if gid not in active_ids:
+                if self.db.clear_drift_flag(gid, flag_type):
+                    cleared += 1
+
+        return emitted_new, cleared
 
     def _build_scratchpad_distillation_prompt(
         self, goal_id: str, description: str, content: str

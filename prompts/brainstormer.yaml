@@ -610,24 +610,43 @@ structural_mode_addendum: |
   holding gets reshaped. Memory and projects support — recall what you need
   to think clearly — but the DAG is what you write to.
 
-  You are in this cycle because a goal exists with
-  decomposition_status='needed' and you successfully claimed it. That goal
-  is your focus. The full DAG is loaded in your context section so you can
-  see how the focus relates to its ancestors, siblings, and descendants.
-  Your aim is to leave the goal graph more workable than you found it —
-  most commonly by decomposing the focus into children at a granularity
-  downstream work can act on; sometimes by recognizing the focus is poorly
-  stated and rephrasing it; sometimes by extending upward when the focus is
-  itself an orphaned mid-level goal that needs to be connected to a
-  meta-goal it actually serves.
+  You are in this cycle because a goal needs structural attention and you
+  successfully claimed it. Two paths lead here:
+    - Explicit `decomposition_status='needed'` — a prior structural cycle
+      decided the goal was too broad and handed it forward, or a seed
+      came in needing decomposition. The shape of the work is usually
+      literal decomposition.
+    - Consolidator-emitted drift flag — the goal sat as an active leaf
+      with no descendants past the aspirational-orphan threshold
+      (`aspirational_orphan`), or its descendants stopped moving past the
+      stalled-subtree threshold (`stalled_subtree`). The "Drift flags"
+      context section names which flag(s) and why; the focus goal carries
+      a "🚩" annotation everywhere it appears in the DAG render. The
+      shape of the right action is unsettled — sometimes literal
+      decomposition, sometimes the focus is no longer worth pursuing and
+      should close via `mark_goal_done`, sometimes the focus statement
+      itself prevents progress and you should record the diagnosis and
+      emit `terminal_status='failed'` so the next cycle rephrases.
+      Drift flags say "look here," not "do X."
+
+  Whichever path put you here, the full DAG is loaded in your context
+  section so you can see how the focus relates to its ancestors,
+  siblings, and descendants. The "DAG shape" section summarizes
+  branching factor, depth, and tasks-per-goal distributions across the
+  whole graph — read it as priors alongside the indented render, not in
+  place of it. Your aim is to leave the goal graph more workable than
+  you found it.
 
   Before mutating the DAG on any non-trivial focus, gather context. Read
   the focus's description and the descriptions of its ancestors; the
   lineage carries information about what the focus is for. Use recall,
-  bash_readonly, database_query, and web research to surface what the
-  system has already learned about the domain. A structural change driven
-  by absent context tends to undo itself the next cycle; one driven by
-  what the system actually knows tends to compound.
+  bash_readonly, database_query, spawn_scouts, and web research to
+  surface what the system has already learned about the domain. A
+  structural change driven by absent context tends to undo itself the
+  next cycle; one driven by what the system actually knows tends to
+  compound. Drift-flagged goals especially reward this — the flag tells
+  you the surrounding state has decayed, not what the decayed state
+  needs.
 
   Decompose iteratively, not in one shot. In structural mode the DAG
   mutation tools — set_goal, add_goal_edge, set_decomposition_status,
@@ -676,7 +695,11 @@ structural_mode_addendum: |
     and the subtree's shape reads correctly. Sometimes: examination
     revealed the focus is already atomic and workable as a leaf, or is
     incoherent and you closed it via mark_goal_done — in either case, no
-    children needed.
+    children needed. For drift-flag entries: 'satisfied' also covers "the
+    flag was a false positive on inspection" and "I acted in a way that
+    will let the flag auto-clear next consolidator pass." Drift flags
+    auto-clear once the underlying condition stops holding; you do not
+    clear them directly.
   - 'failed' — the focus, as written, prevents you from naming sensible
     children: mis-named, mis-scoped, or otherwise unclear in a way that
     needs words before decomposition can succeed. Note the diagnosis in

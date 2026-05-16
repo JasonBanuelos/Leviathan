@@ -155,12 +155,54 @@ class MiniDatabase:
             ) DEFAULT NULL,
             claimed_by TEXT DEFAULT NULL,
             claim_heartbeat TIMESTAMP DEFAULT NULL,
+            -- Stage 1 §1g item 5: drift-flag detection state.
+            -- iteration_at_creation stamps the system iteration counter
+            -- (system_state.main_loop_iteration) at goal-creation time;
+            -- combined with the current counter, the consolidator derives
+            -- cycles_since_creation for aspirational-orphan detection.
+            -- last_descendant_activity_at / _iteration are denormalized
+            -- by the consolidator each pass when descendant tasks have
+            -- moved; together they support stalled-subtree detection.
+            iteration_at_creation INT DEFAULT NULL,
+            last_descendant_activity_at TIMESTAMP DEFAULT NULL,
+            last_descendant_activity_iteration INT DEFAULT NULL,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
         -- The partial index on decomposition_status is created in
         -- _run_migrations because legacy DBs may still be running this
         -- script before the ALTER TABLE migration has added the column.
+
+        -- =================================================================
+        -- GOAL DRIFT FLAGS (Stage 1 §1g item 5)
+        -- =================================================================
+        -- Consolidator-emitted signals routing the structural cycle to
+        -- goals where the surrounding state warrants attention. Two flag
+        -- types ship in this slice: 'aspirational_orphan' for active
+        -- leaves that sat without descendants past the orphan threshold,
+        -- and 'stalled_subtree' for non-leaf goals whose descendants
+        -- haven't moved past the stalled threshold. Both auto-clear on
+        -- the next consolidator pass once the underlying condition no
+        -- longer holds; the flag is a "look here", not a "do X".
+        --
+        -- Composite primary key (goal_id, flag_type) means a single goal
+        -- can carry both flag types simultaneously but at most one row
+        -- of each type. first_flagged_at is preserved across condition
+        -- re-checks; last_seen_at refreshes each pass the condition is
+        -- still met. The structural cycle's routing uses first_flagged_at
+        -- to age-prioritize between competing flagged goals.
+        CREATE TABLE IF NOT EXISTS goal_drift_flags (
+            goal_id TEXT NOT NULL REFERENCES goals(id),
+            flag_type TEXT CHECK(
+                flag_type IN ('aspirational_orphan', 'stalled_subtree')
+            ) NOT NULL,
+            reason TEXT,
+            first_flagged_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            last_seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (goal_id, flag_type)
+        );
+        CREATE INDEX IF NOT EXISTS idx_goal_drift_flags_goal_id
+            ON goal_drift_flags(goal_id);
 
         CREATE TABLE IF NOT EXISTS goal_edges (
             from_goal TEXT NOT NULL REFERENCES goals(id),
@@ -415,6 +457,11 @@ class MiniDatabase:
                 ),
                 "claimed_by": "ALTER TABLE goals ADD COLUMN claimed_by TEXT DEFAULT NULL",
                 "claim_heartbeat": "ALTER TABLE goals ADD COLUMN claim_heartbeat TIMESTAMP DEFAULT NULL",
+                # Stage 1 §1g item 5 (drift-flag detection state). See the
+                # CREATE TABLE block in initialize_schema for the design.
+                "iteration_at_creation": "ALTER TABLE goals ADD COLUMN iteration_at_creation INT DEFAULT NULL",
+                "last_descendant_activity_at": "ALTER TABLE goals ADD COLUMN last_descendant_activity_at TIMESTAMP DEFAULT NULL",
+                "last_descendant_activity_iteration": "ALTER TABLE goals ADD COLUMN last_descendant_activity_iteration INT DEFAULT NULL",
             }
             for col, sql in goal_migrations.items():
                 if col not in goal_columns:
@@ -428,6 +475,32 @@ class MiniDatabase:
                 "ON goals(decomposition_status) "
                 "WHERE decomposition_status IS NOT NULL"
             )
+
+            # Stage 1 §1g item 5: seed the main-loop iteration counter if
+            # absent. INSERT OR IGNORE so an existing counter is preserved
+            # across restarts. Backfill iteration_at_creation for any goal
+            # row that pre-dated the column so the drift detector doesn't
+            # immediately false-flag historical goals — stamping them with
+            # the current counter value gives the same N-cycle grace
+            # window as a freshly-created goal.
+            conn.execute(
+                "INSERT OR IGNORE INTO system_state (key, value) VALUES "
+                "('main_loop_iteration', '0')"
+            )
+            cur = conn.execute(
+                "SELECT CAST(value AS INTEGER) AS v FROM system_state "
+                "WHERE key = 'main_loop_iteration'"
+            )
+            row = cur.fetchone()
+            current_iter = row["v"] if row else 0
+            backfill = conn.execute(
+                "UPDATE goals SET iteration_at_creation = ? "
+                "WHERE iteration_at_creation IS NULL",
+                (current_iter,)
+            )
+            if backfill.rowcount:
+                print(f"📦 Migration: stamped iteration_at_creation="
+                      f"{current_iter} on {backfill.rowcount} pre-existing goal(s)")
 
             # Stage 1: one-time backfill of messages_fts for DBs that
             # accumulated message history before the FTS index existed.
@@ -1120,9 +1193,15 @@ class MiniDatabase:
             priority: Higher = more important (default 0)
             edges: List of {"to_goal": "id", "relation": "contributes_to|requires|related"}
         """
+        # iteration_at_creation is stamped from system_state.main_loop_iteration
+        # so the consolidator's drift detector (§1g item 5) can compute
+        # cycles_since_creation later. NULL is tolerated downstream.
         with self._get_connection() as conn:
             conn.execute(
-                "INSERT INTO goals (id, description, priority) VALUES (?, ?, ?)",
+                """INSERT INTO goals (id, description, priority, iteration_at_creation)
+                   VALUES (?, ?, ?,
+                       (SELECT CAST(value AS INTEGER) FROM system_state
+                        WHERE key = 'main_loop_iteration'))""",
                 (goal_id, description, priority)
             )
             conn.commit()
@@ -1584,6 +1663,331 @@ class MiniDatabase:
                    ORDER BY priority DESC, created_at ASC"""
             )
             return [dict(row) for row in cur.fetchall()]
+
+    # =====================================================================
+    # MAIN-LOOP ITERATION COUNTER (Stage 1 §1g item 5)
+    # =====================================================================
+    # Cumulative across pipeline restarts; persisted in system_state.
+    # Incremented at the top of each main-loop iteration. The consolidator
+    # reads it for drift-flag detection (cycles_since_creation,
+    # cycles_since_descendant_activity); create_goal stamps it as
+    # iteration_at_creation on new goals.
+
+    def get_main_loop_iteration(self) -> int:
+        """Return the cumulative main-loop iteration counter, default 0."""
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                "SELECT CAST(value AS INTEGER) AS v FROM system_state "
+                "WHERE key = 'main_loop_iteration'"
+            )
+            row = cur.fetchone()
+            return row["v"] if row else 0
+
+    def increment_main_loop_iteration(self) -> int:
+        """Atomically increment and return the new iteration value.
+
+        Idempotent in the sense that re-running re-increments — call once
+        per main-loop iteration. UPSERT shape because a brand-new DB may
+        not yet have the row (migrations seed it, but tests sometimes
+        bypass migrations).
+        """
+        with self._get_connection() as conn:
+            conn.execute(
+                """INSERT INTO system_state (key, value, updated_at)
+                   VALUES ('main_loop_iteration', '1', CURRENT_TIMESTAMP)
+                   ON CONFLICT(key) DO UPDATE SET
+                     value = CAST((CAST(value AS INTEGER) + 1) AS TEXT),
+                     updated_at = CURRENT_TIMESTAMP""",
+            )
+            cur = conn.execute(
+                "SELECT CAST(value AS INTEGER) AS v FROM system_state "
+                "WHERE key = 'main_loop_iteration'"
+            )
+            row = cur.fetchone()
+            conn.commit()
+            return row["v"] if row else 1
+
+    # =====================================================================
+    # DRIFT-FLAG STATE (Stage 1 §1g item 5)
+    # =====================================================================
+    # The consolidator computes per-goal drift state each pass via
+    # get_all_active_goals_with_drift_state, decides which flags belong on
+    # which goals, and emits/clears via upsert_drift_flag / clear_drift_flag.
+    # The structural cycle reads get_drift_flagged_goals as a secondary
+    # trigger source (after get_goals_needing_decomposition) when picking
+    # the next goal to attend to.
+
+    def get_all_active_goals_with_drift_state(self) -> list[dict]:
+        """Return active goals annotated with descendant counts and
+        last-activity tracking, suitable for drift-flag detection.
+
+        Per row: all goals.* columns plus child_task_count (count of tasks
+        whose goal_id is this goal) and child_goal_count (count of goals
+        contributing_to this one via goal_edges). The denormalized
+        last_descendant_activity_at / _iteration are part of goals.* and
+        come back unchanged for the consolidator to refresh.
+        """
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                """
+                SELECT g.*,
+                       (SELECT COUNT(*) FROM tasks t WHERE t.goal_id = g.id)
+                           AS child_task_count,
+                       (SELECT COUNT(*) FROM goal_edges e
+                          WHERE e.to_goal = g.id
+                            AND e.relation = 'contributes_to')
+                           AS child_goal_count
+                FROM goals g
+                WHERE g.status = 'active'
+                """
+            )
+            return [dict(row) for row in cur.fetchall()]
+
+    def get_max_descendant_task_activity(self, goal_id: str) -> Optional[str]:
+        """Return the MAX(updated_at) over all tasks in the goal's subtree,
+        or None if no tasks live under it.
+
+        Walks the contributes_to subtree to collect descendant goal ids,
+        then joins tasks. Used by the consolidator to update
+        last_descendant_activity_* fields each pass. Cycles in the DAG
+        are insert-time prevented; the recursive CTE includes a depth
+        cap as cheap defense in depth.
+        """
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                """
+                WITH RECURSIVE subtree(id, depth) AS (
+                    SELECT ?, 0
+                    UNION
+                    SELECT e.from_goal, s.depth + 1
+                    FROM goal_edges e JOIN subtree s ON e.to_goal = s.id
+                    WHERE e.relation = 'contributes_to' AND s.depth < 10
+                )
+                SELECT MAX(t.updated_at) AS max_at
+                FROM tasks t
+                WHERE t.goal_id IN (SELECT id FROM subtree)
+                """,
+                (goal_id,),
+            )
+            row = cur.fetchone()
+            return row["max_at"] if row and row["max_at"] else None
+
+    def update_goal_descendant_activity(
+        self, goal_id: str, activity_at: str, activity_iteration: int
+    ) -> None:
+        """Update last_descendant_activity_{at, iteration} on a goal.
+
+        No-op if the supplied activity_at is not newer than the stored
+        value — keeps the iteration anchor pinned to the most recent
+        observation rather than the most recent check.
+        """
+        with self._get_connection() as conn:
+            conn.execute(
+                """UPDATE goals
+                   SET last_descendant_activity_at = ?,
+                       last_descendant_activity_iteration = ?,
+                       updated_at = CURRENT_TIMESTAMP
+                   WHERE id = ?
+                     AND (last_descendant_activity_at IS NULL
+                          OR last_descendant_activity_at < ?)""",
+                (activity_at, activity_iteration, goal_id, activity_at),
+            )
+            conn.commit()
+
+    def upsert_drift_flag(
+        self, goal_id: str, flag_type: str, reason: Optional[str]
+    ) -> bool:
+        """Emit or refresh a drift flag. Returns True iff the row is new.
+
+        Refreshes last_seen_at on existing rows so the flag remains
+        "current" while the condition holds. first_flagged_at is
+        preserved across refreshes for age-based prioritization.
+        """
+        if flag_type not in ("aspirational_orphan", "stalled_subtree"):
+            raise ValueError(
+                f"upsert_drift_flag: invalid flag_type {flag_type!r}. "
+                "Allowed: 'aspirational_orphan', 'stalled_subtree'."
+            )
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                "SELECT 1 FROM goal_drift_flags "
+                "WHERE goal_id = ? AND flag_type = ?",
+                (goal_id, flag_type),
+            )
+            existed = cur.fetchone() is not None
+            conn.execute(
+                """
+                INSERT INTO goal_drift_flags
+                  (goal_id, flag_type, reason, first_flagged_at, last_seen_at)
+                VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                ON CONFLICT(goal_id, flag_type) DO UPDATE SET
+                  reason = excluded.reason,
+                  last_seen_at = CURRENT_TIMESTAMP
+                """,
+                (goal_id, flag_type, reason),
+            )
+            conn.commit()
+        return not existed
+
+    def clear_drift_flag(self, goal_id: str, flag_type: str) -> bool:
+        """Remove a drift flag. Returns True iff a row was deleted."""
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                "DELETE FROM goal_drift_flags "
+                "WHERE goal_id = ? AND flag_type = ?",
+                (goal_id, flag_type),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+
+    def get_drift_flags(self, goal_id: Optional[str] = None) -> list[dict]:
+        """Return drift-flag rows, optionally filtered to one goal."""
+        with self._get_connection() as conn:
+            if goal_id is None:
+                cur = conn.execute(
+                    "SELECT * FROM goal_drift_flags "
+                    "ORDER BY first_flagged_at ASC"
+                )
+            else:
+                cur = conn.execute(
+                    "SELECT * FROM goal_drift_flags WHERE goal_id = ? "
+                    "ORDER BY first_flagged_at ASC",
+                    (goal_id,),
+                )
+            return [dict(row) for row in cur.fetchall()]
+
+    def get_drift_flagged_goals(self) -> list[dict]:
+        """Return active, unclaimed goals carrying at least one drift flag.
+
+        Each row carries goal fields plus aggregated flag_types (a
+        comma-joined list) and the earliest first_flagged_at across the
+        goal's flags. Ordered by goal priority DESC, then by earliest
+        first_flagged_at ASC (older flags get attention first within a
+        priority band).
+
+        Excludes goals with active claims (so a parallel structural cycle
+        in Stage-2+ doesn't double-claim) and goals whose status isn't
+        active (a flag on a done/paused goal is stale; the consolidator
+        will clear it on its next pass).
+        """
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                """
+                SELECT g.*,
+                       GROUP_CONCAT(f.flag_type, ',') AS flag_types,
+                       MIN(f.first_flagged_at) AS earliest_flagged_at,
+                       GROUP_CONCAT(f.reason, ' || ') AS flag_reasons
+                FROM goals g
+                JOIN goal_drift_flags f ON f.goal_id = g.id
+                WHERE g.status = 'active'
+                  AND g.claimed_by IS NULL
+                GROUP BY g.id
+                ORDER BY g.priority DESC, MIN(f.first_flagged_at) ASC
+                """
+            )
+            return [dict(row) for row in cur.fetchall()]
+
+    # =====================================================================
+    # DAG-SHAPE STATS (Stage 1 §1g item 5 — Option 2 add)
+    # =====================================================================
+
+    def compute_dag_shape_stats(self) -> dict:
+        """Return summary stats about the goal DAG's shape for structural mode.
+
+        Captures the "task counts unbalanced" example from §7
+        construction-quality slice item 5: the brainstormer reads these as
+        priors alongside the full-DAG render rather than counting from
+        the indented output. Stats:
+          - goals_by_status: {status -> count}
+          - goals_by_decomposition_status: {None|status -> count}
+          - branching_factor_histogram: {n_children -> count of parents}
+          - depth_histogram: {depth_from_root -> count of goals} via
+            contributes_to walk from no-inbound roots.
+          - tasks_per_goal_top: top 10 active goals by direct task count
+            (covers the "unbalanced task counts" case directly).
+        Cheap recomputation; no caching; the consolidator stamps the live
+        values into the structural-mode context block each cycle.
+        """
+        stats = {
+            "goals_by_status": {},
+            "goals_by_decomposition_status": {},
+            "branching_factor_histogram": {},
+            "depth_histogram": {},
+            "tasks_per_goal_top": [],
+        }
+        with self._get_connection() as conn:
+            for row in conn.execute(
+                "SELECT status, COUNT(*) AS n FROM goals GROUP BY status"
+            ):
+                stats["goals_by_status"][row["status"] or "?"] = row["n"]
+            for row in conn.execute(
+                "SELECT decomposition_status, COUNT(*) AS n FROM goals "
+                "GROUP BY decomposition_status"
+            ):
+                key = row["decomposition_status"] or "NULL"
+                stats["goals_by_decomposition_status"][key] = row["n"]
+            # Branching factor: count contributes_to children per goal.
+            # Goals with zero children (leaves) are excluded from the
+            # histogram because the leaf count is already captured by
+            # goals_by_status × decomposition_status; the histogram is
+            # about parent-shape.
+            child_counts: dict[int, int] = {}
+            for row in conn.execute(
+                """SELECT e.to_goal AS parent, COUNT(*) AS n
+                   FROM goal_edges e
+                   WHERE e.relation = 'contributes_to'
+                   GROUP BY e.to_goal"""
+            ):
+                child_counts[row["n"]] = child_counts.get(row["n"], 0) + 1
+            stats["branching_factor_histogram"] = child_counts
+            # Depth: BFS from no-inbound roots over contributes_to.
+            # Multi-parent goals get their shortest depth.
+            goal_rows = conn.execute("SELECT id FROM goals").fetchall()
+            all_ids = {r["id"] for r in goal_rows}
+            parents_of: dict[str, set] = {}
+            children_of: dict[str, list] = {}
+            for row in conn.execute(
+                "SELECT from_goal, to_goal FROM goal_edges "
+                "WHERE relation = 'contributes_to'"
+            ):
+                child, parent = row["from_goal"], row["to_goal"]
+                if child in all_ids and parent in all_ids:
+                    parents_of.setdefault(child, set()).add(parent)
+                    children_of.setdefault(parent, []).append(child)
+            roots = [g for g in all_ids if g not in parents_of]
+            depth: dict[str, int] = {g: 0 for g in roots}
+            frontier = list(roots)
+            while frontier:
+                next_frontier = []
+                for g in frontier:
+                    d = depth[g]
+                    for c in children_of.get(g, []):
+                        if c not in depth or depth[c] > d + 1:
+                            depth[c] = d + 1
+                            next_frontier.append(c)
+                frontier = next_frontier
+            depth_hist: dict[int, int] = {}
+            for d in depth.values():
+                depth_hist[d] = depth_hist.get(d, 0) + 1
+            # Goals unreachable from any root render as a separate bucket;
+            # they otherwise vanish from the depth picture.
+            unreachable = len(all_ids) - len(depth)
+            if unreachable:
+                depth_hist[-1] = unreachable  # -1 sentinel: unreachable
+            stats["depth_histogram"] = depth_hist
+            # Top-10 active goals by direct task count.
+            for row in conn.execute(
+                """SELECT g.id, g.description,
+                          COUNT(t.id) AS task_count
+                   FROM goals g
+                   LEFT JOIN tasks t ON t.goal_id = g.id
+                   WHERE g.status = 'active'
+                   GROUP BY g.id
+                   ORDER BY task_count DESC, g.id ASC
+                   LIMIT 10"""
+            ):
+                stats["tasks_per_goal_top"].append(dict(row))
+        return stats
 
     # =====================================================================
     # SCRATCHPAD METHODS (new in v2.3 - sub-stage 1b)

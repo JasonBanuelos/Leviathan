@@ -19,7 +19,8 @@ context.
 |---|---|
 | v1 | Superseded by v1.1 (commit dbeb24b) |
 | v1.1 | Superseded by v1.2 |
-| v1.2 | Shipped to YAML alongside §19 item 2 pieces 1-4 |
+| v1.2 | Superseded by v1.3 |
+| v1.3 | Shipped alongside consolidator self-data extension. Adds the dual-entry-path framing (decomposition-needed vs drift-flag), names the new "Drift flags" and "DAG shape" context sections the structural-mode build emits, expands the action set to acknowledge `mark_goal_done` and `terminal_status='failed'` as legitimate responses to drift-flagged goals, and notes that drift flags auto-clear (the brainstormer does not clear them directly). |
 
 ## Framing decisions reached during the framing pass
 

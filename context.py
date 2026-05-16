@@ -163,14 +163,62 @@ class ContextBuilder:
         if structural_mode:
             manifest.set_prompt_size_status(0.0)
 
+        # --- Drift flags (structural mode only) ---
+        # Pulled once before goal-context rendering so the full-DAG render
+        # can annotate flagged goals inline AND the dedicated Drift-flags
+        # section below can list reasons. The consolidator's §1g item 5
+        # detector populates these each pass; the structural cycle reads
+        # them as "look here" signals (not "do X").
+        drift_rows: list[dict] = []
+        drift_by_goal: dict[str, list[str]] = {}
+        if structural_mode:
+            try:
+                drift_rows = self.db.get_drift_flags()
+                for r in drift_rows:
+                    drift_by_goal.setdefault(r["goal_id"], []).append(
+                        r["flag_type"]
+                    )
+            except Exception as e:
+                print(f"⚠️  drift-flag context read failed (non-fatal): {e}")
+
         # --- Goal context (if project is linked to a goal) ---
         goal_id = root_task.get("goal_id") if root_task else None
         if goal_id:
             if structural_mode:
-                goal_context = self._format_full_dag_context(goal_id)
+                goal_context = self._format_full_dag_context(
+                    goal_id, drift_flags_by_goal=drift_by_goal
+                )
             else:
                 goal_context = self._format_goal_context(goal_id)
             manifest.add_section("Goal context", goal_context, forgettable=False)
+
+        # --- Drift flags (structural mode only; §1g item 5) ---
+        # Lists every currently-flagged goal with its flag types and the
+        # reason the consolidator emitted each flag. The brainstormer
+        # cross-references this against the full-DAG render (where
+        # flagged goals also carry an inline "🚩" annotation) when
+        # deciding whether the flagged condition warrants action on this
+        # cycle or whether the structural state has already shifted in a
+        # way that should clear the flag on the next consolidator pass.
+        if structural_mode and drift_rows:
+            flags_text = self._format_drift_flags(drift_rows, focus_goal_id=goal_id)
+            manifest.add_section("Drift flags", flags_text, forgettable=False)
+
+        # --- DAG shape stats (structural mode only; §1g item 5 Option-2 add) ---
+        # Captures the "task counts unbalanced" example from §7
+        # construction-quality slice item 5: summary distributions of
+        # branching factor, depth, status, and tasks-per-goal so the
+        # brainstormer reads recognized priors rather than recounting
+        # from the indented full-DAG render every time.
+        if structural_mode:
+            try:
+                shape = self.db.compute_dag_shape_stats()
+                shape_text = self._format_dag_shape_stats(shape)
+                manifest.add_section(
+                    "DAG shape", shape_text, forgettable=False
+                )
+            except Exception as e:
+                print(f"⚠️  DAG-shape stats render failed (non-fatal): {e}")
 
         # --- Scratchpad (per goal, persists across invocations) ---
         if goal_id:
@@ -566,14 +614,20 @@ class ContextBuilder:
 
         return "\n".join(lines)
 
-    def _format_full_dag_context(self, focus_goal_id: str) -> str:
+    def _format_full_dag_context(
+        self,
+        focus_goal_id: str,
+        drift_flags_by_goal: Optional[dict[str, list[str]]] = None,
+    ) -> str:
         """Render the entire goal DAG as a forest by DFS through `contributes_to`.
 
         Multi-parent goals appear fully under the first parent encountered
         (DFS order) and as a one-line stub under subsequent parents. The
         full rendering annotates other parents inline. A trailing section
         lists `requires` edges as flat cross-cutting dependencies. The
-        focused goal is marked with →.
+        focused goal is marked with →. Drift-flagged goals get an inline
+        "🚩 ..." annotation listing their active flag types (§1g item 5);
+        the dedicated "Drift flags" context section carries the reasons.
         """
         dag = self.db.get_full_dag()
         goals = dag["goals"]
@@ -583,6 +637,7 @@ class ContextBuilder:
             return "(no goals in DAG)"
 
         goals_by_id = {g["id"]: g for g in goals}
+        drift_flags_by_goal = drift_flags_by_goal or {}
 
         # `child contributes_to parent`: from_goal is the child, to_goal the parent.
         children_of: dict[str, list[dict]] = {}
@@ -608,7 +663,14 @@ class ContextBuilder:
         def fmt_status(g: dict) -> str:
             st = g.get("status", "?")
             ds = g.get("decomposition_status")
-            return f"[{st} | {ds}]" if ds else f"[{st}]"
+            base = f"[{st} | {ds}]" if ds else f"[{st}]"
+            flags = drift_flags_by_goal.get(g["id"])
+            if flags:
+                # Compact rendering of multiple flag types as a comma list
+                # inside one bracketed token; full reasons live in the
+                # dedicated "Drift flags" context section.
+                base += f" [🚩 {', '.join(flags)}]"
+            return base
 
         rendered: set[str] = set()
         primary_parent_of: dict[str, Optional[str]] = {}
@@ -675,6 +737,97 @@ class ContextBuilder:
             lines.append("Cross-cutting dependencies (requires):")
             for e in req_edges:
                 lines.append(f"  - {e['from_goal']} --requires--> {e['to_goal']}")
+
+        return "\n".join(lines)
+
+    @staticmethod
+    def _format_drift_flags(rows: list[dict], focus_goal_id: Optional[str]) -> str:
+        """Render the drift-flags section the structural-mode build emits.
+
+        Groups rows by goal_id so a goal with multiple flag types
+        appears once with its flag types and reasons listed under it.
+        The focus goal (if currently flagged) gets a "→" marker so the
+        brainstormer reads "your focus is flagged because …" at a
+        glance.
+        """
+        by_goal: dict[str, list[dict]] = {}
+        for r in rows:
+            by_goal.setdefault(r["goal_id"], []).append(r)
+
+        if not by_goal:
+            return "(no active drift flags)"
+
+        # Stable ordering: focus goal first (if flagged), then by
+        # earliest first_flagged_at across each goal's flags.
+        def goal_sort_key(gid: str):
+            earliest = min(
+                (r["first_flagged_at"] or "" for r in by_goal[gid]),
+                default="",
+            )
+            return (0 if gid == focus_goal_id else 1, earliest)
+
+        ordered_gids = sorted(by_goal.keys(), key=goal_sort_key)
+
+        lines = []
+        for gid in ordered_gids:
+            marker = "→ " if gid == focus_goal_id else ""
+            lines.append(f"{marker}{gid}:")
+            for r in by_goal[gid]:
+                ft = r.get("flag_type", "?")
+                reason = r.get("reason") or "(no reason recorded)"
+                first = r.get("first_flagged_at") or "?"
+                lines.append(f"  - [{ft}] (since {first}) {reason}")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _format_dag_shape_stats(stats: dict) -> str:
+        """Render the DAG-shape summary stats section (Option-2 addition).
+
+        Compact text designed to be read alongside the indented full-DAG
+        render, not as a substitute for it. The example from §7
+        construction-quality slice item 5 — "task counts per goal are
+        unbalanced" — lives in the tasks_per_goal_top block.
+        """
+        lines = ["DAG shape (priors, not rules — see §1g item 10):"]
+
+        gbs = stats.get("goals_by_status") or {}
+        if gbs:
+            parts = ", ".join(f"{k}={v}" for k, v in sorted(gbs.items()))
+            lines.append(f"  status counts: {parts}")
+
+        gbds = stats.get("goals_by_decomposition_status") or {}
+        if gbds:
+            parts = ", ".join(f"{k}={v}" for k, v in sorted(gbds.items()))
+            lines.append(f"  decomposition_status counts: {parts}")
+
+        bfh = stats.get("branching_factor_histogram") or {}
+        if bfh:
+            parts = ", ".join(
+                f"{n_children}-children×{n_parents}"
+                for n_children, n_parents in sorted(bfh.items())
+            )
+            lines.append(f"  branching factor (typical 3–7): {parts}")
+        else:
+            lines.append("  branching factor: (no contributes_to parents)")
+
+        dh = stats.get("depth_histogram") or {}
+        if dh:
+            parts = []
+            for d, n in sorted(dh.items()):
+                if d == -1:
+                    parts.append(f"unreachable×{n}")
+                else:
+                    parts.append(f"d={d}×{n}")
+            lines.append(f"  depth from roots (typical 3–5): {', '.join(parts)}")
+
+        top = stats.get("tasks_per_goal_top") or []
+        if top:
+            lines.append("  top active goals by direct task count:")
+            for entry in top:
+                gid = entry.get("id", "?")
+                cnt = entry.get("task_count", 0)
+                desc = (entry.get("description") or "")[:80]
+                lines.append(f"    {gid} ({cnt} task{'s' if cnt != 1 else ''}): {desc}")
 
         return "\n".join(lines)
 

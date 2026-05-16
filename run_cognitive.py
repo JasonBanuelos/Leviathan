@@ -426,6 +426,18 @@ def main():
     while True:
         try:
             iteration += 1
+
+            # Bump the persistent cumulative iteration counter; this is
+            # what the consolidator reads for drift-flag detection
+            # (§1g item 5). Local `iteration` is process-local and resets
+            # on restart, useful for cycle_id synthesis; the persistent
+            # counter is what enforces the N/M-cycle thresholds across
+            # restarts.
+            try:
+                db.increment_main_loop_iteration()
+            except Exception as e:
+                print(f"⚠️  increment_main_loop_iteration error (non-fatal): {e}")
+
             # =============================================================
             # HEARTBEAT: Signal watchdog that pipeline is alive
             # =============================================================
@@ -1108,45 +1120,90 @@ def _attempt_structural_cycle(
     db, brainstormer, context_builder, loader, matrix,
     worker_runner, reviewer_runner, iteration: int,
 ) -> bool:
-    """P5 dispatch: try to claim and run a structural cycle on a 'needed' goal.
+    """P5 dispatch: try to claim and run a structural cycle.
 
-    Picks the top entry from `get_goals_needing_decomposition` (priority DESC,
-    created_at ASC), attempts an atomic claim, and if successful runs a
-    brainstormer cycle in structural_mode with that goal as focus. The cycle
-    holds the claim across all per-step API calls (heartbeat threaded into
-    the step loop) and releases on exit.
+    Two candidate sources, tried in order (§1g item 4 trigger ranking
+    places decomposition-needed above drift-flag):
+      1. `get_goals_needing_decomposition` — goals explicitly marked
+         decomposition_status='needed' by a previous cycle or a fresh
+         seed. Direct claim via the existing CAS.
+      2. `get_drift_flagged_goals` — goals the consolidator surfaced
+         via aspirational-orphan / stalled-subtree detection. Marked
+         decomposition_status='needed' just-in-time so the same claim
+         machinery applies; the brainstormer reads the flag context in
+         the structural-mode prompt to decide whether literal
+         decomposition, rephrase, deletion, or downgrade is the right
+         response (§1g item 5: "the flag is 'look here,' not 'do X.'").
 
     Returns True iff a structural cycle was dispatched (caller should
-    `continue` to the next iteration). False means no needed goal was
-    available or the claim was lost in the race window — caller should
-    proceed with whatever fallback (idle sleep, P4, etc.) it had.
+    `continue`). False means nothing was claimable and caller should
+    fall through to whatever idle behavior it had.
     """
-    candidates = db.get_goals_needing_decomposition()
-    if not candidates:
-        return False
-
-    goal = candidates[0]
     cycle_id = f"cyc_{os.getpid()}_{iteration}_{int(time.time())}"
 
-    if not db.claim_decomposition(goal["id"], cycle_id):
-        # Stale-sweep + concurrent runner could in principle race here in
-        # Stage-2+; in Stage 1 a False here means the goal raced out from
-        # under us between get_goals_needing_decomposition and claim.
-        # Either way: nothing claimed, fall through.
+    # --- Source 1: decomposition-needed goals (existing path) ---
+    candidates = db.get_goals_needing_decomposition()
+    if candidates:
+        goal = candidates[0]
+        if db.claim_decomposition(goal["id"], cycle_id):
+            print(f"\n{'='*50}")
+            print(f"🧬 STRUCTURAL CYCLE (decomposition_needed) | "
+                  f"goal={goal['id']} | cycle_id={cycle_id}")
+            print(f"   → {goal['description'][:120]}")
+            print(f"{'='*50}")
+            _run_brainstormer_cycle(
+                brainstormer=brainstormer,
+                context_builder=context_builder,
+                db=db, loader=loader, matrix=matrix,
+                worker_runner=worker_runner,
+                reviewer_runner=reviewer_runner,
+                claim_goal_id=goal["id"],
+                cycle_id=cycle_id,
+            )
+            return True
+        # claim raced: fall through to flag-driven candidates (may pick
+        # up a different goal this iteration instead of idling).
+
+    # --- Source 2: drift-flagged goals ---
+    flagged = db.get_drift_flagged_goals()
+    if not flagged:
         return False
 
+    goal = flagged[0]
+    gid = goal["id"]
+    # Mark 'needed' so the existing claim CAS fires. The consolidator
+    # leaves drift flags in place across the marking — they auto-clear
+    # next pass when the underlying condition stops holding (or stay if
+    # the brainstormer's action didn't resolve them). The brainstormer
+    # sees the flag info via the focus-drift section in context.
+    try:
+        # If the goal already happens to have decomposition_status set
+        # (e.g. 'failed' from a previous cycle), set_decomposition_status
+        # is the right path — it refuses to overwrite 'in_progress' but
+        # accepts the 'failed'→'needed' transition cleanly.
+        db.set_decomposition_status(gid, "needed")
+    except Exception as e:
+        print(f"⚠️  set_decomposition_status({gid}) failed: {e}")
+        return False
+
+    if not db.claim_decomposition(gid, cycle_id):
+        # Race with a concurrent sweep or another structural cycle
+        # (Stage-2+). Stage 1 is serial; this almost never fires.
+        return False
+
+    flag_types = goal.get("flag_types") or "?"
     print(f"\n{'='*50}")
-    print(f"🧬 STRUCTURAL CYCLE | goal={goal['id']} | cycle_id={cycle_id}")
+    print(f"🚩 STRUCTURAL CYCLE (drift_flag: {flag_types}) | "
+          f"goal={gid} | cycle_id={cycle_id}")
     print(f"   → {goal['description'][:120]}")
     print(f"{'='*50}")
-
     _run_brainstormer_cycle(
         brainstormer=brainstormer,
         context_builder=context_builder,
         db=db, loader=loader, matrix=matrix,
         worker_runner=worker_runner,
         reviewer_runner=reviewer_runner,
-        claim_goal_id=goal["id"],
+        claim_goal_id=gid,
         cycle_id=cycle_id,
     )
     return True
