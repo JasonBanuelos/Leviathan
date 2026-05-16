@@ -3082,3 +3082,144 @@ direction all stay out of immediate scope.
   decision-mode dispatch, no-writes-in-explore-phase, `max_steps`)
   need to come *before* the addendum text for the override to read
   cleanly.
+
+---
+
+## 29. Current state — end of session 2026-05-16 (afternoon)
+
+§19 item 2 (the §1g construction slice) is fully shipped. All four
+supporting code pieces from §28's open list landed in this session as a
+coherent batch, alongside the v1.2 addendum committed to
+`prompts/brainstormer.yaml`. §14-§28 remain accurate as historical
+snapshots; this section supersedes §28's "drafted-but-not-shipped"
+status with the shipped state.
+
+### Code shipped this session
+
+- `structural_addendum_drafts.md` — bumped to v1.2 (one-line tightening
+  vs. v1.1: `mark_goal_done` added to the in-text mutation-tools list,
+  closing the inference gap a reader had to make against v1.1's
+  satisfied-bullet mention). Status table updated to reflect ship-state.
+- `prompts/brainstormer.yaml` — new top-level `structural_mode_addendum`
+  field carrying the v1.2 prose; manifest list grew four entries
+  (`set_goal`, `add_goal_edge`, `set_decomposition_status`,
+  `mark_goal_done`) annotated as structural-mode-only.
+- `context.py` — `ContextManifest.set_prompt_size_status(pct_80k)` plus a
+  protected `Prompt-size status` section installed at structural-mode
+  build time. The runner refreshes it before every API call so the
+  brainstormer always reads a live wind-down threshold against the
+  §16.2 80K soft cap.
+- `agents.py` —
+  - `BrainstormerAction` grew four explore-phase mutation actions
+    (`set_goal`, `add_goal_edge`, `set_decomposition_status`,
+    `mark_goal_done`) plus the fields they consume
+    (`goal_description`, `goal_priority`, `goal_edges`, `goal_id`,
+    `to_goal`, `relation`, `new_decomposition_status`). The
+    `relation` literal is narrowed to `contributes_to | requires` via
+    a new `StructuralRelation` type (the `related` literal is being
+    retired per §19; existing `GoalEdge` left alone for the unchanged
+    decide-mode `set_goal` handler).
+  - `BrainstormerOutput` grew `mode='structural_done'` plus
+    `terminal_status: 'satisfied' | 'failed' | 'needed'`. Decide-mode
+    handler dispatch is bypassed for structural cycles per §27, so no
+    handler change required.
+  - `AgentRunner.__init__` reads optional `structural_mode_addendum`
+    from the YAML (empty string for non-brainstormer roles).
+  - `run_brainstormer` gained `structural_mode: bool = False` and
+    `context_manifest: Optional[Any] = None`. When `structural_mode`:
+    appends the addendum to the system message (end-placement per §28),
+    and at the top of every step (incl. forced-decide) recomputes
+    `pct_80k` from the live message stack, calls
+    `manifest.set_prompt_size_status(...)`, and re-renders
+    `messages[1]`. Same `chars/4/80K` heuristic as `_call_api`'s
+    `[PromptSize]` log line so values match.
+  - `_dispatch_brainstormer_action` grew four branches for the new
+    mutation actions; absent-tool fallthrough returns "no tool
+    available (structural mode only)" JSON — the §1g item 7 gate.
+- `run_cognitive.py` —
+  - `_run_brainstormer_cycle` installs four mutation tools on
+    `brainstormer.tools` when `claim_goal_id` is set, pops them in
+    `finally` alongside the existing scratchpad pops. Calls
+    `brainstormer.run_brainstormer` with `structural_mode=...` and
+    `context_manifest=manifest if structural_mode else None`.
+  - `finally` block's `release_decomposition` ladder gained a third
+    rung: exception/None → `'failed'`; else
+    `bs_output.terminal_status` if set → use it; else
+    `'satisfied'` (backward-compat default).
+  - Stale comment about "structural output handling lands with piece
+    1" replaced with the shipped end-state.
+
+### Smoke-test results
+
+Stubbed-LLM end-to-end of a structural cycle exercised the full path:
+context build in structural mode, addendum appended to system message,
+`pct_80k` surfaced in `messages[1]`, mutation tool dispatch (`set_goal`
+created a new goal id `goal_1062c16f`), `mode='structural_done'` with
+`terminal_status='needed'` parsed, claim released to `'needed'` via
+`release_decomposition`, mutation tools popped from
+`brainstormer.tools`. Pydantic schema validates: narrowed `relation`
+rejects `'related'`; `new_decomposition_status` rejects `'in_progress'`;
+`terminal_status` rejects values outside the three-signal set.
+
+The live system stays OFFLINE per §15's "smoke-test once at end of Stage
+1" posture, so this is the substrate not the validation; the real
+shakedown happens on the smoke-test boot after `seed_meta_goals.py`
+lands.
+
+### Open items / next session priorities
+
+§19 items 3-5 still apply; item 2 is now shipped end-to-end.
+
+Highest-leverage next pieces, roughly ordered:
+
+1. **`seed_meta_goals.py`** — the meta-goal-seed script per §19 item 1's
+   landing plan: idempotent INSERT-OR-IGNORE on the meta-goal set with
+   v2-settled wording, plus the schema migration that drops `'related'`
+   from `goal_edges`'s CHECK constraint and deletes the legacy
+   `env_awareness related SWE-Bench` edge (§14, §19, §24). Confirm no
+   live code path still branches on `relation = 'related'` before
+   shipping the migration — `agents.py`'s `StructuralRelation` already
+   excludes it; `db.py`'s `get_full_dag` and `get_actionable_goals` and
+   the lineage walk already filter it out.
+2. **Smoke-test boot** — first online run after seed-meta-goals lands.
+   Watches for: structural cycle dispatch path actually fires when a
+   `'needed'` goal exists, addendum reads cleanly in the assembled
+   prompt, `pct_80k` displays accurately, mutation tool calls produce
+   sensible DAG mutations, terminal-signal release maps correctly.
+3. **§19 items 3-5** stay as written: 1e knowledge-scout slice, the
+   long-term constraints section, ARC 4Help rate-ceilings ticket.
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi` (PR open). This
+  session's commits land §19 item 2's four code pieces + the v1.2
+  addendum + this briefing entry.
+- Pipeline still OFFLINE. §15's "smoke-test happens once at the end of
+  Stage 1" still stands; seed-meta-goals is the last gating piece
+  before the boot.
+- ARC, Slurm walltime, model selection unchanged from §14.
+- Production DB unchanged this session — the new YAML field and code
+  paths are inert until a `'needed'` goal exists in the DB to trigger
+  `_attempt_structural_cycle`.
+
+### Don't do
+
+- §15's, §17's, §18's, §19's, §20's, §21's, §22's, §23's, §24's,
+  §25's, §26's, §27's, and §28's "Don't do" lists still apply in full.
+- Don't tighten the addendum further without a concrete observation
+  from the smoke-test that says the current wording misled the
+  brainstormer. v1.2 is the shipped wording; further iteration without
+  evidence is polish, and the YAML is the artifact, not the iteration
+  surface — `structural_addendum_drafts.md` stays as history but
+  changes there don't propagate until they ship through YAML.
+- Don't ship `seed_meta_goals.py` without re-running the
+  "no live code path branches on `relation = 'related'`" check; this
+  session added `StructuralRelation` which narrows the brainstormer's
+  emitted relations, but the schema migration is a hard constraint
+  change and the check is cheap relative to a failed boot.
+- Don't expand the structural-mode mutation tool surface (e.g.
+  `delete_goal`, `update_goal_description`) without a §1g revisit on
+  the maintenance-vs-construction line. The construction slice
+  intentionally excludes deletion and rephrase-as-mutation —
+  rephrase is `failed` → next cycle territory; deletion is full-1g
+  maintenance.
