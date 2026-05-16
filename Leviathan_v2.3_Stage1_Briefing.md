@@ -3791,3 +3791,277 @@ boot after `seed_meta_goals.py` lands.
   clear tool would let the model dismiss flags without changing
   the structural state that caused them, which defeats the
   recognize-and-work loop the slice is designed to enable.
+
+---
+
+## 32. Long-term constraints
+
+The data-preservation and operational-stability meta-goals encode the
+values: the durable record must survive arbitrary failures and self-
+modifications; the system must stay running without depending on Jason
+for routine recovery. This section is their operational-design
+counterpart — the constraints those values place on Stage-1 and
+downstream work about *what self-modification gets to touch and how*.
+The meta-goal descriptions live in the DAG as goal nodes the
+brainstormer reads at decision time; this section lives in the briefing
+as the construction-time constraints on the code itself. The two layers
+reinforce: the meta-goals tell the brainstormer how to weigh tradeoffs;
+this section tells the code-writing humans (and eventually the system,
+when self-modification of code becomes in-scope) what the substrate
+must support to give the brainstormer the surface those tradeoffs
+assume exists.
+
+Most items here are Stage-2+ in execution. Several affect Stage-1
+design choices made now, which is why they earn a section ahead of the
+code that needs them. Numbering mirrors §16's interleaved-content shape;
+session logs continue from §33.
+
+### 32.1 Scope and relationship to the meta-goals
+
+DP v2 and OS v2 are the upstream documents this section reads off. DP
+names the asymmetric cost of irreversible state loss and the
+operational discipline that follows; OS names the discretion-bounded-
+by-reversibility stance toward self-modification and the recovery-
+chain boundary. Both descriptions intentionally name roles rather than
+files (per the data-preservation framing decision: "the code that
+defines and migrates the schema" rather than `db.py`), so the meta-
+goal text stays durable across architectural evolution. This section
+does the opposite move — names current files and current surfaces — so
+the constraints are actionable today. Expect §32's concrete pointers to
+go stale as the architecture moves; DP/OS stay accurate.
+
+The §15 "DAG king, memory supports" framing also threads through:
+constraints that *the system must reason about at decision time* live
+in the DAG as goal text; constraints that *the system's code must
+satisfy by construction* live here. Tool affordances are the third
+layer for mechanical safety on specific dangerous ops only — not a
+parallel encoding of all concerns.
+
+### 32.2 Self-modification scope boundary
+
+The system's discretion over its own substrate is bounded by the
+irreversibility of the operation. Three concrete boundaries, plus the
+everyday-end framing:
+
+**Strict-end (DP). Schema-definition code and migration code sit
+outside autonomous-modification scope until recovery surfaces around
+them are built and exercised.** Today's concrete pointers: `db.py`'s
+schema-definition block (`initialize_schema` and the `CREATE TABLE`
+statements it runs), `_run_migrations`, the backfills migrations carry,
+and any future migration tooling that lands alongside them. A bad
+migration can corrupt or destroy the durable record in ways no
+subsequent commit undoes. The boundary moves outward as backup/restore
+drills get rehearsed, dry-run migration instrumentation lands, and the
+system accumulates evidence about its own failure modes. This is not a
+permanent exclusion; it is the Stage-1 floor.
+
+**Strict-end (OS). The recovery chain sits outside autonomous-
+modification scope on the same evidence-and-rehearsal schedule.**
+Today's concrete pointers: `watchdog.sh`, the Slurm-resubmit machinery
+(`ctos_setup.sh` and the scripts it lays down), the Jason-notification
+path out of the cognitive pipeline. Same moves-outward discipline as
+the DP boundary; same reason — these are the surfaces the system uses
+to recover from its own mistakes, and self-modifying a recovery surface
+risks the case where the surface is needed to recover from the
+modification that just broke it.
+
+**The READONLY_COMMANDS allowlist is a boundary artifact in its own
+right.** `env_adapter.py`'s `READONLY_COMMANDS` (currently 25 entries
+including `search_web` and `fetch_doc`) gates which executables the
+brainstormer and scouts can reach via `run_bash_readonly`. Growing the
+allowlist is the same shape of decision as a schema migration — it
+expands what the planner-tier agents can do without expanding what they
+can undo, and a bad addition (a tool that mutates state under a
+readonly-looking name, a tool that leaks budget without bound) is
+discovered only in operation. The allowlist therefore inherits the
+DP/OS strict-end discipline: changes are reviewed code changes, visible
+in version control, and stay out of autonomous-modification scope on
+the same evidence-and-rehearsal schedule as the schema. The worker
+tier (full bash) is unaffected; what's gated is the *planner*'s
+exploration surface, not the *executor*'s authoring surface.
+
+**Everyday end (OS).** Per OS v2's operational discipline: ordinary
+changes — to prompts, tools, dependencies, scheduling, the code that
+does the system's regular work — still carry operational risk but are
+not blocked. Self-modification is the growth path. Each change is a
+small risk the discipline models: rollback paths kept warm, blast
+radius bounded by what current recovery surfaces can absorb, watch for
+consequences of recent changes. The everyday end is where Stage-1+
+self-modification will accumulate volume; the strict ends are where it
+stays excluded until the surrounding surfaces catch up.
+
+### 32.3 Schema evolution and forward-compat
+
+**Schema versioning discipline.** Migrations are additive where
+possible — new column with default, new table, new index — and
+destructive only when there is no additive equivalent. Destructive
+migrations (column drop, type coercion, constraint tightening that
+invalidates existing rows) are rehearsed against a representative DB
+copy before live execution, per DP v2's "rehearsed against a
+representative copy of the DB before live execution." `_run_migrations`
+is idempotent by construction: every migration tests for its own
+already-applied condition before re-running, so partial-failure-then-
+retry leaves the DB in a defined state. The §31 `iteration_at_creation`
+backfill is a current example of the additive shape carrying its own
+init-from-existing-state logic so existing rows are sensible
+immediately rather than NULL-until-touched.
+
+**Forced backups before structural changes.** A snapshot of the DB
+file lands in a known location before any destructive migration runs,
+retained long enough that a problem caught a few cycles later is still
+recoverable. Restore drills get rehearsed periodically so the path is
+exercised, not just defined. Stage-2+ in execution; the discipline gets
+encoded as code the system is forbidden from modifying (per §32.2
+strict-end boundary) before the destructive-migration surface gets
+larger than today's hand-coded `_run_migrations`.
+
+**Forward-compat on memory across schema evolution.** Memory entries,
+scratchpads, conversation history, and the DAG itself accumulate
+content the system cannot easily recreate; losing it to schema drift is
+the same asymmetric-cost failure case DP v2 names explicitly. Concrete
+shapes: when adding a column to `memory_entries`, default it so
+existing rows still parse; when changing tag semantics, keep the old
+tag readable until the consolidator has reprocessed it; never assume a
+row was written under the current schema. Generalizes across the
+durable-record tables.
+
+**State preservation across architectural revisions.** The §15 "from
+outside should look basically identical, internals unrecognizable in a
+year" promise extends inward to the durable record. DAG, memory,
+scratchpads, conversation history, and their schemas are the durable
+interface; the cognitive code on top is reinventable. Stage-2+
+architectural moves — the peer-supervisor shape from §22, the diffuse-
+mode posture from §16.7, future cognitive-loop rewrites — must
+preserve durable state across the rewrite. Concrete bar: an old DB
+opens cleanly under the new code, with all accumulated context still
+queryable through the durable-interface tools. This is why the
+durable-interface tables get the conservative-evolution discipline
+even when their cognitive-side consumers are being torn out.
+
+### 32.4 Destructive-operation discipline
+
+Two destructive-op categories with different gating, because the cost
+asymmetry is different.
+
+**DAG-topology destructive ops (Stage-1, live).** `delete_goal`,
+`merge_goals`, anything that removes goal nodes or edges. Gated by
+§1g item 8's soft gate — first call marks `mark_for_deletion` /
+`mark_for_merge` and writes the diff to the scratchpad; the next
+structural cycle executes if nothing vetoed. One-cycle latency for one
+veto opportunity. Cheap insurance against bad deletes when Jason is
+not watching the lower tree closely. The cost of a bad DAG-topology
+op is bounded — the structural cycle can recreate goals, re-add edges,
+and the brainstormer's reasoning trace records what was removed — so
+the soft-gate level of caution is right-sized.
+
+**Substrate destructive ops (Stage-2+, not yet in autonomous scope).**
+Schema migrations, table drops, large-scale UPDATE/DELETE, file-system
+removal of state-bearing artifacts. Per DP v2: these require
+authorization rather than autonomous initiation. The asymmetric cost —
+small cost of asking, unbounded cost of being wrong — sets the bar.
+Today's concrete example: the seed-meta-goals migration that drops
+`'related'` from `goal_edges`'s CHECK constraint (§14, §19, §24) ships
+as code Jason commits, not as a structural-cycle decision the
+brainstormer reaches via self-modification. When tooling for substrate
+ops eventually lands inside the autonomous surface, the gating will be
+stricter than the DAG-topology soft gate — explicit authorization
+rather than implicit veto window, because the cost of an executed-then-
+discovered-bad substrate op is not bounded by "the next cycle can fix
+it."
+
+**Blast-radius bounding.** Destructive ops, both categories, are
+structured so partial failure leaves the durable record intact rather
+than corrupted. Wrap in transactions where the substrate supports
+them. Stage the destructive step last in any composite operation.
+Never combine destructive and additive moves in a way that requires
+the destructive half to succeed for the additive half to be sensible.
+The DP v2 phrase "structured to keep the destructive step as small
+and as late as possible so partial failure leaves the durable record
+intact rather than corrupted" is the rule.
+
+**Visibility-over-approval carries through.** The §1g item 11
+discipline applies: every destructive op writes a diff line to the
+scratchpad and is visible in the reasoning trace. The soft gate adds
+one veto opportunity for DAG-topology ops; substrate ops carry the
+stricter authorization gating because their cost is irreversible.
+Visibility scales where approval gating breaks the moment Jason is
+slow or absent; the soft gate and the authorization gate are the two
+specific places where the cost asymmetry justifies the additional
+friction.
+
+### 32.5 The Stage-1 extension surface
+
+**Scripts-in-bin via the readonly allowlist is the de-facto Stage-1
+extension surface for planner-tier tools** (per §30's design note).
+Pattern: the worker (full bash) authors a script in version-controlled
+bin; `env_adapter.py`'s `READONLY_COMMANDS` grows to include the
+script's name (a reviewed code change, not autonomous, per §32.2);
+the brainstormer and scouts can then invoke it via `run_bash_readonly`.
+Lowest-blast-radius slice of self-modification: a bad tool fails at
+exec or returns a bad observation; it does not crash the pipeline.
+
+**Asymmetric write/read is load-bearing.** The worker authors tools by
+writing files (full bash); the brainstormer/scout can read existing
+allowlisted tools but cannot grow the allowlist at runtime. The planner
+cannot silently grant itself new exploration capabilities; the executor
+can build things. This asymmetry keeps tool-inventory growth in the
+surface where the code-review process is the gate — undoing it (e.g.,
+letting the brainstormer mutate `READONLY_COMMANDS` directly) would
+collapse the gate this surface depends on.
+
+**Unix discipline.** Tools use stdin/stdout/JSON, exit codes,
+subprocess isolation, pipes. The composition rules are well-understood
+and predate the system; nothing here invents novel patterns the system
+has to learn its way around. The current `search_web` / `fetch_doc`
+entries fit this shape (Python script in bin, JSON on stdout, exit
+codes for failure) and set the template for future additions.
+
+**API key / secret discipline for self-authored tools is standard Unix
+env-var practice.** Secrets read via `os.environ.get(...)` (or the
+shell-script equivalent) and land in the Slurm job environment via the
+standard channel; tools inherit. Worth naming explicitly so the
+trajectory is not "agent invents novel secret-management patterns."
+No secret values in source. No in-DB credential storage. No tools that
+take secrets as arguments where they would land in process listings or
+log files.
+
+### 32.6 Stage-2+ items deferred
+
+These belong in the constraints frame but are not Stage-1 design
+pressures. Captured here so they are not lost.
+
+**Tool inventory subsystem.** Right now the consolidator cannot surface
+"47 tools, 12 unused for 30 days, prune candidates." That is §1g-
+stalled-subtree-shaped work applied to filesystem state. Lands when the
+tool count makes it useful — premature now.
+
+**Dependency / venv discipline.** Becomes real once self-authored tools
+want libraries beyond the system-wide install. Stage-2+ problem;
+premature now. When it lands, the discipline question is how to keep
+the strict-end boundary (§32.2) on the env-management code itself —
+upgrading a dependency the cognitive loop runs under is a self-
+modification with the same recovery-chain shape as a watchdog edit.
+
+**Tool authoring as a first-class brainstormer action.** Today the
+worker authors tools via full bash; promoting this to a brainstormer-
+level capability with explicit allowlist-management gating is a
+designed move, not a drift-in. Stage-2+ self-modification. The natural
+shape is a `propose_tool` action that writes a candidate script and a
+proposed `READONLY_COMMANDS` diff to a review queue Jason or a
+supervisor-pipeline (§22) walks; the gate that this section preserves
+is "the allowlist itself does not move at runtime without human or
+designated-supervisor review."
+
+**Peer-supervisor shape (§22).** Multiple pipelines sharing schema-
+compatible DBs, mutual or asymmetric supervision authority. The
+architecture-neutrality decisions in OS v2 and DP v2 already leave
+room for it; the Stage-2 design questions to settle are DB-compat
+discipline across versions, which side has authority over what, how
+the supervisor decides to promote the experimental.
+
+**Family of systems for other people (§15).** Sensitive personal data
+flagged/encrypted, user-specific layers (DAG, memories, scratchpads)
+cleanly separable from the general cognitive substrate. Architectural
+pressure on durable-interface design now — DAG, memory, scratchpads as
+the seams between user-specific and substrate-general layers; execution
+lands when the seed-system trajectory makes it concrete.
