@@ -3223,3 +3223,246 @@ Highest-leverage next pieces, roughly ordered:
   intentionally excludes deletion and rephrase-as-mutation —
   rephrase is `failed` → next cycle territory; deletion is full-1g
   maintenance.
+
+---
+
+## 30. Current state — end of session 2026-05-16 (evening)
+
+Code-shipping session. §19 item 3 (the 1e knowledge-scout slice per the
+construction-quality-slice cross-cut, item 4) landed: scout primitive
+plus parallel fanout, hardcoded cap of 3 per §16.3, available in both
+task-planning and structural cycles. `seed_meta_goals.py` was the
+listed-next item but was deferred per Jason — the scout slice was
+preferred because it integrates the construction-quality cross-cut
+before the smoke-test boot rather than after. §14-§29 remain accurate
+as historical snapshots; this section supersedes §29's open-list item
+"§19 items 3-5: 1e knowledge-scout slice."
+
+### Code shipped this session
+
+- `prompts/knowledge_scout.yaml` — new role. `max_steps: 5`,
+  `temperature: 0.2`. System prompt frames the scout as a
+  one-question-per-dispatch sub-agent with a narrow toolkit
+  (`run_bash_readonly`, `database_query`, `recall`), terminates on
+  `action='finish'` with `answer_summary` + `confidence` + `sources`,
+  hard-no on scratchpad / matrix_send / goal mutation / nested scouts.
+  Calibration rubric for `confidence` (high/medium/low) included so the
+  parent can treat the confidence field as load-bearing rather than
+  decorative.
+- `agents.py` —
+  - `ScoutAction` pydantic model: `thought_process`, action ∈
+    {`run_bash_readonly`, `database_query`, `recall`, `finish`}, plus
+    the fields each consumes. Terminal payload fields
+    (`answer_summary`, `confidence`, `sources`) live on the same action
+    schema — `finish` is the action; no separate decide-mode dispatch.
+  - `ScoutReport` pydantic model: the structured result the parent
+    sees. Includes `failure_mode` ∈ {`max_steps`, `parse_error`,
+    `exception`, None}; soft-return discipline means a failed scout
+    always returns a report (with `confidence='low'` and an
+    explanatory `answer_summary`) instead of raising, so a single bad
+    scout never crashes a fanout (per the session's design decision).
+  - `AgentRunner.run_knowledge_scout(question, scope_context='')` —
+    bounded loop over `self.max_steps`. Hard-truncates `answer_summary`
+    at `SCOUT_ANSWER_CHAR_CAP=2000` (~500 tokens at chars/4) per
+    §16.3's per-scout output cap. Final-step nudge ("FINAL STEP. You
+    MUST set action='finish' now") fires on the last step. Empty
+    question short-circuits without calling `_call_api`. All
+    failure paths return a `ScoutReport`, never raise.
+  - `BrainstormerAction` gains `action='spawn_scouts'` plus
+    `scout_questions: Optional[list[str]]`. Dispatcher's `spawn_scouts`
+    branch validates non-empty and routes to `tools["spawn_scouts"]`
+    or returns a "no tool available" observation if the key is absent
+    (kept symmetric with the structural-mode mutation tools, even
+    though spawn_scouts is installed in all cycles — same pattern
+    means same surprise budget for the model).
+- `run_cognitive.py` —
+  - `_make_scout_recall_tool(db)` — stateless recall factory.
+    Mirrors `ContextTools.recall`'s JSON shape so the scout's prior
+    on what to do with a recall result is the same as the
+    brainstormer's, but does NOT mutate any context manifest — the
+    scout's deliberation is throwaway, no need to update a
+    "Recalled memories" section.
+  - `SCOUT_FANOUT_CAP = 3` — the hardcoded substitute for the
+    rate-aware scheduler (sub-stage 1d) per §16.3. Worst-case math
+    stays inside the 1000/hr ceiling (3×5×10min ≈ 36 calls/hr).
+  - `_make_spawn_scouts_tool(loader, readonly_adapter, db,
+    parent_client, parent_model)` — fans out via
+    `concurrent.futures.ThreadPoolExecutor(max_workers=3)`. Each
+    scout gets its OWN `AgentRunner` instance (because
+    `reasoning_history` is per-runner mutable state — sharing across
+    threads would corrupt traces). The OpenAI client and the env
+    adapter ARE shared because the SDK is thread-safe under httpx
+    and `MiniSWEEnvAdapter.execute` has no mutable internal state.
+    `db._get_connection()` opens a fresh connection per call, so
+    concurrent SQLite reads under WAL satisfy §16.5's per-thread
+    connection discipline without further work. Overflow questions
+    above the cap go into `dropped_overflow_questions` in the
+    aggregated observation so the parent knows what was dropped.
+  - `brainstormer.tools["spawn_scouts"]` installed at AgentRunner
+    construction time (after the brainstormer's `client` and `model`
+    are bound, so the factory can pass them through). Available in
+    every cycle — task-planning and structural alike — per the
+    session's "available everywhere" design decision.
+- `prompts/brainstormer.yaml` — added `spawn_scouts` to the EXPLORE
+  phase tool listing, added a new "DELEGATING TO SCOUTS" section
+  after MEMORY HIERARCHY with concrete good/bad-question examples
+  and the no-write reminder, added `spawn_scouts` to the tool
+  manifest at the bottom.
+
+### Design decisions this session
+
+(Three forks were settled by Jason before any code; the rest fell out
+of implementation.)
+
+- **Available everywhere, not structural-only.** Scouts are useful
+  to task-planning cycles too — the 67:1 input-output token
+  asymmetry (§3) applies to any inline file read or large bash
+  output, not only to structural deliberation. The structural-mode
+  addendum's "gather context with rigor" instruction becomes
+  concretely actionable for both modes. Mode-gating could be added
+  later if task-planning scouts misuse the primitive (e.g.
+  delegating decisions instead of fact-finding), but the prompt's
+  good/bad-question examples are the cheaper first defense.
+- **Accept the parent-heartbeat gap during fanout.** The parent's
+  `step_callback` heartbeat fires at the TOP of each brainstormer
+  step. A scout-fanout step might run 30-75 min without refreshing
+  that heartbeat. For structural cycles the 2h `claim_heartbeat`
+  stale-sweep absorbs this. The OS-level watchdog is a separate
+  concern handled outside this slice; if it bites in practice,
+  the fix is per-fanout-call heartbeats from a background thread,
+  but the simpler design ships first and the empirical signal
+  decides.
+- **Soft-return on scout failure.** Every failure mode
+  (`max_steps`, `parse_error`, `exception`) produces a `ScoutReport`
+  with `confidence='low'` and `failure_mode` set. Aggregated
+  observation includes the report alongside successful ones; the
+  parent reads it as evidence and decides whether to retry. A
+  separate `failed_questions: [...]` section was considered and
+  rejected because it splits the same information across two
+  surfaces — the parent has to check both. One list, one shape.
+- **Stateless scout recall vs. parent-style ContextTools.recall.**
+  The parent's `recall` mutates the parent's `ContextManifest` by
+  appending to "Recalled memories." A scout has no manifest —
+  its message history is discarded after the report returns. So
+  the scout-side `recall` tool is a pure DB read returning the
+  same JSON shape; no mutation. Cleanest isolation.
+- **One AgentRunner per scout, shared client + env adapter.**
+  AgentRunner has mutable per-run state (`reasoning_history`,
+  `last_reasoning`); sharing across threads would corrupt traces.
+  The OpenAI client and the env adapter have no such per-call
+  state and are safe to share. Threading discipline is exactly
+  this distinction.
+- **Hard cap stays in the dispatcher tool, not the model.**
+  `SCOUT_FANOUT_CAP=3` lives in `run_cognitive.py` and excess
+  questions go into `dropped_overflow_questions`. The brainstormer
+  can ask for 7; it gets 3 reports plus a visible list of what
+  it didn't get. The cap is a system invariant, not a guideline
+  the model has to follow.
+
+### Smoke-test results
+
+Stubbed-LLM end-to-end (11 scenarios via a `_call_api` monkey-patched
+to scripted responses):
+
+- Single scout, happy path: 2 tool calls (bash → recall) → `finish`
+  with `confidence='high'`, sources preserved, `failure_mode=None`,
+  `steps_used=3`.
+- Single scout, empty `answer_summary` on finish → `failure_mode=
+  'parse_error'`, `confidence='low'`.
+- Single scout, max-steps exhaustion → `failure_mode='max_steps'`,
+  `steps_used=5`.
+- Single scout, `_call_api` raises → `failure_mode='exception'`,
+  exception class + message in `answer_summary`.
+- Single scout, empty question → short-circuit returns
+  `failure_mode='parse_error'` without calling `_call_api` (verified
+  via call counter).
+- spawn_scouts fanout=2 in parallel → aggregated observation has
+  `fanout=2`, `dropped_overflow_questions=[]`, reports preserve
+  question→answer mapping by index.
+- spawn_scouts fanout=5 with cap=3 → 3 scouts run, last 2 questions
+  surface in `dropped_overflow_questions`, observation `fanout=3`.
+- spawn_scouts mixed success/failure (one scout raises, two finish
+  cleanly) → all three reports in aggregated observation; failed
+  one has `failure_mode='exception'` + `confidence='low'`;
+  successful ones unchanged.
+- BrainstormerAction dispatch: `spawn_scouts` action with
+  `scout_questions=['X?', 'Y?']` routes to the installed tool with
+  the right payload.
+- BrainstormerAction dispatch: empty `scout_questions` returns
+  "non-empty list" error.
+- BrainstormerAction dispatch: missing `spawn_scouts` tool returns
+  "No spawn_scouts tool available."
+
+The live system stays OFFLINE per §15. This is substrate
+verification, not live validation — the real shakedown is the
+smoke-test boot once `seed_meta_goals.py` lands.
+
+### Open items / next session priorities
+
+§19's items 4-5 still apply; item 3 is now shipped. §29's open list
+condensed to:
+
+1. **`seed_meta_goals.py`** — the original §29 listed-next item.
+   Idempotent INSERT-OR-IGNORE on the meta-goal set with v2-settled
+   wording, plus the schema migration that drops `'related'` from
+   `goal_edges`'s CHECK constraint and deletes the legacy
+   `env_awareness related SWE-Bench` edge (§14, §19, §24). Confirm
+   no live code path branches on `relation='related'` before
+   shipping — `agents.py`'s `StructuralRelation` already excludes
+   it; `db.py`'s `get_full_dag` and `get_actionable_goals` and the
+   lineage walk filter it out; this slice's scout tools are
+   relation-agnostic.
+2. **Smoke-test boot** — first online run after seed-meta-goals
+   lands. Adds to §29's watch list: brainstormer actually reaches
+   for `spawn_scouts` on appropriately scout-shaped questions
+   (vs. inline bash for everything as today), fanout completes
+   inside one brainstormer step without watchdog-killing the
+   pipeline, scout reports parse cleanly in the parent's prompt.
+3. **§19 items 4-5** stay as written: the long-term constraints
+   section (§17 item 2; lands as §31+), and the ARC 4Help ticket
+   on rate ceilings (§18). Items 6-7 of §17 (consolidator
+   self-data extension) and the §20 vantage-scout shape are still
+   downstream of the smoke-test boot.
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi` (PR open). This
+  session's commits land §19 item 3 (the four pieces above) plus
+  this briefing entry.
+- Pipeline still OFFLINE. §15's "smoke-test happens once at the
+  end of Stage 1" still stands; the gating piece for boot is now
+  `seed_meta_goals.py` alone.
+- ARC, Slurm walltime, model selection unchanged from §14.
+- Production DB unchanged this session — the new YAML role and
+  code paths are inert until a brainstormer cycle actually emits
+  `action='spawn_scouts'`, which the prompt update invites but
+  does not force.
+
+### Don't do
+
+- §15's, §17's, §18's, §19's, §20's, §21's, §22's, §23's, §24's,
+  §25's, §26's, §27's, §28's, and §29's "Don't do" lists still
+  apply in full.
+- Don't loosen `SCOUT_FANOUT_CAP=3` without a §16.3 revisit. The
+  cap is the substitute for the rate-aware scheduler (sub-stage
+  1d); raising it without 1d's budget tracking is precisely the
+  uncoordinated parallelism §16.3 warns against. If empirical
+  data after boot shows the cap is binding too often, the right
+  response is 1d, not a larger constant.
+- Don't replace the per-scout `AgentRunner` instantiation with a
+  shared runner across threads. The runner's
+  `reasoning_history`/`last_reasoning` mutability means concurrent
+  scouts would interleave their traces and corrupt each other's
+  reports. Per-thread instances are the design.
+- Don't let scouts spawn scouts. The
+  `prompts/knowledge_scout.yaml` toolkit and constraint section
+  both say so; the system-prompt-level rule is the gate (scouts
+  have no `spawn_scouts` action in their schema). If a nested-
+  scout shape becomes desirable later, revisit §5.3's "hard cap
+  at one level" decision with empirical evidence.
+- Don't add the OS-level watchdog-during-fanout fix in this slice
+  unless boot-time observation actually shows the watchdog
+  killing pipelines during fanouts. The cheaper-first design
+  ships and the data decides; preemptive plumbing for an
+  un-observed failure mode is exactly the
+  over-engineering this stage of the project has been pruning.
