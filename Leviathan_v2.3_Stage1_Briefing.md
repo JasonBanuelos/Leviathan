@@ -4246,3 +4246,135 @@ now shipped as §32). The remaining two-item list:
   Claude sessions read on bring-up; splitting the constraints into
   a sibling doc risks the constraints being read independently of
   the design context they constrain.
+
+---
+
+## 34. Current state — end of session 2026-05-17 (evening)
+
+Code-shipping session. Audit-discrepancy check on §33's "one item
+from boot" framing surfaced that the STAGE_1_FAILURE_AUDIT.md
+must-fix list (A1, A2, A4) was still outstanding in live code
+despite §4 listing the same items under "Solved by Stage 0" — the
+1a.5 rewrite dropped them and the re-ports never happened. This
+session lands the three code-side must-fixes; A3 remains as the
+Jason-side deploy step. §14–§33 remain accurate as historical
+snapshots; this section supersedes §33's open-list item 1 framing
+("`seed_meta_goals.py` is the last pre-ship gating item") with a
+narrower claim — it is the last *code* gating item, not the only
+one — and adds A3 as the parallel deploy-side gate.
+
+### Code shipped this session
+
+- **A1 — F1 JSON control-character sanitizer.** Ported
+  `_sanitize_json_string` from `staged_agents.py` to live
+  `agents.py`. Wired before all four `model_validate_json` call
+  sites: the two in `_parse_response` (the central parser used by
+  every runner) and the two `BrainstormerOutput.model_validate_json`
+  call sites in `run_brainstormer` (the explicit decision parse and
+  the step-limit force-decide path). Sanitize-then-parse, per the
+  audit's "not as a recovery step" guidance — recovery retries also
+  sanitize, so a string with raw control bytes never reaches pydantic
+  unescaped. Audit measured ~3.7% of brainstormer steps dying to
+  this on K2.5; K2.6 rate is unknown but plausibly higher.
+- **A2 — Per-step DB heartbeats + watchdog timeout bump.**
+  Added `heartbeat_callback` constructor parameter and `_beat(step)`
+  method on `AgentRunner`. `self._beat(step)` is now called at the
+  top of every step in `run_brainstormer`, `run_agentic` (worker),
+  `run_knowledge_scout` (scout), and once in `run_single_turn`
+  (reviewer/consolidator path). `run_cognitive.py` defines
+  `_agent_heartbeat` that writes the `cognitive_pipeline` row of
+  `system_heartbeats` per agent step, and threads it through the
+  brainstormer/worker/reviewer constructors plus
+  `_make_spawn_scouts_tool` so scouts beat too. `WATCHDOG_HEARTBEAT_
+  TIMEOUT` default in `watchdog.sh` bumped 300s → 900s as belt-and-
+  suspenders against a single API call exceeding the per-step
+  cadence. The pre-existing `step_callback` in `run_brainstormer`
+  is unchanged — it handles `claim_heartbeat` for structural cycles
+  and is a different table; `_beat` writes `system_heartbeats`
+  which is what the watchdog reads.
+- **A4 — Consolidation None-coerce.** Three
+  `.get("key", "")` → `.get("key") or ""` fixes in
+  `consolidation.py` (`_format_batch` line 385, and
+  `_get_related_existing_memories` lines 413 and 419) so a NULL
+  `content`/`goal` row stops crashing `_format_batch` with
+  `AttributeError` on `.split()`. Without this fix, one bad row
+  would stop the consolidation cursor forever and silently halt
+  the memory layer.
+
+### Open items / next session priorities
+
+§33's open list is restated with A3 surfaced and A1/A2/A4 marked
+as landed:
+
+1. **A3 — Refresh `~/leviathan_stable`** (Jason-side, deploy-time).
+   Required before smoke-test boot. The watchdog's
+   `rollback_to_stable` restores `~/leviathan_stable` on the
+   recovery chain; the current contents are pre-Stage-0 per Jason's
+   note (audit Section A3), which would crash on schema mismatch
+   if a rollback fires. Refresh procedure: copy the
+   `claude/review-stage-1-briefing-wLMEi` HEAD into
+   `~/leviathan_stable` (after smoke-test passes, this becomes the
+   refresh-after-each-verified-stable-point discipline the audit
+   recommended).
+2. **`seed_meta_goals.py`** — unchanged from §29 / §30 / §31 / §33
+   item 1. Last *code* gating item. Idempotent INSERT-OR-IGNORE on
+   the v2-settled meta-goal set plus the schema migration that
+   drops `'related'` from `goal_edges`'s CHECK constraint and
+   deletes the legacy `env_awareness related SWE-Bench` edge
+   (§14, §19, §24). Relation-agnostic live-code check from §31
+   item 1 still stands as the pre-ship gate.
+3. **Smoke-test boot** — first online run after A3 and
+   `seed_meta_goals.py` both land. Carries the §29 / §30 / §31 /
+   §33 watch list (scout dispatch, drift-flag emission on the four
+   40+ task SWE-Bench leaves, structural-cycle routing through
+   the flagged-goal path, DAG-shape stats surfacing unbalanced
+   distributions). Also worth eyeballing on first run: that the
+   per-step `_beat` actually populates `system_heartbeats` with
+   recent `last_beat` rows during long brainstormer cycles
+   (verifies A2 is doing its job).
+4. **§19 item 5** stays as written: ARC 4Help ticket on rate
+   ceilings (§18). §20's vantage-scout shape stays downstream of
+   the smoke-test boot.
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi` (PR open).
+  Session commits: `e11b3dc` (failure-audit must-fix: F1
+  sanitizer, per-step heartbeats, None-coerce), and this commit
+  (§34).
+- Pipeline still OFFLINE. §15's "smoke-test happens once at the
+  end of Stage 1" still stands; A3 and `seed_meta_goals.py`
+  remain the gating pieces.
+- ARC, Slurm walltime, model selection unchanged from §14.
+- Production DB unchanged this session.
+
+### Don't do
+
+- §15's, §17's, §18's, §19's, §20's, §21's, §22's, §23's, §24's,
+  §25's, §26's, §27's, §28's, §29's, §30's, §31's, and §33's
+  "Don't do" lists still apply in full.
+- Don't drop the sanitizer pre-validate wiring under cleanup
+  pressure. It looks like defensive belt-and-suspenders next to
+  pydantic but the audit's measured base rate (~3.7% of steps
+  dying to raw control bytes) makes it load-bearing for cycle
+  completion under K2.6, not optional hardening. Same goes for
+  the recovery-retry sanitization — both call sites in
+  `_parse_response` need it; a recovery that re-fails on the
+  same control-byte input would silently drop the cycle's plan.
+- Don't revert `WATCHDOG_HEARTBEAT_TIMEOUT` to 300s without
+  verifying that `_beat`'s per-step writes are actually reaching
+  `system_heartbeats` reliably under load. The 900s ceiling is
+  the belt; the per-step `_beat` is the suspenders. Tightening
+  the ceiling before the suspenders are proven on a real boot
+  re-introduces the A2 failure mode.
+- Don't treat A1/A2/A4 landing as making §4's "Solved by Stage 0"
+  list newly accurate. The 1a.5 rewrite dropped multiple Stage 0
+  fixes; this session re-landed three of them (plus a watchdog
+  bump that wasn't in Stage 0). The other §4 "solved" items
+  (WAL connection leak, prompt growth, retrieval RRF, project-
+  state budget, MAX_REACTIVATIONS, the narrower bugs) have not
+  been audited against live code this session — they may or may
+  not still be in place. The discrepancy-check discipline the
+  audit demonstrated should be repeated on those before relying
+  on §4 as gospel.
+
