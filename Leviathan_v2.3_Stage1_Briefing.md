@@ -4074,3 +4074,175 @@ cleanly separable from the general cognitive substrate. Architectural
 pressure on durable-interface design now — DAG, memory, scratchpads as
 the seams between user-specific and substrate-general layers; execution
 lands when the seed-system trajectory makes it concrete.
+
+---
+
+## 33. Current state — end of session 2026-05-17
+
+Text-only session. §17 item 2 / §19 item 4 / §30's "long-term-
+constraints section" pointer shipped as §32 v1 — six subsections
+landed as a single coherent piece rather than per-subsection drafting,
+with one in-session reframe on §32.4. §14-§31 remain accurate as
+historical snapshots; this section supersedes §19 item 4 and §30/§31's
+open-list footnote on the long-term constraints section.
+
+### Briefing edits this session
+
+- **§32 v1 landed** (commit 05239a2). Six subsections mirroring §16's
+  interleaved-content shape:
+  - §32.1 — scope and relationship to the meta-goals. Frames the
+    section as the operational-design counterpart to DP v2 and OS v2:
+    the meta-goal descriptions live in the DAG and name roles ("the
+    code that defines and migrates the schema"); §32 lives in the
+    briefing and names current files. Picks up §15's "DAG king,
+    memory supports" framing for layer separation (DAG = decision-
+    time, briefing = construction-time, tool affordances = mechanical
+    safety on specific dangerous ops).
+  - §32.2 — self-modification scope boundary. Three concrete
+    boundaries: DP strict-end (schema-definition code + migration
+    code + `_run_migrations` + backfills), OS strict-end (recovery
+    chain — `watchdog.sh`, `ctos_setup.sh`, Jason-notification path),
+    and the `READONLY_COMMANDS` allowlist as a boundary artifact in
+    its own right (inherits strict-end *discipline* — review, version
+    control, evidence-and-rehearsal schedule — even though the cost
+    magnitude of a bad allowlist addition is smaller than a bad
+    migration). Plus the everyday-end framing where Stage-1+ self-
+    modification accumulates volume.
+  - §32.3 — schema evolution and forward-compat. Additive-where-
+    possible, destructive only when no additive equivalent;
+    idempotent migrations (with §31's `iteration_at_creation`
+    backfill as the canonical shape); forced backups before
+    structural changes; forward-compat on memory across schema
+    evolution; state preservation across architectural revisions
+    extending §15's "from outside should look basically identical"
+    promise inward to the durable record.
+  - §32.4 — destructive-operation discipline. Two categories —
+    DAG-topology (Stage-1, soft-gated per §1g item 8) and substrate
+    (Stage-2+, authorization-required) — plus blast-radius bounding
+    and visibility-over-approval as cross-cutting rules.
+  - §32.5 — the Stage-1 extension surface. Scripts-in-bin via the
+    readonly allowlist as the de-facto extension surface (per §30);
+    asymmetric worker-write/planner-read as load-bearing; Unix
+    discipline; standard env-var secret hygiene.
+  - §32.6 — Stage-2+ items deferred. Tool inventory subsystem,
+    dependency/venv discipline, tool authoring as a first-class
+    brainstormer action (with a sketched `propose_tool` shape that
+    preserves the allowlist-doesn't-move-at-runtime gate), peer-
+    supervisor shape (§22), family of systems for other people
+    (§15).
+- **§32.4 hybrid reframe** (commit 8573b69). Opening reframed from
+  "Two destructive-op categories with different gating" to a single
+  thesis sentence — destructive ops are gated proportional to
+  irreversibility per DP v2's asymmetric-cost framing — followed by
+  the two-category structure as today's populated points on an
+  irreversibility-cost continuum the principle generalizes across.
+  Future op shapes between today's categories (a large-but-reversible
+  cleanup, a partly-rehearsed migration, a destructive op against a
+  table with backups but no exercised restore drill) land on the
+  continuum by cost rather than by category-shoehorning. Mechanistic
+  distinction between the soft gate and authorization stays — they
+  are different mechanisms, not different magnitudes of the same
+  mechanism — but the underlying principle is now named.
+
+### Design decisions this session
+
+- **Section placement and shape: interleaved content section, not a
+  session log.** §32 mirrors §16's shape (numbered subsections,
+  declarative content). Session logs continue from §33 unaffected.
+  Numbering follows the pattern set by §16 landing between §15 and
+  §17 — content sections get sequential numbers in the same stream
+  as session logs.
+- **Drafted directly into the briefing, no `long_term_constraints_
+  drafts.md` working file.** The drafts-file pattern from
+  `meta_goal_drafts.md` and `structural_addendum_drafts.md` exists
+  because those artifacts ship somewhere downstream (DB seed for
+  meta-goals, YAML for prompt addendum) and iteration before commit
+  to the downstream artifact is the discipline. §32 is briefing prose
+  itself; it ships in the briefing, so iteration happens directly in
+  the briefing the same way the §1g rewrite (§18) and the §16
+  parallel-agent design constraints landed.
+- **Scope: full six-subsection sketch in v1.** Considered narrower
+  v1 (database-preservation core only, or DB-preservation +
+  extension surface). Picked the full sketch so the section's shape
+  is visible end-to-end and subsequent iteration can hit prose
+  density per subsection rather than re-architecting the section.
+- **§32.2's three-boundary framing kept.** Considered subordinating
+  the allowlist boundary to the two strict-end boundaries on the
+  argument that its cost magnitude is smaller. Kept the three-way
+  parallel because the allowlist boundary is mechanistically distinct
+  (data file gating planner-tier capability growth, not code touching
+  durable state or recovery) and the section is honest about claiming
+  the *discipline* parallels the strict-ends, not the cost magnitude.
+- **§32.4 hybrid framing over either pure alternative.** Two-category
+  framing alone matches today's mechanistic reality (soft gate and
+  authorization are different mechanisms) but reads as a closed
+  taxonomy. Pure graded-by-cost framing matches DP v2's asymmetric-
+  cost principle more directly but designs against an empty middle of
+  the ladder that doesn't exist today — exactly the over-design §15's
+  "empirical orientation" warns against. Hybrid keeps the
+  concrete categorization and names the underlying continuum the
+  principle generalizes across.
+- **§32.6's `propose_tool` sketch kept despite going a step past
+  §30's "Stage-2+ self-modification" framing.** The sketch is hedged
+  ("the natural shape is...") so it reads as placeholder rather than
+  commitment, and the gate it preserves — "the allowlist itself does
+  not move at runtime without human or designated-supervisor review"
+  — is the load-bearing constraint Stage-2+ work has to honor
+  regardless of which exact action shape ships.
+
+### Open items / next session priorities
+
+§31's open list collapses by one (long-term constraints section is
+now shipped as §32). The remaining two-item list:
+
+1. **`seed_meta_goals.py`** — unchanged from §29 / §30 / §31 item 1.
+   Idempotent INSERT-OR-IGNORE on the v2-settled meta-goal set with
+   the schema migration that drops `'related'` from `goal_edges`'s
+   CHECK constraint and deletes the legacy `env_awareness related
+   SWE-Bench` edge (§14, §19, §24). The relation-agnostic check on
+   live code paths from §31 item 1 stands as the pre-ship gate.
+   This is the last pre-boot gating item.
+2. **Smoke-test boot** — first online run after `seed_meta_goals.py`
+   lands. Carries forward the §29 / §30 / §31 watch list (scout
+   dispatch, drift-flag emission on the four 40+ task SWE-Bench
+   leaves, structural-cycle routing through the flagged-goal path,
+   DAG-shape stats surfacing unbalanced distributions, etc.).
+3. **§19 item 5** stays as written: the ARC 4Help ticket on rate
+   ceilings (§18). §20's vantage-scout shape stays downstream of
+   the smoke-test boot.
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi` (PR open). Session
+  commits: 05239a2 (§32 v1), 8573b69 (§32.4 hybrid reframe), and
+  this commit (§33).
+- Pipeline still OFFLINE. §15's "smoke-test happens once at the end
+  of Stage 1" still stands; `seed_meta_goals.py` remains the last
+  gating piece.
+- ARC, Slurm walltime, model selection unchanged from §14.
+- Production DB unchanged this session — text-only.
+
+### Don't do
+
+- §15's, §17's, §18's, §19's, §20's, §21's, §22's, §23's, §24's,
+  §25's, §26's, §27's, §28's, §29's, §30's, and §31's "Don't do"
+  lists still apply in full.
+- Don't treat §32.2's three-boundary framing as conferring equal
+  cost magnitude. The allowlist boundary inherits the strict-end
+  *discipline* (reviewed code changes, visible in version control,
+  evidence-and-rehearsal schedule) — a bad allowlist addition is
+  still much more recoverable than a bad migration, and the
+  section is explicit about this. Future tightening should keep
+  the discipline-vs-magnitude distinction clear rather than
+  collapsing them.
+- Don't act on §32.6's `propose_tool` sketch as a Stage-1 work
+  item. The §30 design-note framing — tool authoring as a Stage-2+
+  brainstormer-level capability with explicit allowlist-management
+  gating — is the durable bar. The sketch in §32.6 is the shape
+  that bar implies, not a commitment to ship.
+- Don't promote the long-term-constraints section into a separate
+  doc outside the briefing without re-deriving the in-briefing
+  argument for it. The briefing is the durable artifact future
+  Claude sessions read on bring-up; splitting the constraints into
+  a sibling doc risks the constraints being read independently of
+  the design context they constrain.
