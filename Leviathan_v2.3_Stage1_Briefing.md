@@ -3940,8 +3940,17 @@ even when their cognitive-side consumers are being torn out.
 
 ### 32.4 Destructive-operation discipline
 
-Two destructive-op categories with different gating, because the cost
-asymmetry is different.
+Destructive ops are gated proportional to the irreversibility of the
+operation, per DP v2's asymmetric-cost framing: the cheaper the cost
+of being wrong, the lighter the gate; the more irreversible the op,
+the stricter the authorization required. Today this lands as two
+concrete categories with different gating mechanisms — they are the
+two populated points on an irreversibility-cost continuum the
+underlying principle generalizes across. New op shapes that sit
+between today's categories (a large-but-reversible cleanup, a
+partly-rehearsed migration, a destructive op against a table with
+backups but no exercised restore drill) get placed on the continuum
+by cost rather than shoehorned into the existing categories.
 
 **DAG-topology destructive ops (Stage-1, live).** `delete_goal`,
 `merge_goals`, anything that removes goal nodes or edges. Gated by
