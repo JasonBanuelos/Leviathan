@@ -13,12 +13,52 @@ Changes from v2.0:
 
 import json
 import os
+import re
 from enum import Enum
 from typing import Callable, Optional, Any, Literal
 from pydantic import BaseModel, Field
 from openai import OpenAI
 
 from prompt_loader import PromptLoader
+
+
+# =====================================================================
+# JSON Sanitization Helper
+# =====================================================================
+#
+# RFC 8259 forbids raw 0x00–0x1F inside JSON string values — they must be
+# escaped (``\n``, ``\t``, ```` …). The model occasionally emits literal
+# bytes in this range inside string fields (especially when quoting command
+# output or stack traces), which crashes pydantic's model_validate_json with
+# "Invalid control character at …". Stage 0 audit measured ~3.7% of brainstormer
+# steps dying to this. The fix sanitizes *before* parse, not as recovery.
+
+_JSON_CTRL_IN_STRING_RE = re.compile(
+    r'"((?:[^"\\]|\\.)*)"',
+    re.DOTALL,
+)
+
+
+def _sanitize_json_string(json_str: str) -> str:
+    """Strip raw control characters from inside JSON string literals.
+
+    Inside a JSON string literal:
+      * ``\\t`` (0x09), ``\\n`` (0x0A), ``\\r`` (0x0D) are replaced with their
+        escaped two-char form so the model's original meaning survives.
+      * Other 0x00–0x1F bytes are dropped.
+
+    The regex handles escaped quotes (``\\"``) correctly so it does not
+    mis-identify string boundaries. Structural whitespace between tokens is
+    left alone.
+    """
+
+    def _fix(match: "re.Match[str]") -> str:
+        body = match.group(1)
+        body = body.replace("\t", "\\t").replace("\r", "\\r").replace("\n", "\\n")
+        body = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", body)
+        return '"' + body + '"'
+
+    return _JSON_CTRL_IN_STRING_RE.sub(_fix, json_str)
 
 
 # =====================================================================
@@ -501,6 +541,7 @@ class AgentRunner:
         model: Optional[str] = None,
         extra_body: Optional[dict[str, Any]] = None,
         stream: bool = False,
+        heartbeat_callback: Optional[Callable[[str, int], None]] = None,
     ):
         self.role = role
         self.config = prompt_loader.load(role)
@@ -534,6 +575,21 @@ class AgentRunner:
         # multi-step run; appended to per call.
         self.reasoning_history: list[str] = []
         self.model = model or get_model_name()
+        # Watchdog heartbeat hook — invoked at the top of every agent step
+        # so the watchdog's staleness threshold does not fire during a single
+        # long API call. Callback receives (role, step_number); cheap and
+        # never-raise. The run_cognitive.py main loop's iteration-top
+        # heartbeat is too coarse on its own — K2.6 cycles run 60-90 min,
+        # far past the watchdog timeout.
+        self.heartbeat_callback = heartbeat_callback
+
+    def _beat(self, step: int) -> None:
+        if self.heartbeat_callback is None:
+            return
+        try:
+            self.heartbeat_callback(self.role, step)
+        except Exception as e:
+            print(f"      [Heartbeat] non-fatal error: {e}")
 
     # -----------------------------------------------------------------
     # Single-turn (reviewer, consolidator)
@@ -549,6 +605,7 @@ class AgentRunner:
             {"role": "user", "content": user_content},
         ]
 
+        self._beat(1)
         raw_json = self._call_api(messages, response_format)
         # last_reasoning was set inside _call_api; expose it for callers.
         print(f"      [run_single_turn] Got raw response: {raw_json[:300]}")
@@ -687,6 +744,8 @@ class AgentRunner:
             step += 1
             print(f"      [Brainstormer Step {step}/{self.max_steps}]")
 
+            self._beat(step)
+
             if step_callback is not None:
                 try:
                     step_callback(step)
@@ -764,7 +823,9 @@ class AgentRunner:
                     return None, trajectory
 
                 try:
-                    final_output = BrainstormerOutput.model_validate_json(decision_json)
+                    final_output = BrainstormerOutput.model_validate_json(
+                        _sanitize_json_string(decision_json)
+                    )
                     print(f"      [Brainstormer decided]: mode={final_output.mode}")
                     trajectory += f"\nDecision: {decision_json[:300]}"
                     return final_output, trajectory
@@ -811,7 +872,9 @@ class AgentRunner:
             self.reasoning_history.append(self.last_reasoning)
             parsed = self._parse_response(raw_json, BrainstormerAction, messages)
             if parsed and parsed.action == "decide" and parsed.decision:
-                final_output = BrainstormerOutput.model_validate_json(parsed.decision)
+                final_output = BrainstormerOutput.model_validate_json(
+                    _sanitize_json_string(parsed.decision)
+                )
                 print(f"      [Brainstormer decided (forced)]: mode={final_output.mode}")
                 trajectory += f"\n\n--- Forced Decision ---\n{parsed.decision[:300]}"
                 return final_output, trajectory
@@ -1048,6 +1111,8 @@ class AgentRunner:
                 step += 1
                 print(f"      [Scout Step {step}/{self.max_steps}]")
 
+                self._beat(step)
+
                 # Final-step nudge: at the last step we want a finish, not
                 # another tool call that produces no answer.
                 if step == self.max_steps:
@@ -1184,6 +1249,8 @@ class AgentRunner:
         while step < self.max_steps:
             step += 1
             print(f"      [{self.role.capitalize()} Step {step}/{self.max_steps}]")
+
+            self._beat(step)
 
             if hasattr(response_format, '__fields__') and 'action' in response_format.__fields__:
                 if step == self.max_steps - 1:
@@ -1409,7 +1476,7 @@ class AgentRunner:
         messages: list[dict],
     ) -> Optional[BaseModel]:
         try:
-            return response_format.model_validate_json(raw_json)
+            return response_format.model_validate_json(_sanitize_json_string(raw_json))
         except Exception as first_error:
             print(f"      [Format Error]: {first_error}")
 
@@ -1424,7 +1491,7 @@ class AgentRunner:
 
             try:
                 retry_json = self._call_api(recovery_messages, response_format)
-                return response_format.model_validate_json(retry_json)
+                return response_format.model_validate_json(_sanitize_json_string(retry_json))
             except Exception as retry_error:
                 print(f"      [Format Recovery Failed]: {retry_error}")
                 return None

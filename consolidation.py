@@ -382,7 +382,7 @@ class ConsolidationEngine:
             parts.append("=== MESSAGES ===")
             for msg in batch["messages"]:
                 sender = msg.get("sender", "unknown")
-                content = msg.get("content", "")
+                content = msg.get("content") or ""
                 timestamp = msg.get("created_at", "")
                 parts.append(f"[{timestamp}] {sender}: {content}")
 
@@ -410,13 +410,13 @@ class ConsolidationEngine:
         # Extract key terms from the batch
         terms = []
         for msg in batch.get("messages", []):
-            content = msg.get("content", "")
+            content = msg.get("content") or ""
             # Simple extraction: first few words of content
             words = content.split()[:5]
             terms.extend(words)
 
         for task in batch.get("tasks", []):
-            goal = task.get("goal", "")
+            goal = task.get("goal") or ""
             words = goal.split()[:5]
             terms.extend(words)
 

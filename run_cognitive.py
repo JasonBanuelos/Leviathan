@@ -365,6 +365,21 @@ def main():
         env_adapter = MiniSWEEnvAdapter(raw_env)
         readonly_adapter = ReadOnlyEnvAdapter(env_adapter)
 
+        # Per-step heartbeat hook: the watchdog's staleness threshold fires
+        # during single long API calls or full brainstormer cycles (60-90 min
+        # under K2.6, far past the iteration-top heartbeat at line 448).
+        # Writing a heartbeat at the start of every agent step keeps the
+        # watchdog honest. The bumped WATCHDOG_HEARTBEAT_TIMEOUT (900s) is
+        # the belt; this is the suspenders.
+        def _agent_heartbeat(role: str, step: int) -> None:
+            try:
+                db.write_heartbeat(
+                    "cognitive_pipeline",
+                    metadata={"agent": role, "agent_step": step},
+                )
+            except Exception as e:
+                print(f"⚠️  Agent heartbeat error (non-fatal): {e}")
+
         brainstormer = AgentRunner(
             role="brainstormer", prompt_loader=loader,
             tools={
@@ -375,6 +390,7 @@ def main():
                 "read_jason_message": _make_read_jason_tool(db),
             },
             stream=True,
+            heartbeat_callback=_agent_heartbeat,
         )
         # Knowledge-scout dispatch (Stage 1 sub-stage 1e). Installed after
         # construction so the factory can pass the brainstormer's client +
@@ -388,15 +404,18 @@ def main():
             db=db,
             parent_client=brainstormer.client,
             parent_model=brainstormer.model,
+            heartbeat_callback=_agent_heartbeat,
         )
         worker_runner = AgentRunner(
             role="worker", prompt_loader=loader,
             tools={"bash": env_adapter.execute},
             stream=True,
+            heartbeat_callback=_agent_heartbeat,
         )
         reviewer_runner = AgentRunner(
             role="reviewer", prompt_loader=loader,
             stream=True,
+            heartbeat_callback=_agent_heartbeat,
         )
 
         # Consolidation engine
@@ -1339,7 +1358,7 @@ def _make_scout_recall_tool(db):
 SCOUT_FANOUT_CAP = 3
 
 
-def _make_spawn_scouts_tool(loader, readonly_adapter, db, parent_client, parent_model):
+def _make_spawn_scouts_tool(loader, readonly_adapter, db, parent_client, parent_model, heartbeat_callback=None):
     """spawn_scouts dispatcher for the brainstormer.
 
     Each call fans out up to SCOUT_FANOUT_CAP knowledge scouts in parallel
@@ -1376,6 +1395,7 @@ def _make_spawn_scouts_tool(loader, readonly_adapter, db, parent_client, parent_
             client=parent_client,
             model=parent_model,
             stream=True,
+            heartbeat_callback=heartbeat_callback,
         )
         return scout.run_knowledge_scout(question)
 
