@@ -4378,3 +4378,177 @@ as landed:
   audit demonstrated should be repeated on those before relying
   on §4 as gospel.
 
+---
+
+## 35. Current state — end of session 2026-05-18
+
+Mixed-shape session. Started with Jason asking whether a state-machine
+view would help validate the system; pivoted into a first-boot
+robustness review specifically motivated by his expectation of
+"considerable self-modification when it first starts." Two small code
+primitives landed against gaps the review surfaced; the full review
+was persisted as a new cross-cutting section in
+`STAGE_1_FAILURE_AUDIT.md`. §14–§34 remain accurate as historical
+snapshots; this section adds the boot-robustness lens and supersedes
+nothing.
+
+### Code shipped this session
+
+- `run_cognitive.sh` — pre-boot DB snapshot via `sqlite3 .backup`
+  with a `cp` fallback covering `.db` / `-wal` / `-shm`, landing
+  before pipeline launch when a DB exists; skipped on fresh-init
+  with an OK log line. Snapshot path is
+  `${MINI_DB_PATH}.pre-boot.<unix_ts>`. §32.3 names forced backups
+  as Stage-2+, but the first Stage-1 boot is the biggest single
+  migration the DB sees pre-Stage-2; a partial `_run_migrations`
+  failure mid-ALTER is exactly the asymmetric-cost case DP v2
+  calls out. Cheap insurance. (commit `e862de4`)
+- `run_cognitive.py` — `_agent_heartbeat` emits a one-time
+  `✅ Scout heartbeat verified` log the first time a
+  `knowledge_scout` role beats, confirming §30's parent-gap-
+  during-fanout design premise empirically rather than assuming
+  it. Subsequent scout beats stay silent. (commit `e862de4`)
+
+### Audit edits this session
+
+- `STAGE_1_FAILURE_AUDIT.md` Section G — first-boot robustness
+  review. Five subsections:
+  - G.1 — failure-coverage matrix. 20 rows × 9 columns (L1–L8
+    layered defenses + D for data-preservation primitives). ⚠️
+    cells flag A3, structural-cycle cold-start trigger, future
+    1f goal-id race, watchdog-itself-dies. Coverage cells
+    include sanitizer (A1), per-step `_beat` (A2),
+    `claim_heartbeat` + 2h sweep (§25/§27), pre-cycle walltime,
+    Slurm self-resubmit, watchdog 900s restart, rollback (broken
+    pending A3), §32.2 strict-end boundary, and FK/WAL/idempotent-
+    migration/pre-boot-snapshot primitives.
+  - G.2 — blast-radius ring diagram for data preservation
+    specifically. Concentric view: durable record (substrate +
+    durable interface + mutable surface) at center, defenses as
+    outer rings up to ARC operator. Annotates §32.2's strict-end
+    boundary; calls out the planner-read/worker-write asymmetric
+    line at the allowlist.
+  - G.3 — pre-boot checklist (5 items). Status as of `e862de4`:
+    A3 open (Jason-side, dominant lever); pre-stamp
+    `decomposition_status='needed'` deferred to
+    `seed_meta_goals.py`; snapshot + scout heartbeat log shipped;
+    WAL checkpoint retracted.
+  - G.4 — corrections to initial drafting. WAL checkpoint
+    (originally proposed as a real gap) retracted on review —
+    `db.py:115` already sets `wal_autocheckpoint=1000`. A3
+    restated as the largest single lever, not just one of five.
+  - G.5 — what this review did NOT cover (per-failure-mode
+    probabilities, Stage-2+ peer-supervisor, cross-layer
+    interactions). Empirical signal from the smoke-test boot
+    will inform the first real prioritization beyond "A3 is
+    dominant."
+
+### Design decisions this session
+
+- **The matrix-as-coverage-tool framing.** Considered (and
+  rejected) a state-machine view of the system as the primary
+  robustness artifact. The brainstormer's cognitive flow is
+  deliberately not a clean FSM (§1g item 7's hybrid mode
+  mechanics, §28's "posture, not procedure"); formalizing it as
+  one would lie about the design. The substrate-level FSMs that
+  WOULD be useful (decomposition_status lifecycle, main-loop
+  priority router) stayed flagged as worth drawing later; the
+  coverage matrix is the artifact that actually surfaces
+  failure-coverage gaps, and it lands without requiring the
+  brainstormer's cognitive state to be over-formalized.
+- **Cold-start structural-cycle trigger as a real gap.** Even
+  with the §1g construction slice fully shipped (§29),
+  `_attempt_structural_cycle` won't fire until either a goal has
+  `decomposition_status='needed'` stamped or the consolidator
+  emits drift flags (which require 5+ iterations of accumulated
+  state per §31). On a fresh boot, neither holds. Jason's
+  expectation of "considerable self-modification when it first
+  starts" structurally cannot happen automatically without
+  `seed_meta_goals.py` pre-stamping `'needed'` on selected
+  existing goals. Surfaced here; resolution deferred to that
+  script (per §29's "don't ship `seed_meta_goals.py` until 1g
+  item 2 fully landed" + this session's "don't pre-empt the
+  next-session deliverable").
+- **A3 is the dominant pre-boot risk, not just one of five.** A
+  bad rollback into a pre-Stage-0 `~/leviathan_stable` during
+  the first hours of self-modification converts a recoverable
+  error into a forced cliff. §34 already names A3 as the
+  remaining gating piece; G.4 underlines it as the largest
+  single robustness lever rather than a peer of the other four
+  items.
+- **WAL-checkpoint correction.** Initial draft proposed periodic
+  `PRAGMA wal_checkpoint(TRUNCATE)` as a real gap. Audit-during-
+  implementation surfaced `wal_autocheckpoint=1000` in
+  `_get_connection` (`db.py:115`); growth is bounded passively.
+  Retracted with explicit visibility in G.4 so the regenerate-
+  don't-update discipline is preserved.
+- **Persist via audit doc, not the briefing.** The matrix and
+  ring diagram are Stage-1-boot artifacts that will go stale as
+  the architecture evolves; the audit doc is the right home for
+  artifacts with that lifespan. The briefing carries the design
+  intent; the audit carries the as-of-today coverage map. §33's
+  "Don't promote the long-term-constraints section into a
+  separate doc outside the briefing" framing is the opposite
+  case — durable design lives in the briefing, time-bounded
+  audits live in their own files.
+
+### Open items / next session priorities
+
+§34's open list collapses by zero (the boot-robustness review is
+additive, not load-bearing on prior items). The live next-up is
+unchanged from §34:
+
+1. **A3 — refresh `~/leviathan_stable`** (Jason-side, deploy-time).
+   Required before smoke-test boot. Largest single robustness
+   lever per G.4.
+2. **`seed_meta_goals.py`** — last code gating item. Now carries
+   one additional design call: pre-stamp `decomposition_status=
+   'needed'` on selected existing goals (the four 40+ task
+   SWE-Bench leaves per §14, plus existing top-level goals so
+   upward extension fires immediately). Resolves G.1's
+   cold-start trigger gap.
+3. **Smoke-test boot** — first online run after A3 and
+   `seed_meta_goals.py` both land. Carries §34's watch list plus
+   the two new empirical confirmations from this session:
+   pre-boot snapshot lands at the expected path before
+   `_run_migrations` runs, and the `✅ Scout heartbeat verified`
+   line appears the first time a scout dispatches.
+4. **§19 item 5** — ARC 4Help ticket on rate ceilings (§18).
+   §20's vantage-scout shape stays downstream of the smoke-test
+   boot.
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi` (PR open).
+  Session commits: `e862de4` (first-boot robustness code), and
+  this commit (audit Section G + briefing §35).
+- Pipeline still OFFLINE. §15's "smoke-test happens once at the
+  end of Stage 1" still stands; A3 and `seed_meta_goals.py`
+  remain the gating pieces.
+- ARC, Slurm walltime, model selection unchanged from §14.
+- Production DB unchanged this session — code changes are inert
+  until first boot.
+
+### Don't do
+
+- §15's, §17's, §18's, §19's, §20's, §21's, §22's, §23's, §24's,
+  §25's, §26's, §27's, §28's, §29's, §30's, §31's, §33's, and
+  §34's "Don't do" lists still apply in full.
+- Don't reintroduce the periodic `PRAGMA wal_checkpoint(TRUNCATE)`
+  as a perceived gap. G.4 explicitly retracts it because
+  `wal_autocheckpoint=1000` handles bounded growth passively;
+  future-session Claude reading the audit should see the
+  correction and not re-propose it without empirical evidence
+  that the auto-checkpoint is being held back by long-running
+  readers.
+- Don't pre-empt `seed_meta_goals.py`'s design by stamping
+  `decomposition_status='needed'` on goals from a different
+  script or via manual SQL. The pre-stamp decision is part of
+  the seed script's coherent design — what gets stamped, what
+  priorities, what description-text rigor — and lives there.
+- Don't treat the matrix or ring diagram as durable invariants.
+  They are Stage-1-boot artifacts with explicit "regenerate
+  when the substrate moves" framing in G.5; pinning code or
+  briefing prose to specific cell contents would tie them
+  artificially to today's substrate.
+

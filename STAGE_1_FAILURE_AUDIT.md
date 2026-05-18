@@ -274,3 +274,227 @@ Items deliberately NOT in the laptop list:
 - Reviewer crash modes — sampled handler.py exception patterns; no obvious cliff-edge but didn't audit deeply
 
 If any of these become a concern during bring-up, audit them on demand.
+
+---
+
+## Section G — First-boot robustness review (2026-05-18)
+
+*Cross-cutting synthesis added late, after the briefing's §1g construction
+slice (§19 item 2) and consolidator self-data extension (§31) shipped.
+Where Sections A–F enumerate failure modes per-topic, this section
+maps known modes against the layered defenses as a coverage matrix
+and adds a blast-radius view for data preservation specifically.
+Trigger for adding it: Jason's expectation of "considerable self-
+modification when [the system] first starts" — that posture stresses
+recovery and preservation harder than the §15 "smoke-test happens once
+at the end of Stage 1" framing originally assumed. This review surfaced
+five concrete pre-boot concerns; two shipped in commit `e862de4`, one
+falls into `seed_meta_goals.py`, A3 is restated as the dominant
+remaining risk, and the WAL-checkpoint concern was retracted on review
+(see "Corrections" below).*
+
+### G.1 Failure-coverage matrix
+
+Rows: known failure modes. Columns: layered defenses, innermost to
+outermost. Cell marks: ✅ caught, ⚠️ gap or unverified, blank = not
+applicable to this mode.
+
+- **L1** — sanitizer / inline guards (`_sanitize_json_string`,
+  pydantic, recovery retries)
+- **L2** — per-step `_beat` writing `system_heartbeats` (A2, §34)
+- **L3** — `claim_heartbeat` + 2h `reset_stale_decompositions` sweep
+  (§25, §27)
+- **L4** — `_run_brainstormer_cycle` try/except/finally + pre-cycle
+  walltime check (§14 1a.5 item 3, §27)
+- **L5** — Slurm iteration-loop self-resubmit (RESUBMIT_BUFFER,
+  BRAINSTORMER_CYCLE_WALLTIME_BUFFER)
+- **L6** — `watchdog.sh` 900s heartbeat-stale restart (§34 A2 bump)
+- **L7** — `watchdog.sh` 3x-consecutive-crash rollback to
+  `~/leviathan_stable` (currently broken per A3)
+- **L8** — §32.2 strict-end boundary: Jason commits substrate
+  changes; ARC operator as last resort
+- **D** — data-preservation primitives (FK constraints, WAL +
+  `busy_timeout=5000`, idempotent `_run_migrations`, soft gate on
+  destructive DAG ops [design only, ops not exposed in construction
+  slice], `cognitive_run.db.pre-boot.<ts>` snapshot per `e862de4`)
+
+| Failure mode | L1 | L2 | L3 | L4 | L5 | L6 | L7 | L8 | D | Gaps / notes |
+|---|---|---|---|---|---|---|---|---|---|---|
+| F1 control-byte API response | ✅ A1 | | | ✅ retry | | | | | | K2.6 base rate unmeasured; widen sanitizer if new byte shapes appear |
+| Pydantic parse failure (non-F1) | | | | ✅ recovery retry → `'failed'` release | | | | | | `last_reasoning` carries the trace |
+| Brainstormer step exceeds walltime | | | ✅ sweep recovers claim | ✅ pre-cycle bail → `'needed'` | ✅ | | | | | Boundary handoff covered |
+| Pipeline crashes mid-step | | ✅ stale within one step | | | | ✅ restart | | | atomic per-statement writes | In-flight reasoning lost; structural claim ages to sweep |
+| Structural-cycle crash (claim held) | | | ✅ 2h sweep → `'needed'` | | | ✅ | | | | Cycle ID synthesized per `_attempt_structural_cycle` (§27) |
+| Watchdog itself dies | | | | | | | | ⚠️ Jason | | **No automated recovery.** Stage-2+ peer-supervisor (§22) is the design fix |
+| Walltime exhausted mid-cycle (no buffer) | | | ✅ sweep recovers claim | | ✅ resubmit | | | | | Self-resubmit lands on next boot |
+| 3 consecutive crashes | | | | | | | ⚠️ **A3 broken** | | | **Currently dangerous.** A3 is the dominant gating risk |
+| Schema mismatch on rollback | | | | | | | ⚠️ **A3 broken** | | | Same as above |
+| Partial `_run_migrations` failure | | | | | ✅ resubmit re-runs migration | ✅ restart re-runs | ⚠️ rollback fires after 3x (A3 again) | ✅ Jason commits | ✅ pre-boot snapshot (`e862de4`) + idempotent migrations | Snapshot is per-boot insurance against the asymmetric-cost case DP v2 names |
+| Bad DAG mutation (semantic, non-crashing) | | | | | | | | | ✅ soft gate (design only) | **Soft gate not implemented yet.** Construction slice excludes `delete_goal` / `merge_goals` entirely, so safe pre-1g maintenance |
+| Drift-flag false-positive | | | | | | | | | ✅ auto-clear on next pass | §31 `iteration_at_creation` backfill prevents fresh-boot false-flag |
+| Scout-fanout heartbeat gap | | ✅ scout `_beat` keeps `cognitive_pipeline` row fresh | ✅ 2h claim absorbs | | | | | | | First-boot log confirmation added in `e862de4` |
+| Goal-id race (future 1f) | | | ⚠️ JIT `'needed'` set on drift-flagged goal then claim — read-then-write gap | | | | | | | Stage-1 is serial so currently OK; flag for 1f |
+| FK constraint blocks legitimate op | | | | | | | | | ✅ DP working as intended (§23) | Not a failure mode |
+| WAL file unbounded growth | | | | | | | | | ✅ `wal_autocheckpoint=1000` (`db.py:115`) | Initial draft missed this; passive bounding handles it. Explicit periodic `TRUNCATE` is belt-and-suspenders only |
+| `_beat` callback exception | ✅ swallowed at call site | | | ✅ release at cycle end logs | | | | | | §27 already designed for this |
+| Lost claim mid-cycle (stolen by sweep) | | | | ✅ release raises → caught + logged | | | | | | Cycle exits clean per §27 |
+| Bad allowlist addition | | | | | | | | ✅ reviewed code change | | §32.5 asymmetric write/read holds |
+| `seed_meta_goals.py` reruns | | | | | | | | | ✅ INSERT-OR-IGNORE | §24 explicitly idempotent |
+| Structural cycle has no trigger at boot | | | | | | | | | ⚠️ no `'needed'` stamped, drift flags need 5+ iters to age | **Cold-start mismatch with Jason's expectation.** Resolve in `seed_meta_goals.py` by pre-stamping `'needed'` on selected existing goals |
+
+⚠️ clusters as of `e862de4`:
+- A3 (rows "3 consecutive crashes" + "schema mismatch on rollback") —
+  Jason-side fix, sequenced before smoke-test boot.
+- Cold-start structural-cycle trigger — resolve in `seed_meta_goals.py`
+  by pre-stamping `'needed'` on selected existing goals (natural
+  candidates: the four 40+ task SWE-Bench leaves per §14, plus existing
+  top-level goals so upward extension fires immediately).
+- Goal-id race (future 1f) — flagged for the 1f design, not Stage-1.
+- Watchdog-itself-dies — §22 peer-supervisor territory, deliberately
+  out of Stage-1 scope.
+
+### G.2 Blast-radius rings (data preservation)
+
+Concentric view of the substrate. Inner rings hold the durable record;
+each outer ring is a defense or recovery surface. Annotations call out
+what's currently in scope for autonomous modification (per §32.2) and
+what isn't.
+
+```
+                  ┌─────────────────────────────────────────────────┐
+                  │ L8: ARC operator (last resort; OS v2 names this)│
+                  │     ⚠️ explicitly the failure mode to avoid     │
+                  └─────────────────────────────────────────────────┘
+                  ┌─────────────────────────────────────────────────┐
+                  │ L7: Watchdog 3x rollback → ~/leviathan_stable   │
+                  │     ⚠️ A3: stable target pre-Stage-0 — fix      │
+                  │         before smoke-test boot                  │
+                  └─────────────────────────────────────────────────┘
+                  ┌─────────────────────────────────────────────────┐
+                  │ L6: Watchdog 900s restart (heartbeat stale)     │
+                  │     reads system_heartbeats.cognitive_pipeline  │
+                  └─────────────────────────────────────────────────┘
+              ┌───────────────────────────────────────────────────────┐
+              │ L5: Slurm iteration-loop self-resubmit                │
+              │     RESUBMIT_BUFFER 30m, BRAINSTORMER_BUFFER 105m     │
+              └───────────────────────────────────────────────────────┘
+          ┌─────────────────────────────────────────────────────────────┐
+          │ L4: _run_brainstormer_cycle try/except/finally              │
+          │     release_decomposition('satisfied'|'failed'|'needed')    │
+          └─────────────────────────────────────────────────────────────┘
+      ┌─────────────────────────────────────────────────────────────────────┐
+      │ L3: claim_heartbeat (per step) + 2h reset_stale_decompositions sweep│
+      │     covers structural-cycle crash recovery + voluntary relinquish   │
+      └─────────────────────────────────────────────────────────────────────┘
+   ┌───────────────────────────────────────────────────────────────────────────┐
+   │ L2: per-step _beat → system_heartbeats (A2)                               │
+   │     brainstormer / worker / scout / reviewer all beat into the same row   │
+   │     first-boot log confirms scout beats reach cognitive_pipeline row      │
+   └───────────────────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────────────────────┐
+│ L1: F1 sanitizer (A1) + pydantic validation + recovery retries                 │
+└────────────────────────────────────────────────────────────────────────────────┘
+                ┌─────────────────────────────────────────────────┐
+                │ THE DURABLE RECORD                              │
+                │ ┌─────────────────────────────────────────────┐ │
+                │ │ Substrate (out of autonomous scope per §32) │ │
+                │ │ • schema (db.py CREATE TABLE + migrations)  │ │
+                │ │ • recovery chain (watchdog.sh, ctos_setup)  │ │
+                │ │ • READONLY_COMMANDS allowlist (env_adapter) │ │
+                │ │     ↑ planner-read / worker-write gate      │ │
+                │ │ • pre-boot DB snapshot (run_cognitive.sh)   │ │
+                │ └─────────────────────────────────────────────┘ │
+                │ ┌─────────────────────────────────────────────┐ │
+                │ │ Durable interface (forward-compat per §32.3)│ │
+                │ │ • DAG: goals + goal_edges + decomp_status   │ │
+                │ │ • tasks (+ goal_id NOT NULL post-1a)        │ │
+                │ │ • memory_entries (FTS5)                     │ │
+                │ │ • scratchpads (per goal_id)                 │ │
+                │ │ • messages + messages_fts                   │ │
+                │ │ • system_heartbeats, system_state, drift    │ │
+                │ │ ↑ FK constraints, WAL, busy_timeout=5000,   │ │
+                │ │   wal_autocheckpoint=1000                   │ │
+                │ └─────────────────────────────────────────────┘ │
+                │ ┌─────────────────────────────────────────────┐ │
+                │ │ Mutable surface (everyday-end per §32.2)    │ │
+                │ │ • prompts/*.yaml, agents.py, context.py,    │ │
+                │ │   run_cognitive.py, consolidation.py,       │ │
+                │ │   handler.py, env_adapter.py (allowlist     │ │
+                │ │   data is strict; rest is everyday)         │ │
+                │ └─────────────────────────────────────────────┘ │
+                └─────────────────────────────────────────────────┘
+                       ↑                       ↑
+                   Worker tier            Planner tier
+                   (full bash,            (brainstormer + scouts,
+                   authors files)         restricted to allowlist;
+                                          structural mode adds
+                                          mutation tools gated by
+                                          claim, no delete/merge yet)
+```
+
+The boundary §32.2's strict-end keeps autonomous-modification out of:
+the **inner two boxes** (substrate + durable interface). The everyday-
+end (outer box) is in scope. The asymmetric write/read line cuts
+across the substrate's allowlist: workers can author scripts, planners
+can only read them. The pre-boot snapshot lands in the substrate ring
+because it's a recovery primitive on the durable record, not a writable
+runtime surface.
+
+### G.3 Pre-boot checklist (5 items, status as of this commit)
+
+1. **A3** — refresh `~/leviathan_stable` (Jason-side). **Open.**
+   Without it, the rollback layer is worse than absent. Sequence
+   before any smoke-test boot. Largest single robustness lever.
+2. **Pre-stamp `decomposition_status='needed'`** on selected existing
+   goals inside `seed_meta_goals.py`. **Deferred to that script's
+   implementation.** Otherwise the first ~5 hours show no autonomous
+   structural mutation despite the construction-quality slice being
+   ready to run. Mismatch with the "considerable self-modification
+   when it first starts" expectation. Natural candidates: the four
+   40+ task SWE-Bench leaves (§14) plus existing top-level goals so
+   upward extension fires immediately.
+3. **Pre-boot DB snapshot.** **Shipped (`e862de4`).** Cheap insurance
+   against partial `_run_migrations` failure.
+4. **Scout heartbeat empirical confirmation.** **Shipped (`e862de4`).**
+   First-boot log line confirms scouts beat into the watchdog-
+   readable `cognitive_pipeline` row, verifying §30's parent-gap-
+   during-fanout design rather than assuming it.
+5. **Periodic `PRAGMA wal_checkpoint(TRUNCATE)`.** **Retracted.**
+   `db.py:115` already sets `wal_autocheckpoint=1000`; growth is
+   bounded passively. Belt-and-suspenders only if a long-running
+   reader holds checkpoint progress back for extended periods.
+
+### G.4 Corrections to the initial drafting
+
+- Item 5 (periodic WAL checkpoint) was initially proposed as a real
+  gap. Audit-during-implementation surfaced `wal_autocheckpoint=1000`
+  in `_get_connection`; the auto-checkpoint handles bounded growth
+  passively. Retracted; mode added to the matrix as covered rather
+  than gapped.
+- Item 1 (A3) is restated as the **largest** remaining robustness
+  lever, not just one of five. A bad rollback during first-hours
+  self-modification is the case that converts a recoverable error
+  into a forced cliff. §34 already calls A3 out; this section
+  underlines it.
+
+### G.5 What this review did NOT cover
+
+- Per-failure-mode probability estimates. The matrix marks coverage
+  but does not weight cells by likelihood. Empirical signal from
+  the smoke-test boot will inform the first real prioritization
+  beyond "A3 is the dominant lever."
+- Stage-2+ peer-supervisor coverage (§22) — out of Stage-1 scope by
+  design, but worth re-running this matrix once the supervisor
+  shape lands so the watchdog-itself-dies row is no longer
+  ⚠️ Jason.
+- Cross-cutting interactions where two layers both fire (e.g.
+  watchdog restart during a structural cycle whose claim ages out
+  during the restart window). Worth tracing once empirical traces
+  exist; speculation pre-boot risks designing against scenarios
+  that don't happen.
+
+This review is a Stage-1-boot artifact, not a durable invariant. The
+file pointers and layer counts will go stale as the architecture
+evolves; the discipline (enumerate failures, map to layers, look for
+empty cells) regenerates the artifact when the substrate moves.
+
