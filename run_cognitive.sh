@@ -143,6 +143,40 @@ echo "✅ All pre-flight checks passed."
 echo ""
 
 # =====================================================================
+# Pre-boot DB snapshot
+# =====================================================================
+# §32.3 names "forced backups before structural changes" as Stage-2+, but
+# the first boot after Stage-1 schema additions is the biggest single
+# structural change the DB sees pre-Stage-2 — _run_migrations chains
+# multiple ALTER TABLE / CREATE INDEX / backfill statements on every
+# boot, and a partial-failure mid-chain (transient lock, OOM, signal)
+# is the asymmetric-cost case DP v2 calls out. Cheap insurance.
+#
+# sqlite3 .backup produces a consistent single-file snapshot; cp on a
+# WAL-mode DB is unsafe in general but acceptable as a fallback here
+# because no other process is writing yet at this point in boot.
+if [ -f "$MINI_DB_PATH" ]; then
+    SNAP_TS=$(date +%s)
+    SNAP_PATH="${MINI_DB_PATH}.pre-boot.${SNAP_TS}"
+    if command -v sqlite3 >/dev/null 2>&1 && \
+       sqlite3 "$MINI_DB_PATH" ".backup '$SNAP_PATH'" 2>/dev/null; then
+        echo "OK:   pre-boot DB snapshot → $(basename "$SNAP_PATH")"
+    else
+        cp "$MINI_DB_PATH" "$SNAP_PATH" 2>/dev/null
+        [ -f "${MINI_DB_PATH}-wal" ] && cp "${MINI_DB_PATH}-wal" "${SNAP_PATH}-wal" 2>/dev/null
+        [ -f "${MINI_DB_PATH}-shm" ] && cp "${MINI_DB_PATH}-shm" "${SNAP_PATH}-shm" 2>/dev/null
+        if [ -f "$SNAP_PATH" ]; then
+            echo "OK:   pre-boot DB snapshot (file copy fallback) → $(basename "$SNAP_PATH")"
+        else
+            echo "WARN: pre-boot DB snapshot failed (proceeding anyway)"
+        fi
+    fi
+else
+    echo "OK:   no pre-existing DB at $MINI_DB_PATH — fresh init, no snapshot needed"
+fi
+echo ""
+
+# =====================================================================
 # Matrix notification helper (best-effort, won't fail the script)
 # =====================================================================
 send_matrix_msg() {

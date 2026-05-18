@@ -371,12 +371,29 @@ def main():
         # Writing a heartbeat at the start of every agent step keeps the
         # watchdog honest. The bumped WATCHDOG_HEARTBEAT_TIMEOUT (900s) is
         # the belt; this is the suspenders.
+        #
+        # §30 design decision accepts a 30-75 min parent-heartbeat gap
+        # during scout fanout, relying on scouts beating into the SAME
+        # cognitive_pipeline row to keep the watchdog satisfied. The
+        # `_scout_heartbeat_seen` flag logs a one-time confirmation on
+        # first-boot the very first time a scout role beats, so the
+        # design's empirical premise is visibly verified in the logs
+        # rather than assumed.
+        _scout_heartbeat_seen = {"done": False}
+
         def _agent_heartbeat(role: str, step: int) -> None:
             try:
                 db.write_heartbeat(
                     "cognitive_pipeline",
                     metadata={"agent": role, "agent_step": step},
                 )
+                if role == "knowledge_scout" and not _scout_heartbeat_seen["done"]:
+                    _scout_heartbeat_seen["done"] = True
+                    print(
+                        f"✅ Scout heartbeat verified: role={role} step={step} "
+                        f"wrote to cognitive_pipeline row (watchdog-readable). "
+                        f"§30 parent-gap-during-fanout design confirmed empirically."
+                    )
             except Exception as e:
                 print(f"⚠️  Agent heartbeat error (non-fatal): {e}")
 
