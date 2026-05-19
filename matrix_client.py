@@ -17,6 +17,7 @@ import os
 import mimetypes
 import time
 import asyncio
+import logging
 from typing import Optional
 from pathlib import Path
 
@@ -37,6 +38,45 @@ from nio import (
     RoomPutStateResponse,
     RoomPutStateError,
 )
+
+
+class _NioSessionNoiseFilter(logging.Filter):
+    """Drop repeating 'No Olm/Megolm session' records from nio's crypto
+    loggers. They fire on every sync while sessions are being
+    established and grow log files without surfacing anything
+    actionable — when a message we actually receive fails to decrypt,
+    the call site below prints its own ``Failed to decrypt message``."""
+
+    _PATTERNS = (
+        "no olm session",
+        "missing olm session",
+        "no megolm session",
+        "missing megolm session",
+        "no inbound session",
+        "missing inbound session",
+    )
+
+    def filter(self, record):
+        try:
+            msg = record.getMessage().lower()
+        except Exception:
+            return True
+        return not any(p in msg for p in self._PATTERNS)
+
+
+def _install_nio_log_filter():
+    flt = _NioSessionNoiseFilter()
+    # nio's submodules were imported by the `from nio import ...` block
+    # above, so every `nio.*` logger created via
+    # `logging.getLogger(__name__)` already exists in the manager dict.
+    # Attaching at the source logger drops records before they reach any
+    # handler — works regardless of whether logging was configured.
+    for name, lg in list(logging.Logger.manager.loggerDict.items()):
+        if isinstance(lg, logging.Logger) and (name == "nio" or name.startswith("nio.")):
+            lg.addFilter(flt)
+
+
+_install_nio_log_filter()
 
 
 class SimpleMatrixClient:
