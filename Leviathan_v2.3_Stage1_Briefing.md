@@ -4552,3 +4552,67 @@ unchanged from §34:
   briefing prose to specific cell contents would tie them
   artificially to today's substrate.
 
+
+---
+
+## 36. Current state — end of session 2026-05-19
+
+Floating-fix sweep. §8's first item — "missing olm session" log
+noise — landed (commit `0c8f2db`). The second §8 item
+(`link_current_project`) was confirmed already shipped in an
+earlier session: `handler.py:503-507` calls
+`db.update_task_goal(active_root["id"], goal_id)` when the flag is
+set, and `db.update_task_goal` (db.py:642) exists with a docstring
+that explicitly cites the `link_current_project` use case. §8 is
+now empty.
+
+### Code shipped this session
+
+- `matrix_client.py` — `_NioSessionNoiseFilter` (logging.Filter)
+  attached to every `nio.*` logger already present in
+  `logging.Logger.manager.loggerDict` at module load. Drops
+  records whose lowercased message contains any of "no olm
+  session", "missing olm session", "no megolm session", "missing
+  megolm session", "no inbound session", "missing inbound
+  session". Filter sits at the source logger so records are
+  dropped before any handler — works whether or not the host
+  process has configured logging. Smoke-tested locally with
+  fabricated `nio.crypto.olm_machine`/`nio.crypto.sessions`/
+  `nio.client` records: noise dropped, "Decryption failed:
+  malformed payload" and "Olm account loaded from store"
+  preserved. (commit `0c8f2db`)
+
+### Open items / next session priorities
+
+§35's list stands unchanged (A3 stable-checkpoint refresh,
+`seed_meta_goals.py`, smoke-test boot, ARC 4Help ticket). §8 is
+now empty; nothing in this session shifted the gating sequence.
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi` (PR open).
+  Session commits: `0c8f2db` (olm log-noise filter), and this
+  commit (briefing §36).
+- Pipeline still OFFLINE. Filter is inert until the next online
+  run; the smoke-test boot will be the first chance to confirm
+  the noisy log lines actually disappear from
+  `logs/cognitive-*.log`.
+
+### Don't do
+
+- §15's through §35's "Don't do" lists still apply in full.
+- Don't widen the filter patterns to plain "session" or "olm"
+  without re-checking. The lowercased substrings cover the
+  observed spam; expanding to bare "olm" or "session" would
+  swallow legitimate startup/import lines (e.g. "Olm account
+  loaded from store") that should remain visible for triage.
+- Don't move `_install_nio_log_filter()` earlier than the
+  `from nio import ...` block. It relies on nio's submodules
+  having already created their loggers via
+  `getLogger(__name__)`; running first would walk an empty
+  logger tree and silently miss every record.
+- Don't repurpose this filter to suppress unrelated log spam.
+  If new noise appears, add a separate filter rather than
+  stretching this one — keeps the patterns auditable and
+  scoped to a single failure mode.
+
