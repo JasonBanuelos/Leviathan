@@ -580,6 +580,45 @@ class ContextBuilder:
             except Exception:
                 pass
 
+        # -------------------------------------------------------------
+        # 5. Retrieval-path log (pre-boot observable).
+        #    Verifies the §1a tiered goal-lineage retrieval is actually
+        #    narrowing the search, rather than collapsing to global
+        #    fallback every call. Grep-able as `[RetrievalPath]`.
+        #      path='lineage'       — at least one returned entry was in
+        #                             the goal lineage (tier 0).
+        #      path='global_fallback' — lineage was set but no lineage
+        #                             memories surfaced; padded with NULL
+        #                             goal_id entries.
+        #      path='no_lineage'    — no active goal lineage (e.g. the
+        #                             root has no goal_id). All hits read
+        #                             as tier 0 in this case.
+        # -------------------------------------------------------------
+        active_goal_id = root_task.get("goal_id") if root_task else None
+        hits_in_lineage = 0
+        hits_global = 0
+        hits_other = 0
+        for entry in chosen:
+            eg = entry.get("goal_id")
+            if lineage and eg in lineage:
+                hits_in_lineage += 1
+            elif eg is None:
+                hits_global += 1
+            else:
+                hits_other += 1
+        if not lineage:
+            path = "no_lineage"
+        elif hits_in_lineage > 0:
+            path = "lineage"
+        else:
+            path = "global_fallback"
+        print(
+            f"[RetrievalPath] path={path} goal_id={active_goal_id} "
+            f"lineage_size={len(lineage)} hits={len(chosen)} "
+            f"in_lineage={hits_in_lineage} global={hits_global} "
+            f"other={hits_other}"
+        )
+
         return chosen
 
     def _format_goal_context(self, goal_id: str) -> str:

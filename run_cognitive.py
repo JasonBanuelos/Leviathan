@@ -419,8 +419,7 @@ def main():
             loader=loader,
             readonly_adapter=readonly_adapter,
             db=db,
-            parent_client=brainstormer.client,
-            parent_model=brainstormer.model,
+            parent_brainstormer=brainstormer,
             heartbeat_callback=_agent_heartbeat,
         )
         worker_runner = AgentRunner(
@@ -955,6 +954,7 @@ def _run_brainstormer_cycle(
                     description=description,
                     priority=priority,
                     edges=edges or None,
+                    created_by_cycle_id=cycle_id,
                 )
             except Exception as e:
                 return json.dumps({"error": f"{type(e).__name__}: {e}"})
@@ -1007,6 +1007,36 @@ def _run_brainstormer_cycle(
         def step_callback(step_num: int) -> None:
             db.heartbeat_decomposition(claim_goal_id, cycle_id)
 
+    # --- Pre-cycle observables ---
+    # Capture wall-clock start, scratchpad pre-state, and the cycle type
+    # so the post-cycle insert into cycle_summary doesn't have to recompute
+    # them in the finally block (where partial state under exception is
+    # easy to get wrong). Iteration is read off the persistent counter so
+    # cycle_summary joins cleanly with drift_flag_flux across restarts.
+    _cs_start = time.time()
+    if claim_goal_id is not None:
+        _cs_cycle_type = "structural"
+    elif focus_override is not None:
+        _cs_cycle_type = "decomposition"
+    elif unread_messages:
+        _cs_cycle_type = "message_fallback"
+    else:
+        _cs_cycle_type = "assessment"
+    _cs_scratchpad_before = 0
+    if active_goal_id:
+        try:
+            _pad = db.get_scratchpad(active_goal_id)
+            if _pad and _pad.get("content"):
+                _cs_scratchpad_before = len(_pad["content"])
+        except Exception:
+            pass
+    try:
+        _cs_iteration = db.get_main_loop_iteration()
+    except Exception:
+        _cs_iteration = 0
+    _cs_root_task_id = root_task["id"] if root_task else None
+    _cs_error = None
+
     # --- Run brainstormer ---
     user_content = manifest.assemble_user_content()
     bs_output = None
@@ -1020,8 +1050,9 @@ def _run_brainstormer_cycle(
             structural_mode=structural_mode,
             context_manifest=manifest if structural_mode else None,
         )
-    except Exception:
+    except Exception as _e:
         cycle_failed = True
+        _cs_error = f"{type(_e).__name__}: {_e}"[:500]
         raise
     finally:
         # Pop the per-cycle closures so a subsequent no-goal cycle doesn't
@@ -1053,6 +1084,61 @@ def _run_brainstormer_cycle(
                 db.release_decomposition(claim_goal_id, cycle_id, final_status)
             except Exception as e:
                 print(f"⚠️  release_decomposition({final_status}) failed: {e}")
+        else:
+            final_status = None
+
+        # --- Post-cycle observables: insert one row into cycle_summary ---
+        # Best-effort; never raises into the cycle path. Captures both
+        # happy and failure cases (cycle_failed=True still writes a row
+        # with error= populated). Records what brainstormer.cycle_metrics
+        # accumulated during the run (max_pct_80k, steps_used, scout
+        # fanout count, scout confidences) plus the scratchpad delta if
+        # an active goal_id was bound.
+        try:
+            _cs_metrics = getattr(brainstormer, "cycle_metrics", {}) or {}
+            _cs_confs = _cs_metrics.get("scout_confidences") or []
+            _conf_weight = {"high": 3.0, "medium": 2.0, "low": 1.0}
+            if _cs_confs:
+                _avg = sum(_conf_weight.get(c, 0.0) for c in _cs_confs) / (
+                    3.0 * len(_cs_confs)
+                )
+            else:
+                _avg = None
+            _cs_scratchpad_after = 0
+            if active_goal_id:
+                try:
+                    _pad_after = db.get_scratchpad(active_goal_id)
+                    if _pad_after and _pad_after.get("content"):
+                        _cs_scratchpad_after = len(_pad_after["content"])
+                except Exception:
+                    pass
+            _cs_scratchpad_delta = (
+                _cs_scratchpad_after - _cs_scratchpad_before
+                if active_goal_id else None
+            )
+            _cs_mode = (
+                getattr(bs_output, "mode", None) if bs_output is not None else None
+            )
+            db.insert_cycle_summary(
+                iteration=_cs_iteration,
+                cycle_type=_cs_cycle_type,
+                goal_id=(claim_goal_id if claim_goal_id is not None
+                         else active_goal_id),
+                cycle_id=cycle_id,
+                root_task_id=_cs_root_task_id,
+                wall_seconds=time.time() - _cs_start,
+                steps_used=_cs_metrics.get("steps_used"),
+                max_pct_80k=_cs_metrics.get("max_pct_80k"),
+                spawn_scouts_count=_cs_metrics.get("spawn_scouts_count", 0),
+                scout_avg_confidence=_avg,
+                terminal_status=final_status if claim_goal_id else None,
+                scratchpad_delta_chars=_cs_scratchpad_delta,
+                mode=_cs_mode,
+                error=_cs_error,
+            )
+        except Exception as _csx:
+            print(f"⚠️  cycle_summary insert failed (non-fatal): "
+                  f"{type(_csx).__name__}: {_csx}")
 
     if bs_output is None:
         print("⚠️  Brainstormer returned None.")
@@ -1375,7 +1461,7 @@ def _make_scout_recall_tool(db):
 SCOUT_FANOUT_CAP = 3
 
 
-def _make_spawn_scouts_tool(loader, readonly_adapter, db, parent_client, parent_model, heartbeat_callback=None):
+def _make_spawn_scouts_tool(loader, readonly_adapter, db, parent_brainstormer, heartbeat_callback=None):
     """spawn_scouts dispatcher for the brainstormer.
 
     Each call fans out up to SCOUT_FANOUT_CAP knowledge scouts in parallel
@@ -1384,6 +1470,13 @@ def _make_spawn_scouts_tool(loader, readonly_adapter, db, parent_client, parent_
     §7 sub-stage 1e + §16.3). Scouts run with a narrow toolkit
     (bash_readonly + database_query + a stateless recall) — no scratchpad,
     no goal mutation, no matrix_send, no decide-mode dispatch.
+
+    The factory takes `parent_brainstormer` so the dispatcher can record
+    per-cycle scout metrics on its `cycle_metrics` dict — fanout count
+    and per-scout confidences — for the cycle_summary row the wrapper
+    writes after the cycle. The client and model are read off the
+    brainstormer at construction time (shared with the parent so the SDK
+    is thread-safe under httpx).
 
     Threading note: each scout gets its OWN AgentRunner instance (mutable
     `reasoning_history` etc. — sharing across threads would corrupt
@@ -1396,6 +1489,8 @@ def _make_spawn_scouts_tool(loader, readonly_adapter, db, parent_client, parent_
     import concurrent.futures
     import json
 
+    parent_client = parent_brainstormer.client
+    parent_model = parent_brainstormer.model
     scout_recall = _make_scout_recall_tool(db)
     scout_db_query = _make_db_query_tool(db)
 
@@ -1454,6 +1549,23 @@ def _make_spawn_scouts_tool(loader, readonly_adapter, db, parent_client, parent_
                         steps_used=0,
                         failure_mode="exception",
                     )
+
+        # Record per-cycle observables on the parent brainstormer's
+        # cycle_metrics dict. The wrapper reads this after the cycle to
+        # populate cycle_summary. Best-effort; never raises into the
+        # brainstormer's tool dispatch path.
+        try:
+            metrics = getattr(parent_brainstormer, "cycle_metrics", None)
+            if isinstance(metrics, dict):
+                metrics["spawn_scouts_count"] = (
+                    metrics.get("spawn_scouts_count", 0) + 1
+                )
+                confs = metrics.setdefault("scout_confidences", [])
+                for r in reports:
+                    if r is not None and getattr(r, "confidence", None):
+                        confs.append(r.confidence)
+        except Exception as e:
+            print(f"⚠️  scout cycle_metrics record failed (non-fatal): {e}")
 
         # Aggregate into one observation. Soft-return discipline: failed
         # scouts appear in the same `reports` list with confidence='low'

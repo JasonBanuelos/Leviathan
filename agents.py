@@ -574,6 +574,19 @@ class AgentRunner:
         # (brainstormer, worker). Reset at the start of each
         # multi-step run; appended to per call.
         self.reasoning_history: list[str] = []
+        # Per-cycle observable accumulator. The brainstormer cycle wrapper
+        # (run_cognitive._run_brainstormer_cycle) reads this after each
+        # cycle to populate cycle_summary. Reset at the top of
+        # run_brainstormer; mutated by _call_api (max_pct_80k_seen) and
+        # by tool factories that want to surface their use to the cycle
+        # summary (spawn_scouts records fanout count + per-scout
+        # confidences). Safe to leave as-is for runs that don't read it.
+        self.cycle_metrics: dict = {
+            "max_pct_80k": 0.0,
+            "steps_used": 0,
+            "spawn_scouts_count": 0,
+            "scout_confidences": [],
+        }
         self.model = model or get_model_name()
         # Watchdog heartbeat hook — invoked at the top of every agent step
         # so the watchdog's staleness threshold does not fire during a single
@@ -738,11 +751,20 @@ class AgentRunner:
         # appended after the API call. Caller can read
         # self.reasoning_history after the run completes.
         self.reasoning_history = []
+        # Reset per-cycle observables. The caller reads self.cycle_metrics
+        # after run_brainstormer returns to populate cycle_summary.
+        self.cycle_metrics = {
+            "max_pct_80k": 0.0,
+            "steps_used": 0,
+            "spawn_scouts_count": 0,
+            "scout_confidences": [],
+        }
         step = 0
 
         while step < self.max_steps:
             step += 1
             print(f"      [Brainstormer Step {step}/{self.max_steps}]")
+            self.cycle_metrics["steps_used"] = step
 
             self._beat(step)
 
@@ -1331,6 +1353,15 @@ class AgentRunner:
             f"[PromptSize] chars={prompt_chars} est_tokens={est_tokens} "
             f"pct_80k={pct_80k:.1f}% msgs={len(messages)}"
         )
+        # Track the cycle's peak prompt size for cycle_summary.
+        # cycle_metrics is initialized in __init__ and reset by
+        # run_brainstormer; this update is safe in all roles even though
+        # the field is read mostly for brainstormer cycles.
+        try:
+            if pct_80k > self.cycle_metrics.get("max_pct_80k", 0.0):
+                self.cycle_metrics["max_pct_80k"] = pct_80k
+        except Exception:
+            pass
 
         # Reset per-call reasoning capture; will be populated below.
         self.last_reasoning = ""

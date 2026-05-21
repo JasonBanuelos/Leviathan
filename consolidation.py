@@ -98,11 +98,30 @@ class ConsolidationEngine:
         # the next structural cycle. Non-fatal on error; partial state is
         # fine because everything re-derives from the goals/tasks tables.
         try:
-            emitted, cleared = self._emit_drift_flags()
-            if emitted or cleared:
+            emitted, cleared, re_emitted = self._emit_drift_flags()
+            if emitted or cleared or re_emitted:
                 did_work = True
                 print(f"🚩 Drift flags: +{emitted} emitted, "
-                      f"-{cleared} cleared.")
+                      f"-{cleared} cleared, ↻{re_emitted} re-fired.")
+            # Persist per-pass flux to drift_flag_flux for post-boot
+            # inspection. Re-fires climbing without state change is the
+            # "recognized but not repaired" signal for the deferred-1g
+            # maintenance ops gap. Best-effort; iteration counter falls
+            # back to 0 if the read fails.
+            try:
+                cur_iter = self.db.get_main_loop_iteration()
+            except Exception:
+                cur_iter = 0
+            try:
+                self.db.insert_drift_flag_flux(
+                    iteration=cur_iter,
+                    emitted=emitted,
+                    cleared=cleared,
+                    re_emitted=re_emitted,
+                )
+            except Exception as e:
+                print(f"⚠️  drift_flag_flux insert error (non-fatal): "
+                      f"{type(e).__name__}: {e}")
         except Exception as e:
             print(f"⚠️  Drift-flag emission error (non-fatal): {type(e).__name__}: {e}")
             traceback.print_exc()
@@ -214,7 +233,7 @@ class ConsolidationEngine:
                 traceback.print_exc()
         return distilled
 
-    def _emit_drift_flags(self) -> tuple[int, int]:
+    def _emit_drift_flags(self) -> tuple[int, int, int]:
         """Refresh per-goal drift state and emit/clear aspirational-orphan
         and stalled-subtree flags per §1g item 5.
 
@@ -227,13 +246,17 @@ class ConsolidationEngine:
              conditions hold; flags whose conditions stopped holding are
              cleared so the brainstormer never sees stale signals.
 
-        Returns (emitted_new, cleared) counts for logging. Re-emitting an
-        existing flag is not counted as "emitted" — only first emission.
+        Returns (emitted_new, cleared, re_emitted). re_emitted is the
+        count of flags that already existed and were refreshed because
+        the condition still holds — the recognized-but-not-repaired
+        signal. The construction-quality slice can detect more failure
+        modes (merge / delete / repriotize) than it can act on; climbing
+        re_emitted counts surface those gaps as a visible number.
         """
         current_iter = self.db.get_main_loop_iteration()
         goals = self.db.get_all_active_goals_with_drift_state()
         if not goals:
-            return 0, 0
+            return 0, 0, 0
 
         # Existing flags keyed by (goal_id, flag_type) so we can detect
         # which need clearing this pass.
@@ -243,6 +266,7 @@ class ConsolidationEngine:
 
         emitted_new = 0
         cleared = 0
+        re_emitted = 0
 
         for g in goals:
             gid = g["id"]
@@ -302,6 +326,8 @@ class ConsolidationEngine:
                 )
                 if self.db.upsert_drift_flag(gid, "aspirational_orphan", reason):
                     emitted_new += 1
+                else:
+                    re_emitted += 1
             elif orphan_key in existing:
                 if self.db.clear_drift_flag(gid, "aspirational_orphan"):
                     cleared += 1
@@ -332,6 +358,8 @@ class ConsolidationEngine:
                 )
                 if self.db.upsert_drift_flag(gid, "stalled_subtree", reason):
                     emitted_new += 1
+                else:
+                    re_emitted += 1
             elif stalled_key in existing:
                 if self.db.clear_drift_flag(gid, "stalled_subtree"):
                     cleared += 1
@@ -347,7 +375,7 @@ class ConsolidationEngine:
                 if self.db.clear_drift_flag(gid, flag_type):
                     cleared += 1
 
-        return emitted_new, cleared
+        return emitted_new, cleared, re_emitted
 
     def _build_scratchpad_distillation_prompt(
         self, goal_id: str, description: str, content: str

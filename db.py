@@ -166,6 +166,12 @@ class MiniDatabase:
             iteration_at_creation INT DEFAULT NULL,
             last_descendant_activity_at TIMESTAMP DEFAULT NULL,
             last_descendant_activity_iteration INT DEFAULT NULL,
+            -- Pre-boot observables: stamps the cycle_id of the structural
+            -- cycle whose set_goal call produced this row. NULL on goals
+            -- created outside a structural cycle (manual seeding, the
+            -- decide-mode set_goal handler, etc.). Lets the operator query
+            -- "show me everything cycle X created" with one WHERE clause.
+            created_by_cycle_id TEXT DEFAULT NULL,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
@@ -320,6 +326,72 @@ class MiniDatabase:
         CREATE INDEX IF NOT EXISTS idx_agent_context_logs_task_id ON agent_context_logs(task_id);
         CREATE INDEX IF NOT EXISTS idx_agent_context_logs_timestamp ON agent_context_logs(timestamp);
 
+        -- =================================================================
+        -- PRE-BOOT OBSERVABLES (Stage 1, ahead of smoke-test boot)
+        -- =================================================================
+        -- One row per dispatched brainstormer cycle. Captures the
+        -- "is the substrate producing useful work" signal that §35.G's
+        -- substrate-correctness watch list doesn't cover. Append-only;
+        -- grep-able by iteration / cycle_type / goal_id.
+        --
+        --   cycle_type ∈ {'structural', 'decomposition', 'message_fallback',
+        --                 'assessment'} — derived from _run_brainstormer_cycle's
+        --                 invocation shape (claim_goal_id / focus_override /
+        --                 unread_messages / root_task).
+        --   goal_id / cycle_id are non-null for structural cycles only.
+        --   max_pct_80k is the highest prompt-size % the brainstormer hit
+        --     during the cycle (against the §16.2 80K soft cap). Lets the
+        --     wind-down nudge be validated empirically.
+        --   spawn_scouts_count / scout_avg_confidence track the §1e
+        --     primitive's actual use vs. inline bash.
+        --   scratchpad_delta_chars is signed (post - pre); positive means
+        --     the pad grew, negative means the brainstormer rewrote it
+        --     shorter (distillation succeeding), 0 means no edit.
+        --   terminal_status is the structural-cycle release status
+        --     (§19 item 2 piece 3: satisfied / failed / needed).
+        --   mode is bs_output.mode for non-structural cycles.
+        CREATE TABLE IF NOT EXISTS cycle_summary (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            iteration INT NOT NULL,
+            cycle_type TEXT NOT NULL,
+            goal_id TEXT,
+            cycle_id TEXT,
+            root_task_id TEXT,
+            wall_seconds REAL,
+            steps_used INT,
+            max_pct_80k REAL,
+            spawn_scouts_count INT NOT NULL DEFAULT 0,
+            scout_avg_confidence REAL,
+            terminal_status TEXT,
+            scratchpad_delta_chars INT,
+            mode TEXT,
+            error TEXT,
+            started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_cycle_summary_iteration
+            ON cycle_summary(iteration);
+        CREATE INDEX IF NOT EXISTS idx_cycle_summary_started_at
+            ON cycle_summary(started_at);
+        CREATE INDEX IF NOT EXISTS idx_cycle_summary_goal_id
+            ON cycle_summary(goal_id) WHERE goal_id IS NOT NULL;
+
+        -- Per-consolidation-pass drift-flag flux. The construction-quality
+        -- slice can detect more failure modes than it can repair (merge,
+        -- delete, repriotize all live in deferred 1g maintenance); the
+        -- recognized-but-not-repaired pattern shows up here as re_emitted
+        -- counts climbing without state change. emitted / cleared mirror
+        -- the existing _emit_drift_flags log line; re_emitted is new.
+        CREATE TABLE IF NOT EXISTS drift_flag_flux (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            iteration INT NOT NULL,
+            emitted INT NOT NULL DEFAULT 0,
+            cleared INT NOT NULL DEFAULT 0,
+            re_emitted INT NOT NULL DEFAULT 0,
+            at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_drift_flag_flux_iteration
+            ON drift_flag_flux(iteration);
+
         -- Seed consolidation state if empty
         INSERT OR IGNORE INTO consolidation_state (id) VALUES (1);
 
@@ -462,6 +534,9 @@ class MiniDatabase:
                 "iteration_at_creation": "ALTER TABLE goals ADD COLUMN iteration_at_creation INT DEFAULT NULL",
                 "last_descendant_activity_at": "ALTER TABLE goals ADD COLUMN last_descendant_activity_at TIMESTAMP DEFAULT NULL",
                 "last_descendant_activity_iteration": "ALTER TABLE goals ADD COLUMN last_descendant_activity_iteration INT DEFAULT NULL",
+                # Pre-boot observable: cycle_id provenance on goals created
+                # inside a structural cycle. NULL for everything else.
+                "created_by_cycle_id": "ALTER TABLE goals ADD COLUMN created_by_cycle_id TEXT DEFAULT NULL",
             }
             for col, sql in goal_migrations.items():
                 if col not in goal_columns:
@@ -1184,6 +1259,7 @@ class MiniDatabase:
         description: str,
         priority: int = 0,
         edges: Optional[list[dict]] = None,
+        created_by_cycle_id: Optional[str] = None,
     ) -> dict:
         """Create a goal node and optionally add edges.
 
@@ -1192,20 +1268,29 @@ class MiniDatabase:
             description: What this goal represents
             priority: Higher = more important (default 0)
             edges: List of {"to_goal": "id", "relation": "contributes_to|requires|related"}
+            created_by_cycle_id: Optional cycle_id provenance stamp; set by
+                the structural-cycle set_goal tool so post-boot inspection
+                can query "show me everything cycle X created" with one
+                WHERE clause. NULL for everything else.
         """
         # iteration_at_creation is stamped from system_state.main_loop_iteration
         # so the consolidator's drift detector (§1g item 5) can compute
         # cycles_since_creation later. NULL is tolerated downstream.
         with self._get_connection() as conn:
             conn.execute(
-                """INSERT INTO goals (id, description, priority, iteration_at_creation)
+                """INSERT INTO goals (id, description, priority,
+                                       iteration_at_creation, created_by_cycle_id)
                    VALUES (?, ?, ?,
                        (SELECT CAST(value AS INTEGER) FROM system_state
-                        WHERE key = 'main_loop_iteration'))""",
-                (goal_id, description, priority)
+                        WHERE key = 'main_loop_iteration'),
+                       ?)""",
+                (goal_id, description, priority, created_by_cycle_id)
             )
             conn.commit()
-        print(f"[DB] Created goal {goal_id}: {description[:60]}")
+        if created_by_cycle_id:
+            print(f"[DB] Created goal {goal_id} (cycle {created_by_cycle_id}): {description[:60]}")
+        else:
+            print(f"[DB] Created goal {goal_id}: {description[:60]}")
 
         if edges:
             for edge in edges:
@@ -1886,6 +1971,67 @@ class MiniDatabase:
                 """
             )
             return [dict(row) for row in cur.fetchall()]
+
+    # =====================================================================
+    # PRE-BOOT OBSERVABLES (Stage 1, ahead of smoke-test boot)
+    # =====================================================================
+    # Per-cycle and per-consolidation-pass summary rows. The construction-
+    # quality slice ships substrate that we need observables on to read
+    # whether it's actually producing useful work vs. just running. Cheap
+    # inserts; designed to be safe under any cycle outcome (failure paths
+    # still record a row with error / partial fields).
+
+    def insert_cycle_summary(
+        self,
+        iteration: int,
+        cycle_type: str,
+        goal_id: Optional[str] = None,
+        cycle_id: Optional[str] = None,
+        root_task_id: Optional[str] = None,
+        wall_seconds: Optional[float] = None,
+        steps_used: Optional[int] = None,
+        max_pct_80k: Optional[float] = None,
+        spawn_scouts_count: int = 0,
+        scout_avg_confidence: Optional[float] = None,
+        terminal_status: Optional[str] = None,
+        scratchpad_delta_chars: Optional[int] = None,
+        mode: Optional[str] = None,
+        error: Optional[str] = None,
+    ) -> None:
+        """Append one row to cycle_summary. Safe on any cycle outcome."""
+        with self._get_connection() as conn:
+            conn.execute(
+                """INSERT INTO cycle_summary
+                   (iteration, cycle_type, goal_id, cycle_id, root_task_id,
+                    wall_seconds, steps_used, max_pct_80k,
+                    spawn_scouts_count, scout_avg_confidence,
+                    terminal_status, scratchpad_delta_chars, mode, error)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    iteration, cycle_type, goal_id, cycle_id, root_task_id,
+                    wall_seconds, steps_used, max_pct_80k,
+                    spawn_scouts_count, scout_avg_confidence,
+                    terminal_status, scratchpad_delta_chars, mode, error,
+                ),
+            )
+            conn.commit()
+
+    def insert_drift_flag_flux(
+        self,
+        iteration: int,
+        emitted: int,
+        cleared: int,
+        re_emitted: int,
+    ) -> None:
+        """Append one row to drift_flag_flux. Called per consolidation pass."""
+        with self._get_connection() as conn:
+            conn.execute(
+                """INSERT INTO drift_flag_flux
+                   (iteration, emitted, cleared, re_emitted)
+                   VALUES (?, ?, ?, ?)""",
+                (iteration, emitted, cleared, re_emitted),
+            )
+            conn.commit()
 
     # =====================================================================
     # DAG-SHAPE STATS (Stage 1 §1g item 5 — Option 2 add)
