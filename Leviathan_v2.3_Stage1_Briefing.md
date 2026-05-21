@@ -4900,3 +4900,352 @@ the smoke-test boot:
   needs cycle observables should read `cycle_summary` rows, not
   the runner's transient dict.
 
+---
+
+## 38. Deferred-gap registry
+
+This section names architectural gaps the design has recognized and
+chosen not to close under Stage-1 work, alongside the post-boot
+observables that would say the deferral was wrong. It is different
+from §32 (durable construction-time constraints) and from per-session
+"Don't do" lists (session-scoped). The registry's specific function
+is to make deliberate deferrals legible to future sessions: "we
+considered this, we chose not to do it, here is the signal that would
+change the choice." Numbering mirrors the §16 / §32 interleaved-
+content shape; session logs continue from §39.
+
+### 38.1 What the registry is and is not
+
+Each entry names a gap, gives the reasoning for deferring, lists
+concrete observables in the §37 `cycle_summary` / `drift_flag_flux`
+substrate that would say the gap is biting, and points at the
+response ladder. The §37 pre-boot observables were partly motivated
+by this section's existence — without them, "the gap is biting"
+would be a vibes argument; with them, it is a SQL query.
+
+The registry is open-ended. New gaps surface and get added as Stage-1
+sessions discover them. Entries graduate out when their response
+lands (the gap got closed) or stay indefinitely (the deferral was
+correct after empirical signal). Either case is recorded so the
+deferral does not get forgotten and silently re-debated.
+
+The registry is not a TODO list. Gaps in it are deliberate, and the
+right default action is to leave them alone until the named
+observable trips. Treating the registry as a backlog inverts the
+discipline it was built to enforce.
+
+### 38.2 The recognize-act gap within a structural cycle
+
+**The gap.** A structural cycle (§19 item 2) can mutate the goal
+DAG, read code via `bash_readonly`, query the DB, recall memory, and
+fan out scouts — but it cannot dispatch a worker. If a decomposition
+decision depends on "actually try X and see what happens," the loop
+is: structural cycle → release as `'needed'` → next iteration's
+task-planning cycle finds the goal → worker runs → eventually a
+future structural cycle observes the result. At K2.6's 5-15
+min/call, several main-loop iterations of latency before the
+brainstormer can act on the experiment's outcome.
+
+**Why deferred.** Three reasons. (1) Structural decomposition
+shouldn't *require* execution; if it does, the decision is at the
+wrong granularity and the right move is to make the experiment a
+child goal whose outcome the next structural cycle observes — the
+slow loop is the cost of clean separation. (2) Scouts already cover
+the read-only-execution case; the genuine gap is write-execution,
+which is a smaller surface than the framing initially suggested. (3)
+Letting structural cycles dispatch workers directly is a significant
+blast-radius expansion that the §32.2 strict-end discipline argues
+against without empirical evidence the slow loop is producing actively
+broken decompositions.
+
+**Observables that would say the gap is biting.** Two SQL queries
+against `cycle_summary`:
+
+```sql
+-- Cycles that terminate 'needed' with no scratchpad progress —
+-- "I needed information I couldn't get, so I punted."
+SELECT goal_id, COUNT(*) AS punts FROM cycle_summary
+WHERE cycle_type = 'structural'
+  AND terminal_status = 'needed'
+  AND (scratchpad_delta_chars IS NULL OR scratchpad_delta_chars = 0)
+GROUP BY goal_id HAVING punts >= 2;
+
+-- Goals that took multiple structural cycles before resolving —
+-- "the same goal cycling through claim → handoff → claim again."
+SELECT goal_id, COUNT(*) AS cycles, MAX(terminal_status) AS last_status
+FROM cycle_summary WHERE cycle_type = 'structural'
+GROUP BY goal_id HAVING cycles >= 3;
+```
+
+Threshold for revisiting: a non-trivial fraction of structural cycles
+(>20% across the first 72h, or any single goal cycling 3+ times
+without producing forward DAG progress) lands a meaningful punt
+pattern. Below that threshold, the slow loop is the design and the
+data should not be over-read.
+
+**Response ladder if signal lands.** Three options ordered by
+cost / blast-radius:
+
+1. **Scratchpad-as-cross-cycle-baton convention** (cheapest;
+   no code). The structural-mode addendum gains a sentence
+   instructing the brainstormer to write "blocked on outcome of
+   `<goal_id>`" as a structured scratchpad note when it punts. The
+   next structural cycle on the same goal reads the note and resumes
+   from where the previous left off rather than redoing the
+   recognition pass. Cost: one wording-pass session. Closes the
+   information-loss-across-cycles half of the gap.
+2. **Experiment-scout primitive**. A second scout YAML role with a
+   slightly elevated toolkit — specific allowlisted commands beyond
+   the readonly set, still bounded steps and distilled report, still
+   no DAG mutation. Cost: one design + implementation session.
+   Closes the within-cycle-information-gathering half. Pairs
+   naturally with the §20 vantage-scout shape design intent.
+3. **Structural cycles dispatch single experiments directly**.
+   Significant blast-radius expansion. Not a Stage-1 move under any
+   signal short of "the slow loop is producing actively broken
+   decompositions, not just slow ones."
+
+### 38.3 The diffuse-mode gap between focused work
+
+**The gap.** Per §15's late-session additions: the system is good at
+focused-mode cognition with strong continuity (scratchpad + DAG +
+scout primitive) but lacks shape for sustained, exploratory,
+output-free thinking — the kind of cognition that wanders without a
+target, runs in the gaps between focused work, and produces only
+internal state shifts. The §15 framing called this "a real
+architectural gap, not a feature gap." Vantage-shaped scouts (§20)
+approximate one slice but are themselves Stage-2+. Stage 1 has no
+diffuse-mode substrate.
+
+**Why deferred.** Three reasons. (1) §20's typed-queue + freshness-
+topics design is the named Stage-2+ direction; building diffuse-mode
+substrate under Stage-1 framing risks getting it wrong and having to
+redo the work when §20's full design lands. (2) The cheap options
+(idle-cycle self-reflection, "wander mode" addendum) all carry the
+over-watching-attractor risk §20 explicitly warns against — system
+spending continuous rate-budget on cycles that produce no structured
+output is exactly the failure mode. (3) The Matrix conversation
+channel is the cheap on-demand fallback for diffuse-mode-shaped
+questions Jason wants answers to ("what have you been thinking
+about?") — answered by a normal task-planning cycle using existing
+capabilities (recall, database_query, search_jason_messages,
+full-DAG render). Doesn't close the gap-between-focused-work framing
+but covers the user-facing question without new architecture.
+
+**Observables that would say the gap is biting.** Three signals, two
+queryable and one only Jason can call:
+
+```sql
+-- Burn-through-then-idle: structural-cycle rate across the first
+-- 72h. A high early rate followed by a flat zero says the system
+-- is finishing its recognize-and-work backlog and has nowhere to
+-- direct cognitive effort.
+SELECT date(started_at) AS day, COUNT(*) AS structural_cycles
+FROM cycle_summary
+WHERE cycle_type = 'structural'
+GROUP BY day ORDER BY day;
+
+-- High deliberation, low retention: cycles where the brainstormer
+-- ran near the step limit but materially didn't edit the
+-- scratchpad. Suggests diffuse-mode work happening but not retained.
+SELECT goal_id, steps_used, scratchpad_delta_chars
+FROM cycle_summary
+WHERE cycle_type = 'structural'
+  AND steps_used >= 10
+  AND ABS(COALESCE(scratchpad_delta_chars, 0)) < 100;
+```
+
+Third signal: at the §37 24h / 72h manual checkpoints, Jason asks
+the system "what have you been thinking about" and the answer is
+notably thin. Subjective; only Jason can make this call.
+
+Threshold for revisiting: burn-through-then-idle visible by day 5
+post-boot, OR repeated high-deliberation-low-retention across goals,
+OR Jason notes the third signal at the 72h checkpoint. Any one of
+the three lands meaningful signal.
+
+**Response ladder if signal lands.** Two options:
+
+1. **Document long-idle stretches as expected, not as a failure**
+   (Stage-1 default; cost zero). The honest stance is that
+   post-initial-construction idleness is correct given Stage-1
+   substrate. The first response if the burn-through-then-idle
+   signal lands is to verify this stance against the user-facing
+   experience — Jason still finding the system useful via Matrix
+   conversation suggests the idle is fine; Jason finding the system
+   unresponsive on his cadence suggests it is not.
+2. **Ship vantage-shaped scouts** (the §20 design intent
+   instantiated as a slice). Question templates for
+   analogy / disruption / prior-art-from-non-technical-vantage,
+   dispatched from the brainstormer like knowledge scouts but with
+   a different shape and integration discipline. Cost: one design
+   + implementation session, scoped to a slice of §20 — not the
+   full typed-queue redesign. This is the option to reach for if
+   signal lands and Option 1's reframing does not hold.
+
+The full Stage-2+ §20 design (typed queues, event-driven
+freshness, posture parallelism) stays out of the Stage-1 response
+ladder. Reaching for it under post-boot signal would still be
+premature; the §20 design itself names empirical evidence as the
+gate for that work.
+
+### 38.4 Response ladder discipline (cross-cutting)
+
+For each deferred gap in the registry, the response ladder is
+ordered by cost and blast-radius. The discipline:
+
+- **Try the cheapest option first**, even when the signal looks
+  strong. A wording-pass that does not work falsifies cheaply; a
+  scope-elevated tool primitive that does not work is expensive
+  to roll back.
+- **Empirical signal gates each rung.** Climbing from option N to
+  option N+1 requires evidence the previous option did not absorb
+  the gap, not "we tried it for a while and want to try something
+  else." The §15 empirical-orientation rule applies.
+- **Document the response on the gap entry.** If Option 1 lands,
+  the registry entry gets updated to say "Option 1 shipped on
+  date X, current state: gap absorbed / gap partially absorbed /
+  gap not absorbed and Option 2 now under consideration." That
+  way the next session reading the registry sees what's been
+  tried.
+- **Graduating an entry out** happens when the gap is closed
+  cleanly (response shipped + observable shows the gap closed) or
+  when post-boot evidence shows the gap was a false concern. Both
+  outcomes are recorded; the entry doesn't just disappear.
+
+---
+
+## 39. Current state — end of session 2026-05-21 (late)
+
+Mixed-shape session. Started after the §37 pre-boot observables
+shipped (commit `09d9223`) with Jason returning to the open list of
+recognized-but-not-acted-on concerns from earlier in the
+conversation. Two text-only artifacts landed and one durable
+briefing section: the self-knowledge memory drafts, the §38
+deferred-gap registry, and this session log. No code changes;
+substrate-only work that pairs with §37's observables to make
+post-boot reading legible.
+
+### Briefing edits this session
+
+- **§38 v1 landed** — the deferred-gap registry. Four subsections:
+  §38.1 frames what the registry is and is not (distinct from §32
+  durable constraints and from per-session "Don't do" lists); §38.2
+  catalogs the recognize-act gap with two `cycle_summary` queries
+  and a three-rung response ladder (scratchpad-as-baton convention,
+  experiment-scout primitive, direct-worker-dispatch from structural
+  cycles); §38.3 catalogs the diffuse-mode gap with three signals
+  (burn-through-then-idle, high-deliberation-low-retention, Jason's
+  subjective "what have you been thinking about" answer) and a
+  two-rung response ladder (document-as-expected, vantage-shaped
+  scouts as a §20-slice); §38.4 cross-cutting discipline on the
+  response ladders (cheapest-first, empirical signal gates each
+  rung, document responses on the gap entry, graduate cleanly).
+- **§37 unchanged.** §37's open list still names A3 and
+  `seed_meta_goals.py` as the smoke-test boot gates. §38 is
+  additive — it documents stances on gaps §37's observables were
+  partly built to detect.
+
+### Drafts shipped this session
+
+- `self_knowledge_drafts.md` — five recall-surfaceable memory entry
+  drafts that will seed alongside `seed_meta_goals.py` via a sibling
+  `seed_self_knowledge.py`. Four topical entries (§1-§7 design
+  overview, §11 conventions, §16 parallel-agent design, §32 long-
+  term constraints) plus a fifth briefing-index pointer entry. The
+  brainstormer recalls them during early structural cycles; whether
+  it then reads the briefing file via `bash_readonly` is empirical.
+  Iteration substrate per §19's "don't commit seed data without
+  iterating on wording first." Framing decisions captured in the
+  drafts file: targeted entries not one umbrella; role-primary
+  naming with parenthetical filename pointers; briefing pointer by
+  section number at the end of each entry; session logs deliberately
+  excluded from memory entries; weight=2.0 matching the §14
+  v2.3-upgrade memories; no `goal_id` (global across goals).
+
+### Design decisions this session
+
+- **Memory entries are the right discovery shape for the briefing.**
+  Not a tool affordance (`read_briefing(section)` would over-script
+  the access pattern); not a prompt-level pointer (overkill); not a
+  single umbrella entry (recall scoring dilutes). The four-topical-
+  plus-one-index shape is the smallest configuration that gives
+  good recall coverage across the query classes the brainstormer
+  is likely to issue during early structural work.
+- **Deferred-gap registry as a briefing section, not a sibling
+  doc.** Mirrors the §33 reasoning for keeping §32 in the briefing:
+  durable design lives in the briefing; the registry is durable
+  design about *what is deliberately not in scope* and *how we
+  will know when to revisit*. Splitting it out risks future sessions
+  reading the briefing without the registry's restraint.
+- **Same-template framing for both registry entries.** Both gaps
+  (recognize-act, diffuse-mode) get the same four-part shape: the
+  gap, why deferred, observables, response ladder. The template is
+  the artifact — new gaps added to the registry slot into the same
+  shape. Makes the registry scannable.
+- **Response ladders ordered by cost, with empirical-signal
+  gates between rungs.** §15's empirical-orientation rule.
+  Cheapest first even when signal looks strong; falsify cheap before
+  reaching for expensive. Documented as cross-cutting discipline in
+  §38.4 rather than re-stated per entry.
+
+### Open items / next session priorities
+
+§37's list stands, with one substrate addition:
+
+1. **A3 — refresh `~/leviathan_stable`** (Jason-side, deploy-time).
+   Largest single pre-boot robustness lever per §35.G.4.
+2. **`seed_meta_goals.py`** — last code gating item per §37.
+3. **`seed_self_knowledge.py`** — new gating item (sibling script).
+   Idempotent INSERT-OR-IGNORE-style on the five self-knowledge
+   entries via `db.create_memory_entry(check_duplicates=True)`, dry-
+   run by default, `--apply` for live writes. The category-vs-
+   migration question (ship as `fact` first vs. add `self_knowledge`
+   category) gets resolved at seed-script time per the drafts file's
+   open questions. Pairs naturally with `seed_meta_goals.py` —
+   either can ship first; both gate the smoke-test boot together.
+4. **Smoke-test boot** — first online run after A3, `seed_meta_goals.py`,
+   and `seed_self_knowledge.py` all land. §37's watch list applies
+   plus: brainstormer recall surfaces the self-knowledge entries
+   during early structural cycles; the §38 observables actually
+   fire on the right shapes when the gaps are biting (or fail to
+   fire if they aren't, equally informative).
+5. **§19 item 5** — ARC 4Help ticket on rate ceilings (§18).
+   Unchanged.
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi` (PR open).
+  Session commits: `25c4d92` (self-knowledge drafts), this commit
+  (briefing §38 + §39).
+- Pipeline still OFFLINE. §15's "smoke-test happens once at the end
+  of Stage 1" still stands.
+- ARC, Slurm walltime, model selection unchanged from §14.
+- Production DB unchanged this session — text-only.
+
+### Don't do
+
+- §15's through §37's "Don't do" lists still apply in full.
+- Don't treat the §38 registry as a TODO list. The entries are
+  *deliberate deferrals* with named signal-gates for revisiting.
+  Working them down ahead of signal inverts the discipline the
+  registry was built to enforce.
+- Don't add new entries to §38 without empirical signal that the
+  gap is real. Speculative gaps inflate the registry into a wish
+  list. The two entries that landed in v1 are recognized concerns
+  surfaced in conversation across multiple sessions, not
+  hypothetical patterns from imagined failure modes.
+- Don't write `seed_self_knowledge.py` against the drafts as
+  literal copy-paste. The drafts file's open questions
+  (category choice, voice, final wording) get resolved at
+  seed-script time. Treating the drafts as finished text bakes
+  in answers to questions that need to be revisited with the
+  schema migration decision in view.
+- Don't fold the self-knowledge seed into `seed_meta_goals.py`.
+  Single-responsibility per the established convention
+  (`seed_v23_memories.py` is its own script; `seed_meta_goals.py`
+  is its own script; `seed_self_knowledge.py` follows). Folding
+  loses the operator's ability to run one without the other for
+  debugging or partial-state recovery.
+
+
