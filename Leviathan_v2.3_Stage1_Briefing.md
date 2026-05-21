@@ -4616,3 +4616,287 @@ now empty; nothing in this session shifted the gating sequence.
   stretching this one — keeps the patterns auditable and
   scoped to a single failure mode.
 
+---
+
+## 37. Current state — end of session 2026-05-21
+
+Code-shipping session. Five pre-boot observability pieces landed
+together: a baseline snapshot script, a per-cycle `cycle_summary` table,
+a per-consolidation-pass `drift_flag_flux` table with a new re-emitted
+count, `created_by_cycle_id` goal provenance, and a `[RetrievalPath]`
+log line at the end of `_auto_retrieve_memories`. The work is the
+complement to §35.G's substrate-correctness watch list: §35.G checks
+whether the new machinery FIRES on boot; this slice checks whether the
+substrate is producing work that moves the system forward. §14–§36
+remain accurate as historical snapshots; this section is additive and
+supersedes nothing.
+
+### Framing — why now, what gap this closes
+
+The construction-quality slice (§19 item 2 + §17 items 3, 6, 7) ships
+substrate the system uses to recognize and act on its DAG. Section
+§35.G named the boot-side risks (rollback discipline, cold-start
+trigger, scout-heartbeat verification) but did not include a "is the
+work meaningful" lens. Two specific gaps motivated this slice:
+
+- **Recognize-but-don't-repair as a measurable signal.** Full §1g
+  maintenance ops (merge / delete / repriotize / rephrase via
+  `update_goal_description`) are deferred to post-smoke-test work. The
+  construction slice can therefore detect more failure modes than it
+  can act on — a drift flag fires repeatedly without state change,
+  with no observable other than the per-pass log line that scrolls
+  past. `drift_flag_flux` with the new `re_emitted` count makes this
+  pattern queryable: climbing `re_emitted` across iterations is the
+  visible number that says "the slice is recognizing things it cannot
+  repair."
+
+- **Substrate-correctness checks don't catch silent useless work.**
+  §35.G watches whether scouts dispatch, drift flags emit, claims
+  release cleanly. None of those signals say whether the resulting
+  cycles produced useful DAG mutations, whether scout fanouts asked
+  good questions, or whether goal-lineage retrieval was narrowing the
+  search the way §1a intended. The §5.5 retrieval-failure pattern —
+  memories present in the DB but not surfaced — could exist at every
+  new layer; the cheapest first defense is one log line per call
+  exposing the path taken.
+
+The §15 "empirical orientation, don't over-design ahead" rule
+constrains what shipped: cheap observables first, log-grep-able
+substrate, structured rows only where the question shape genuinely
+needs SQL. Semantic-quality measures (scout question quality,
+scratchpad evolution as a number, model self-assessment) are
+deliberately deferred.
+
+### Code shipped this session
+
+- `db.py` — schema additions: `created_by_cycle_id TEXT` column on
+  `goals` (with migration), `cycle_summary` table (15 columns, three
+  indices including a partial index on `goal_id` for the structural
+  case), `drift_flag_flux` table (5 columns + 1 index). New methods
+  `insert_cycle_summary(...)` and `insert_drift_flag_flux(...)`;
+  `create_goal` grew an optional `created_by_cycle_id` kwarg threading
+  the structural cycle's id through to the row.
+- `consolidation.py` — `_emit_drift_flags` now returns
+  `(emitted_new, cleared, re_emitted)`. The two upsert sites count
+  `re_emitted` when `upsert_drift_flag` reports the flag was already
+  present. `run_consolidation_pass`'s drift-flag block prints the
+  bumped log line `🚩 Drift flags: +N emitted, -M cleared, ↻K re-fired`
+  and appends one row to `drift_flag_flux` per pass.
+- `context.py` — `[RetrievalPath]` log line at the end of
+  `_auto_retrieve_memories`. Classifies `path ∈ {lineage,
+  global_fallback, no_lineage}` based on the per-tier hit counts;
+  surfaces `goal_id`, `lineage_size`, total `hits`, and the per-tier
+  breakdown so grep-and-tally can answer "is the §1a tiered filter
+  doing work" without parsing structured logs.
+- `agents.py` — `AgentRunner.cycle_metrics` dict initialized in
+  `__init__`, reset at the top of `run_brainstormer`. `_call_api`
+  updates `max_pct_80k` each call (any role). `run_brainstormer`
+  bumps `steps_used` at the top of the per-step loop. The spawn_scouts
+  factory writes `spawn_scouts_count` and per-scout `confidences` into
+  it.
+- `run_cognitive.py` — `_run_brainstormer_cycle` gains pre-cycle
+  observable capture (start time, scratchpad pre-state, cycle_type
+  derivation, persistent-counter read) and post-cycle
+  `db.insert_cycle_summary(...)` in the finally block, after the
+  release_decomposition ladder. Covers happy, exception, walltime-bail,
+  and brainstormer-returned-None paths. The structural-mode
+  `_set_goal_tool` threads `cycle_id` into `db.create_goal`. The
+  `_make_spawn_scouts_tool` factory now takes `parent_brainstormer`
+  (replacing the old `parent_client` + `parent_model` kwargs) so the
+  spawn_scouts closure can record fanout metrics onto the parent's
+  `cycle_metrics`.
+- `dump_baseline.py` — new read-only script. Writes a JSON snapshot
+  (`data/baseline.<unix_ts>.json` by default) plus a stdout summary
+  covering: goals by status / decomposition_status / inbound-outbound
+  edges, edges by relation, tasks-per-goal histogram top 10, memory
+  entries by category and `goal_id` presence, scratchpads, drift
+  flags, messages chronicle, observability-table row counts. `--db`
+  and `--out` overrides for flexibility.
+
+### Smoke-test results
+
+`_smoke_observables.py` (not committed, smoke-test conventions per
+§31 / §34): six scenarios end-to-end.
+
+- `dump_baseline.collect` + `print_summary` against a seeded DB
+  reports the right counts including the migration sentinel.
+- `insert_cycle_summary` writes a happy-path structural row (with
+  scout fanout count, average confidence, scratchpad delta, terminal
+  status) and a failure-path row (error populated, partial fields).
+- `_emit_drift_flags` returns the new triple; re_emitted increments
+  on the second pass when the underlying condition still holds and
+  the flag was already present. The integration `run_consolidation_pass`
+  call persists one `drift_flag_flux` row per pass with
+  `re_emitted=1`.
+- `create_goal(created_by_cycle_id="cyc_test_42")` stamps the column;
+  `create_goal(...)` without the kwarg leaves it NULL.
+- `[RetrievalPath]` log line fires with `path=lineage` when a child-
+  goal memory surfaces, and `path=no_lineage` when the root task has
+  no `goal_id`.
+- `AgentRunner.cycle_metrics` has the expected four-field layout
+  (`max_pct_80k`, `steps_used`, `spawn_scouts_count`,
+  `scout_confidences`).
+
+Pipeline stays OFFLINE per §15. This is substrate for the smoke-test
+boot, not the validation; the live shakedown happens once A3 and
+`seed_meta_goals.py` both land.
+
+### Design decisions this session
+
+- **Single cycle_summary insert in `_run_brainstormer_cycle`'s
+  finally block, not scattered across the four P1/P3/P4/P5 call
+  sites.** The cycle wrapper is the single point through which all
+  brainstormer cycles flow; recording at the wrapper level guarantees
+  uniform coverage as the call sites evolve. Placement after the
+  release_decomposition ladder means `terminal_status` is already
+  resolved by the time the insert fires.
+- **`cycle_type` derived from invocation shape, not passed in.**
+  Avoids requiring every call site to label its own cycle. The four-
+  way classification (`structural` / `decomposition` /
+  `message_fallback` / `assessment`) reads directly off the
+  `claim_goal_id` / `focus_override` / `unread_messages` parameters
+  the wrapper already takes.
+- **`cycle_metrics` as a mutable dict on the runner, not as a return
+  value from `run_brainstormer`.** Tool factories (spawn_scouts)
+  install at construction time and dispatch during the cycle; they
+  need a place to write metrics that's reachable without threading a
+  collector through every observation. A dict the runner holds gives
+  the factories a stable target. Reset at the top of `run_brainstormer`
+  so each cycle starts clean. The decision also pays off for any
+  future tool that wants to surface usage to the summary — same
+  pattern.
+- **Drift-flag flux as a separate table, not columns on
+  `goal_drift_flags`.** The flux is a per-pass aggregate (emitted,
+  cleared, re_emitted across all flags), not a per-flag attribute.
+  Denormalizing onto the per-flag row would conflate concerns and
+  multi-count flags' contributions. Five-column append-only table
+  is the smallest shape that answers the questions the slice was
+  built to make queryable.
+- **`re_emitted` as the load-bearing new metric.** Not just a
+  symmetric add to the existing `emitted` + `cleared` pair —
+  re_emitted is the specific signal the deferred-1g-maintenance gap
+  produces. Climbing re_emitted without state change is "the system
+  recognized this and could not act on it." Naming it concretely
+  makes the diagnostic explicit; the metric is the place future
+  work points when arguing for promoting maintenance ops out of
+  deferred status.
+- **`[RetrievalPath]` as a log line, not a `retrieval_log` table.**
+  The §15 "empirical orientation" rule applies: log first, table
+  later if the queries actually want SQL. Grep-and-tally answers
+  the load-bearing question ("what fraction of cycles ran with
+  `path=global_fallback`") for free, and the log already lives in
+  the runtime log file the operator reads anyway. If post-boot
+  data motivates structured analysis, promoting to a table is a
+  one-session migration.
+- **Cycle-provenance as a column on `goals`, not a join table.**
+  Cardinality is 1:0..1 — every goal has exactly zero or one
+  creating cycle. A separate table buys no structural benefit and
+  costs an index. Matches the `decomposition_status` /
+  `iteration_at_creation` pattern §25 / §31 already set.
+- **Observability inserts are best-effort, never raise into the
+  cycle path.** Every `db.insert_cycle_summary` / `insert_drift_flag_flux`
+  / `[RetrievalPath]` call is wrapped in try/except. The cycle's
+  primary job is the cycle; if recording fails, the cycle still
+  succeeds and the operator sees a `⚠️` log line. Mirrors §31's
+  drift-flag detection and §35's pre-boot snapshot policies — the
+  durable record is sacred, observables are convenient.
+- **Smoke test mirrors `_smoke_drift_flags` / `_smoke_meta_seed`
+  conventions: not committed.** Six scenarios; lives next to the
+  slice; gets re-derived as the substrate moves. Committing it
+  would make it a maintenance object that has to track every
+  schema change.
+
+### What this does NOT cover
+
+- **Semantic quality of scout questions.** The slice records fanout
+  count and confidence distribution but not "were the questions
+  well-shaped." That requires reading the trajectory log; not a
+  number that lives in `cycle_summary`. Empirical observation post-
+  boot will inform whether the gap is worth closing with a
+  structured signal.
+- **Scratchpad evolution as a quality metric.** `scratchpad_delta_chars`
+  is signed but doesn't differentiate "wrote useful distillation"
+  from "appended noise." Same constraint — needs prose inspection.
+- **Model self-assessment of cycle quality.** §15's "self-awareness
+  is a layered discipline" framing pegs this as Stage-2+ consolidator
+  work; not a pre-boot pressure.
+- **Day-24h / day-72h manual checkpoint mechanics.** The discipline
+  is "Jason reads the cycle_summary log at hour 24 and decides if
+  the system is doing useful work." That's a process commitment, not
+  a code one; lives in the operator's calendar, not the repo.
+
+### Open items / next session priorities
+
+§35's list stands unchanged in shape, with two pieces still gating
+the smoke-test boot:
+
+1. **A3 — refresh `~/leviathan_stable`** (Jason-side, deploy-time).
+   Largest single pre-boot robustness lever per §35.G.4. Required
+   before any smoke-test boot.
+2. **`seed_meta_goals.py`** — last code gating item. Idempotent
+   INSERT-OR-IGNORE on the v2-settled meta-goal set + the schema
+   migration dropping `'related'` from `goal_edges`'s CHECK
+   constraint + delete of the legacy `env_awareness related
+   SWE-Bench` edge (§14, §19, §24). Pre-stamps
+   `decomposition_status='needed'` on selected existing goals so
+   the structural cycle has a cold-start trigger per §35 G.1.
+3. **Smoke-test boot** — first online run after A3 +
+   `seed_meta_goals.py`. Adds to §35's watch list: `cycle_summary`
+   rows actually accumulate (sanity check that the wrapper
+   instrumentation runs); `drift_flag_flux.re_emitted` counts climb
+   on the four 40+ task SWE-Bench leaves (the deferred-1g-maintenance
+   gap surfacing as expected); `[RetrievalPath]` lines show
+   `path=lineage` at a non-trivial fraction once meta-goal lineage
+   is seeded; `goals.created_by_cycle_id` populates on the first
+   structural cycle that creates children.
+4. **§19 item 5** — ARC 4Help ticket on rate ceilings (§18).
+   Unchanged.
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi` (PR open).
+  Session commits: `09d9223` (the pre-boot observables work), and
+  this commit (briefing §37).
+- Pipeline still OFFLINE. §15's "smoke-test once at end of Stage
+  1" still stands; A3 and `seed_meta_goals.py` remain the gating
+  pieces.
+- ARC, Slurm walltime, model selection unchanged from §14.
+- Production DB unchanged this session — schema additions
+  (`created_by_cycle_id` column, `cycle_summary` table,
+  `drift_flag_flux` table, three new indices) land on next
+  pipeline init via `initialize_schema` + `_run_migrations`. The
+  migration is purely additive; no destructive changes.
+
+### Don't do
+
+- §15's through §36's "Don't do" lists still apply in full.
+- Don't relocate the `cycle_summary` insert out of
+  `_run_brainstormer_cycle`'s finally block. The placement is what
+  guarantees uniform coverage across call sites and correctness
+  under the four cycle outcomes (happy, exception, walltime-bail,
+  brainstormer-None). Scattering the insert across call sites
+  forfeits both.
+- Don't replace `drift_flag_flux` with denormalized columns on
+  `goal_drift_flags`. The flux is a per-pass aggregate, not a
+  per-flag attribute; conflating the two loses the re-emission
+  signal at the granularity that makes it diagnostic.
+- Don't promote `[RetrievalPath]` to a structured `retrieval_log`
+  table without empirical evidence that the log-grep workflow is
+  insufficient. The §15 "empirical orientation" rule applies; the
+  log line answers the load-bearing question for free, and a
+  premature table is exactly the over-design that needs to be
+  pruned.
+- Don't tune `re_emitted` thresholds or build alerts on it pre-boot.
+  The metric exists to be read by Jason at the 24h / 72h checkpoints,
+  not to drive automatic responses. Auto-clearing on the brainstormer
+  side or alerting on it converts the diagnostic into a perverse
+  incentive — the slice was specifically built so the recognized-
+  but-not-repaired pattern is visible without being auto-acted-on.
+- Don't make `cycle_metrics` part of any `AgentRunner` external
+  contract. It's mutable per-cycle scratch state that the wrapper
+  reads after the cycle. If a Stage-2+ refactor wants per-cycle
+  observability persisted differently, the dict goes away — it's
+  not load-bearing for anything outside the wrapper. Code that
+  needs cycle observables should read `cycle_summary` rows, not
+  the runner's transient dict.
+
