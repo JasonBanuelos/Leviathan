@@ -5248,4 +5248,161 @@ post-boot reading legible.
   loses the operator's ability to run one without the other for
   debugging or partial-state recovery.
 
+---
+
+## 40. Current state — end of session 2026-05-21 (very late)
+
+Code-shipping session. `inspect_state.py` landed — the live-state
+inspection CLI that complements §37's `dump_baseline.py`. Closes
+the fourth and final item from the in-session "vague feeling" list
+(Jason-facing surface / inspection tooling). §14-§39 remain
+accurate as historical snapshots.
+
+### Code shipped this session
+
+- `inspect_state.py` — read-only operator CLI. Four subcommands
+  backed by SQL against `mini_agent.db`; no migrations, no schema
+  init, no mutations. Module name avoids shadowing Python's stdlib
+  `inspect`.
+  - `status` — pipeline alive-ness: cognitive_pipeline heartbeat
+    freshness (human-readable age), `main_loop_iteration`, active
+    root task, unread Jason messages, in-flight structural claim,
+    most recent `cycle_summary` row formatted compactly, current
+    drift-flag totals + the most recent flux pass.
+  - `dag [--goal=<id>]` — goal-DAG forest rendering by DFS through
+    `contributes_to`. Roots ordered by priority DESC. Drift flags
+    annotated inline as 🚩<flag_types>; the focused goal (when
+    `--goal` is supplied) marked with →. With `--goal`, also
+    prints the goal's scratchpad, recent cycles on it, drift
+    flags, linked memory entries, and the DAG with the goal
+    highlighted. Trailing section lists goals disconnected from
+    the `contributes_to` forest.
+  - `cycles [--n=20] [--goal=<id>] [--type=<x>]` — recent
+    `cycle_summary` rows formatted as a fixed-width table; filters
+    for `goal_id` or `cycle_type`. Goal/cycle IDs print in a
+    second pass so wide IDs don't smear the header.
+  - `gaps` — runs the §38.2 + §38.3 deferred-gap registry signal
+    queries and the §37 `drift_flag_flux` `re_emitted` accumulator.
+    Each query block prints the result and a one-line
+    interpretation citing the briefing's threshold for revisiting.
+
+### Smoke-test results
+
+`_smoke_inspect.py` (not committed, mirrors §37 / §31 conventions):
+seven scenarios against a seeded DB.
+
+- `status` surfaces heartbeat, iteration, active root, last cycle,
+  drift count correctly.
+- `dag` (full) renders roots ordered by priority, children
+  indented, drift flag annotated.
+- `dag --goal` shows scratchpad content, recent cycles, cycle
+  provenance (`created_by_cycle_id`), linked memory entries, and
+  the DAG with the goal marked.
+- `cycles` formats all rows of varied shape (structural / assessment;
+  with and without goal_id).
+- `cycles --goal` filters correctly.
+- `cycles --type` filters correctly.
+- `gaps` fires the §38.2 punt and repeat queries on the seeded
+  pattern, fires the §38.3 deliberation-without-retention query
+  on the seeded pattern, and the `re_emitted` total accumulates
+  across the seeded flux passes.
+
+All pass.
+
+### Design decisions this session
+
+- **Separate live-state tool from the snapshot tool.** `dump_baseline.py`
+  and `inspect_state.py` look at overlapping underlying data, but the
+  workflows are different. The snapshot tool writes JSON for diff;
+  the live-state tool prints to a terminal for read-now. Same
+  underlying schema, two tools — easier to evolve independently than
+  one tool with two modes.
+- **Read-only by construction.** No `MiniDatabase` instantiation
+  (which would run migrations); direct `sqlite3.connect()` with a
+  short busy timeout. The operator tool is safe to run against a
+  live-pipeline DB without risking a schema migration firing
+  mid-cycle.
+- **Module name `inspect_state.py`, not `inspect.py`.** Python's
+  stdlib has an `inspect` module; shadowing it from anywhere on
+  `PYTHONPATH` risks silent import-order breakage in any caller.
+  `inspect_state` is unambiguous.
+- **Four subcommands, not seven.** `status` / `dag` / `cycles` /
+  `gaps` are the highest-leverage views; `memory`, `scratch`,
+  `flags` could land later if Jason finds himself reaching for
+  them during smoke-test boot. Premature now — ad-hoc SQL covers
+  them, and the right shape depends on which queries Jason
+  actually issues.
+- **No watch mode.** `watch -n 5 python3 inspect_state.py status`
+  covers the use case at the shell level without adding complexity
+  to the script.
+- **Anchor-string assertions in the smoke test, not line-matching.**
+  Formatting can be tweaked without breaking the test contract; the
+  contract is "the right data appears in the output," not "the
+  output looks exactly like X."
+
+### Closing the in-session "vague feeling" list
+
+The four concerns surfaced at the top of this session are now all
+either shipped or registered:
+
+| # | Concern | Resolution |
+|---|---|---|
+| 1 | Recognize-act gap within a structural cycle | §38.2 registry entry (no code, observables + ladder) |
+| 2 | Measurement for "useful work vs. just running" | §37 — five pieces (cycle_summary, drift_flag_flux re_emitted, [RetrievalPath], goal provenance, baseline dump) |
+| 3 | Diffuse-mode gap between focused work | §38.3 registry entry (no code, observables + ladder) |
+| 4 | Jason-facing surface / inspection tooling | This session — `inspect_state.py` with four subcommands |
+
+The pattern across the four: where the gap was substrate-shaped
+(items 2, 4) ship code; where the gap was deferred-design-shaped
+(items 1, 3) register in §38 with observables that detect the
+deferral was wrong. The smoke-test boot becomes the gate that
+turns the registry's signal queries into actual data.
+
+### Open items / next session priorities
+
+§39's open list is unchanged in shape:
+
+1. **A3 — refresh `~/leviathan_stable`** (Jason-side, deploy-time).
+2. **`seed_meta_goals.py`** — last code gating item.
+3. **`seed_self_knowledge.py`** — sibling seed script per §39.
+4. **Smoke-test boot** — first online run after A3 + the two seeds.
+   Adds to the watch list: `inspect_state.py status` returns
+   something sensible at any point in the run; `inspect_state.py
+   gaps` does not fire false positives during the initial
+   recognize-and-work backlog burn-through.
+5. **§19 item 5** — ARC 4Help ticket on rate ceilings (§18).
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi` (PR open).
+  Session commits: `11d6cdc` (inspect_state.py), this commit
+  (briefing §40).
+- Pipeline still OFFLINE. §15's "smoke-test once at end of Stage 1"
+  still stands.
+- ARC, Slurm walltime, model selection unchanged from §14.
+- Production DB unchanged this session — `inspect_state.py` is
+  pure SELECT.
+
+### Don't do
+
+- §15's through §39's "Don't do" lists still apply in full.
+- Don't add subcommands to `inspect_state.py` ahead of empirical
+  signal that Jason wants them. The four shipped cover the
+  highest-leverage workflows; the deferred `memory` / `scratch` /
+  `flags` views can land later from real evidence about which
+  queries get issued during smoke-test boot. Premature subcommand
+  growth is exactly the over-design pattern §15's empirical
+  orientation rule prunes.
+- Don't replace the four subcommands' SQL with calls into
+  `MiniDatabase` accessor methods. Instantiating `MiniDatabase`
+  triggers `initialize_schema` + `_run_migrations`; running an
+  operator tool against a live-pipeline DB shouldn't be able to
+  fire migrations under any circumstances. Direct `sqlite3.connect`
+  with `row_factory = Row` is the right shape for read-only
+  inspection.
+- Don't promote `inspect_state.py` watch mode without first
+  pulling the `watch -n 5 ...` shell-level fallback. Adding
+  re-run logic to the script is exactly the complexity the
+  shell-level workaround makes unnecessary.
+
 
