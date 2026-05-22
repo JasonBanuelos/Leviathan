@@ -213,7 +213,7 @@ class MiniDatabase:
         CREATE TABLE IF NOT EXISTS goal_edges (
             from_goal TEXT NOT NULL REFERENCES goals(id),
             to_goal TEXT NOT NULL REFERENCES goals(id),
-            relation TEXT CHECK(relation IN ('contributes_to', 'requires', 'related')) NOT NULL,
+            relation TEXT CHECK(relation IN ('contributes_to', 'requires')) NOT NULL,
             PRIMARY KEY (from_goal, to_goal),
             CHECK (from_goal != to_goal)
         );
