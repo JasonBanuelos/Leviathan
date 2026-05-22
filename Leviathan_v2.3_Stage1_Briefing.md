@@ -5089,7 +5089,111 @@ ladder. Reaching for it under post-boot signal would still be
 premature; the §20 design itself names empirical evidence as the
 gate for that work.
 
-### 38.4 Response ladder discipline (cross-cutting)
+### 38.4 Parallel workers (1f) — deferral, observable, response
+
+**The gap.** §5.8 / §7 / §16.7 all describe sub-stage 1f (parallel
+workers via in-process threading + atomic claim) as Stage-1-scope.
+It is designed but not built. The structural cycle, scout primitive,
+and construction-quality slice all run serially with respect to
+worker dispatch — at most one worker executes at a time, no matter
+how many independent leaf tasks are pending.
+
+**Why deferred.** Three threads converged on the deferral:
+
+1. **K2.6 made the rate-budget case partly stale.** The original
+   1f rationale (§5.8: "2.9x max parallel speedup, currently at
+   34% utilization") was derived under K2.5 with ~10s per-call
+   latency. K2.6's 5-15 min per call makes the rate ceiling loose;
+   §16.1 names "steady-state in-flight can exceed 100 calls" and
+   "we're at 5.7/min observed." Working the math forward, sequential
+   K2.6 operation runs at 2-15% of the 1000/hr ceiling across the
+   regimes from idle-structural through continuous-heavy-worker.
+   The throughput case that justified 1f under K2.5 has eroded.
+2. **The construction-quality slice doesn't exercise 1f.**
+   Structural cycles are pure DAG mutation — no worker dispatch.
+   The deployment-validating slice (§7 construction-quality slice
+   cross-cut) doesn't touch the parallel-worker code path at all.
+   Shipping 1f pre-boot would land substrate the smoke-test would
+   not exercise.
+3. **1f has its own coordination complexity + a 24h soak gate.**
+   §5.8 names per-thread connection discipline, atomic-claim race
+   on `get_and_claim_executable_leaf`, and dependency-edge respect
+   at claim time. §7 names a "24 hours under normal load" soak
+   before declaring 1f done. That makes 1f a session-spanning
+   effort gated on its own validation cycle, not something to
+   squeeze in pre-boot.
+
+**Observables.** Two SQL queries against the live DB during smoke-
+test boot tell us whether 1f's value is real on the actual
+workload:
+
+```sql
+-- Concurrent executable-leaf surface — "how many leaves COULD run
+-- in parallel right now if 1f were built." Run periodically during
+-- smoke-test boot to see the distribution across cycles. Uses the
+-- get_pending_tasks_with_met_deps logic conceptually; a quick
+-- approximation is:
+SELECT t.parent_id AS root_id, COUNT(*) AS executable_leaves
+FROM tasks t
+WHERE t.status = 'pending'
+  AND t.worker_prompt IS NOT NULL
+  AND TRIM(t.worker_prompt) != ''
+  AND (t.dependencies IS NULL
+       OR t.dependencies = '[]'
+       OR t.dependencies = '')
+  -- approximation: ignores partial deps; for precise counts use
+  -- db.get_pending_tasks_with_met_deps(root_id) per root
+GROUP BY t.parent_id
+ORDER BY executable_leaves DESC;
+
+-- Project completion wall-clock per root (post-boot, when projects
+-- start finishing). Long completion times with high concurrent-leaf
+-- counts in the first query is the combined signal — leaves were
+-- available to parallelize, sequential dispatch made them wait.
+SELECT root.id AS root_id,
+       root.goal,
+       MIN(t.created_at) AS started_at,
+       MAX(t.updated_at) AS last_movement,
+       (julianday(MAX(t.updated_at))
+        - julianday(MIN(t.created_at))) * 24 AS wall_hours,
+       SUM(CASE WHEN t.status IN ('done', 'failed_resolved')
+                THEN 1 ELSE 0 END) AS finished,
+       SUM(CASE WHEN t.status NOT IN ('done', 'failed_resolved')
+                THEN 1 ELSE 0 END) AS unfinished
+FROM tasks root
+JOIN tasks t ON t.parent_id = root.id OR t.id = root.id
+WHERE root.parent_id IS NULL
+GROUP BY root.id;
+```
+
+Threshold for revisiting: if concurrent-leaf counts stay consistently
+≤2 across the first week, the back-of-envelope "2-3 in practice"
+estimate held and 1f's wall-clock win is bounded. If counts
+consistently hit 4+, especially with project wall-clock that's
+visibly painful, the 1f case strengthens materially.
+
+**Response ladder.** Three rungs ordered by cost:
+
+1. **Stay sequential, document long completion times as expected**
+   (Stage-1 default). Cost zero. The right move if concurrent-leaf
+   counts are low and project wall-clock isn't visibly painful.
+   Match the framing from §38.3 Option 1 — idle is expected, not
+   a failure.
+2. **Ship 1f as originally designed** (per §5.8). In-process
+   threading, atomic-claim CAS, per-thread connection discipline,
+   dependency-edge respect at claim time. 24h soak before
+   declaring done. Cost: one design + implementation session plus
+   soak. The right move if observables show the workload actually
+   wants it.
+3. **1d (rate-aware scheduler) alongside 1f** if the §16.3
+   hardcoded fanout cap of 3 starts binding under multi-cycle
+   competition for budget. Cost: separate sub-stage. Only relevant
+   if 1f lands AND scout fanout from structural cycles ends up
+   competing with worker dispatch for the same hourly budget.
+   Under K2.6's loose rate, this composition is unlikely to be
+   urgent.
+
+### 38.5 Response ladder discipline (cross-cutting)
 
 For each deferred gap in the registry, the response ladder is
 ordered by cost and blast-radius. The discipline:
@@ -5138,7 +5242,7 @@ post-boot reading legible.
   (burn-through-then-idle, high-deliberation-low-retention, Jason's
   subjective "what have you been thinking about" answer) and a
   two-rung response ladder (document-as-expected, vantage-shaped
-  scouts as a §20-slice); §38.4 cross-cutting discipline on the
+  scouts as a §20-slice); §38.5 cross-cutting discipline on the
   response ladders (cheapest-first, empirical signal gates each
   rung, document responses on the gap entry, graduate cleanly).
 - **§37 unchanged.** §37's open list still names A3 and
@@ -5187,7 +5291,7 @@ post-boot reading legible.
   gates between rungs.** §15's empirical-orientation rule.
   Cheapest first even when signal looks strong; falsify cheap before
   reaching for expensive. Documented as cross-cutting discipline in
-  §38.4 rather than re-stated per entry.
+  §38.5 rather than re-stated per entry.
 
 ### Open items / next session priorities
 
@@ -5590,9 +5694,16 @@ becomes the first online run of Stage-1 substrate.
    smoke-tests confirm the shapes are correct; the live application
    is a one-time operator step.
 3. **Smoke-test boot.** First online run after A3 + the two
-   seeds. §37, §38, §40 watch lists apply.
+   seeds. §37, §38, §40 watch lists apply. Add: run §38.4's
+   concurrent-leaf observable periodically during the first week
+   to replace the back-of-envelope "2-3 leaves in practice"
+   estimate with real data — that distribution informs whether
+   1f earns its complexity post-boot.
 4. **§19 item 5 — ARC 4Help ticket on rate ceilings (§18).**
-   Independent of the boot; doesn't gate anything.
+   Independent of the boot; doesn't gate anything. Note per §38.4
+   the rate-budget case for 1f has eroded under K2.6, so this
+   ticket's value is "good to have if/when 1f revisits" rather
+   than "low-effort high-optionality."
 
 ### Operational state
 
