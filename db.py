@@ -2259,8 +2259,8 @@ class MiniDatabase:
         """
         import re
         # Extract words (alphanumeric, 3+ chars)
-        words1 = set(w.lower() for w in re.findall(r'[a-zA-Z0-9]{3,}', text1))
-        words2 = set(w.lower() for w in re.findall(r'[a-zA-Z0-9]{3,}', text2))
+        words1 = set(w.lower() for w in re.findall(r'\b[a-zA-Z0-9]{3,}\b', text1))
+        words2 = set(w.lower() for w in re.findall(r'\b[a-zA-Z0-9]{3,}\b', text2))
         
         if not words1 or not words2:
             return 0.0
@@ -2284,7 +2284,7 @@ class MiniDatabase:
         """
         import re
         # Build FTS5 query from content words (3+ chars only)
-        words = [w for w in re.findall(r'[a-zA-Z0-9]{3,}', content)]
+        words = [w for w in re.findall(r'\b[a-zA-Z0-9]{3,}\b', content)]
         if len(words) < 3:
             return []
         
