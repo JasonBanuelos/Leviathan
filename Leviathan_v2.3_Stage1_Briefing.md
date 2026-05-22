@@ -5405,4 +5405,237 @@ turns the registry's signal queries into actual data.
   re-run logic to the script is exactly the complexity the
   shell-level workaround makes unnecessary.
 
+---
+
+## 41. Current state — end of session 2026-05-21 (final push)
+
+Code-shipping session. The two seed-script gating items from §37's
+open list both landed (commits `566c4b1` and `d4e0a8a`), plus a
+drive-by fix for a corrupted regex literal in the memory-duplicate-
+detection path that had been silently broken since some past edit.
+With this, A3 (refresh `~/leviathan_stable`, Jason-side) is the
+sole remaining gate before the smoke-test boot. §14-§40 remain
+accurate as historical snapshots.
+
+### Code shipped this session
+
+- `seed_meta_goals.py` (commit `566c4b1`) — three jobs composed into
+  one idempotent script with dry-run by default:
+  - **Schema migration** rewriting `goal_edges` to drop `'related'`
+    from the CHECK constraint per §19's retirement decision. SQLite
+    table-recreate pattern inside a transaction; any rows using
+    `'related'` (including the legacy `env_awareness related
+    SWE-Bench` edge from §14) get dropped during the rebuild.
+    Idempotent: inspects `sqlite_master.sql` for the CHECK literal
+    and no-ops if `'related'` is already gone. `db.py`'s
+    `initialize_schema` also updated so fresh DBs land with the
+    new CHECK directly — both fresh and existing DBs converge on
+    the same shape.
+  - **Meta-goal seeding** inserting the five v-final descriptions
+    from `meta_goal_drafts.md` (argmax-r v3, universal reward v2,
+    working ethics v2, operational stability v2, data preservation
+    v2) plus the companionship sub-goal v2 with its
+    `contributes_to` edge to argmax-r per §24. Stable hand-chosen
+    ids. Idempotent via pre-check on goal id and edge tuple.
+  - **Cold-start trigger pre-stamping** marking
+    `decomposition_status='needed'` on two populations the
+    structural cycle should pick up on first boot (§35 G.1
+    cold-start trigger gap): top-level orphans (active goals with
+    no inbound `contributes_to`, excluding the meta-goals just
+    seeded and the migration sentinel) and high-task-count leaves
+    (active goals with ≥30 direct tasks by default; the four 40+
+    task SWE-Bench leaves per §14). Idempotent — the candidate
+    query filters `decomposition_status IS NULL`, so re-runs don't
+    re-stamp goals that already carry status.
+
+  Subset flags `--skip-migration` / `--skip-seeds` / `--skip-stamp`
+  and `--leaf-threshold` override let each job run independently
+  for debugging or partial-state recovery.
+
+- `db.py` regex-corruption fix (commit `d4e0a8a`) — three regex
+  literals in the memory-duplicate-detection path
+  (`_compute_jaccard_similarity` lines 2262-2263,
+  `_find_similar_memories` line 2287) had `\b` word-boundary
+  anchors silently replaced by literal `\x08` (backspace)
+  characters at some past edit. The regex matched only content
+  surrounded by literal backspaces (never present in normal
+  text), so:
+  - `_compute_jaccard_similarity` returned `0.0` on every input
+    including identical strings.
+  - `_find_similar_memories` returned `[]` on every call (early-
+    return at `len(words) < 3` since the regex matched nothing).
+  - `create_memory_entry(check_duplicates=True)` effectively
+    treated every insert as fresh — duplicate detection was
+    silently a no-op.
+
+  Pre-existing bug; `seed_v23_memories.py`'s idempotency claim has
+  been technically wrong since the regression landed. In practice
+  the script was only ever run with `--apply` once, so the
+  surface didn't bite. Worth following up post-smoke-test-boot on
+  whether existing duplicate memory entries accumulated anywhere
+  else.
+
+- `seed_self_knowledge.py` (commit `d4e0a8a`) — sibling to
+  `seed_meta_goals.py` per §39's framing decision. Inserts five
+  memory entries verbatim from `self_knowledge_drafts.md` v1:
+  design overview (§1-§7), conventions and constraints (§11),
+  parallel-agent design (§16), long-term constraints on self-
+  modification (§32), and a briefing-index pointer entry with the
+  section map. Four topical entries ship as category `fact`
+  (existing schema CHECK accepts it), index entry as `pattern` —
+  per the drafts file's open-question resolution to ship under
+  existing categories first, promote to a new `self_knowledge`
+  category later only if it earns its slot. All entries weight
+  2.0, `goal_id NULL` (global). Idempotent via
+  `db.create_memory_entry(check_duplicates=True)` — now working
+  correctly per the regex fix.
+
+### Smoke-test results
+
+`_smoke_meta_seed.py` (not committed; §31/§37/§40 convention):
+six scenarios — migration no-op on clean DB, migration on legacy
+`'related'`-allowing DB (preserves non-related, drops related,
+rewrites CHECK, idempotent on rerun), seed inserts all six goals
+plus the companionship edge, seed idempotent on rerun, cold-start
+stamp picks no-inbound goals + high-task leaves while skipping
+inbound-attached / seeded / already-decomposed goals, stamp
+idempotent on rerun. All pass.
+
+`_smoke_self_knowledge.py` (not committed): three scenarios —
+dry-run lists five entries without inserting, `--apply` inserts
+five entries with right shape (weight=2.0, `goal_id` NULL,
+fact+pattern categories) and FTS retrieval works on representative
+tag queries, re-apply is idempotent (5 duplicates detected, 0
+inserted). All pass.
+
+Live dry-runs of both scripts against representative DB shapes
+read cleanly. Pipeline stays OFFLINE per §15.
+
+### Design decisions this session
+
+- **Schema migration via table-recreate pattern, not `PRAGMA
+  writable_schema`.** SQLite cannot `ALTER TABLE ... DROP CHECK`
+  in-place under any modern version; the table-recreate path is
+  the portable solution. The migration runs inside `BEGIN`/
+  `COMMIT` with `foreign_keys=OFF` during the rebuild;
+  `foreign_keys=ON` restored at the end. A crash mid-migration
+  leaves the DB in a defined state — either the new table got
+  created and the old one is still around (rollback) or the
+  rename completed (success).
+- **`sqlite_master.sql` inspection for migration idempotency, not
+  `PRAGMA table_info`.** The CHECK constraint's contents aren't
+  exposed via `table_info`; the canonical way to read them is the
+  CREATE TABLE statement from `sqlite_master`. Looking for the
+  `'related'` literal inside the CHECK substring is robust enough
+  for the schema shape we control; would need to be more careful
+  if the CHECK shape evolved into something with similarly-named
+  but unrelated constraint values.
+- **Cold-start pre-stamping in the seed script, not as a separate
+  bootstrap step.** §35 G.1 named the cold-start trigger gap as a
+  real concern, and the seed script is the natural place to
+  resolve it — it has the meta-goals it's just seeded (skip list),
+  the existing top-level goal landscape (orphan detection target),
+  and the task-count data (leaf-rule target) all in scope. Doing
+  it as a separate script would require a second walk over the
+  same shape.
+- **Stable hand-chosen ids for goals, auto-generated ids with
+  duplicate-check for memory entries.** Goals get stable ids
+  (`goal_argmax_jason_r` etc.) because they're referenced by
+  name from prompts and code (the meta-goal anchors for
+  retrieval and structural-mode framing); idempotency by primary
+  key. Memory entries get `mem_<random>` ids since they're not
+  referenced by name from anywhere; idempotency by content
+  similarity. Both patterns survive re-running cleanly.
+- **Regex-bug fix lands with the seed script, not separately.**
+  The seed script's idempotency claim depends on the bug being
+  fixed first, so the two ship in the same commit. Documenting
+  the bug in the briefing rather than the failure-audit because
+  the audit is structured around boot-time risks; this is a
+  silent-correctness bug in a code path the seed script
+  exercises, not a boot risk. Worth a follow-up scan post-boot
+  for whether duplicate memory entries accumulated from other
+  call sites.
+
+### Pre-boot gating, now down to one item
+
+| Gate | Status |
+|---|---|
+| Meta-goal wording pass (§19 item 1) | ✅ shipped (§24) |
+| 1g construction slice (§19 item 2) | ✅ shipped (§29) |
+| 1e knowledge-scout slice (§19 item 3) | ✅ shipped (§30) |
+| Consolidator self-data extension (§17 item 7) | ✅ shipped (§31) |
+| Long-term constraints (§19 item 4) | ✅ shipped (§32-§33) |
+| Failure-audit must-fix (A1/A2/A4) | ✅ shipped (§34) |
+| First-boot robustness review | ✅ shipped (§35) |
+| Pre-boot observables | ✅ shipped (§37) |
+| Deferred-gap registry | ✅ shipped (§38) |
+| Self-knowledge drafts | ✅ shipped (§39) |
+| Live-state inspection CLI | ✅ shipped (§40) |
+| `seed_meta_goals.py` | ✅ shipped (this session) |
+| `seed_self_knowledge.py` | ✅ shipped (this session) |
+| **A3 — refresh `~/leviathan_stable`** | ⚠️  Jason-side, pending |
+| Smoke-test boot | Pending all of above |
+
+A3 is the only remaining gate. Once it lands, the smoke-test boot
+becomes the first online run of Stage-1 substrate.
+
+### Open items / next session priorities
+
+1. **A3 — refresh `~/leviathan_stable`** (Jason-side). Largest
+   single pre-boot robustness lever per §35 G.4. Required before
+   smoke-test boot.
+2. **Apply the two seed scripts in order, live.** Run
+   `seed_meta_goals.py --apply` then `seed_self_knowledge.py
+   --apply` against the production DB. The dry-runs in the
+   smoke-tests confirm the shapes are correct; the live application
+   is a one-time operator step.
+3. **Smoke-test boot.** First online run after A3 + the two
+   seeds. §37, §38, §40 watch lists apply.
+4. **§19 item 5 — ARC 4Help ticket on rate ceilings (§18).**
+   Independent of the boot; doesn't gate anything.
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi` (PR open).
+  Session commits: `566c4b1` (seed_meta_goals.py + db.py CHECK
+  update), `d4e0a8a` (seed_self_knowledge.py + regex bug fix),
+  this commit (briefing §41).
+- Pipeline still OFFLINE. §15's "smoke-test once at end of Stage
+  1" still stands; A3 remains the gating piece.
+- ARC, Slurm walltime, model selection unchanged from §14.
+- Production DB unchanged this session — the seed scripts are
+  ready to run with `--apply` against the live DB whenever A3
+  lands and Jason wants to bring the pipeline up.
+
+### Don't do
+
+- §15's through §40's "Don't do" lists still apply in full.
+- Don't apply the seed scripts ahead of A3. The rationale is the
+  same as §35.G.4: if a watchdog rollback fires during the first
+  hours of self-modification, restoring a pre-Stage-0
+  `~/leviathan_stable` over a freshly-seeded DB would either
+  crash on schema mismatch or roll back the seeds invisibly.
+  A3 first; seeds second; boot third.
+- Don't bypass the regex bug fix under cleanup pressure. The
+  three corrupted literals were silently making
+  `check_duplicates=True` a no-op; reverting any of them re-
+  breaks idempotency for every seed-script call site that relies
+  on it (`seed_v23_memories.py`, `seed_self_knowledge.py`, the
+  consolidator's `_store_entries` deduplication).
+- Don't promote the self-knowledge entries to a new
+  `self_knowledge` category in a follow-up before evaluating
+  whether the existing `fact` / `pattern` categories obscure them
+  in recall. The drafts-file resolution was "ship under existing
+  categories first, promote later only if the slot earns its
+  keep post-boot." Promoting prematurely is exactly the kind of
+  over-design §15's empirical orientation rule prunes.
+- Don't run the cold-start pre-stamping at lower
+  `--leaf-threshold` than 30 without observing the post-boot
+  signal first. The threshold mirrors §14's "four 40+ task
+  SWE-Bench leaves"; lowering it pre-boot would pre-stamp many
+  more goals than the structural cycle can reasonably get to in
+  the first 24-72h soak, and a long `decomposition_status='needed'`
+  backlog would dilute the cycle_summary signal §37's
+  observables are designed to read.
+
 
