@@ -48,6 +48,8 @@ export MINI_PROMPTS_DIR="${MINI_PROMPTS_DIR:-$SLURM_SUBMIT_DIR/prompts}"
 export MINI_ENABLE_MATRIX="${MINI_ENABLE_MATRIX:-true}"
 export MINI_SLURM_WALLTIME="${MINI_SLURM_WALLTIME:-172800}"  # 48h in seconds
 export MINI_SLURM_SCRIPT="${MINI_SLURM_SCRIPT:-$SLURM_SUBMIT_DIR/run_cognitive.sh}"
+export LEVIATHAN_BACKUP_DIR="${LEVIATHAN_BACKUP_DIR:-$SLURM_SUBMIT_DIR/data/backups}"
+export LEVIATHAN_BACKUP_INTERVAL="${LEVIATHAN_BACKUP_INTERVAL:-3600}"  # 1h default
 
 # =====================================================================
 # Setup
@@ -193,6 +195,28 @@ except Exception as e:
     print(f"Matrix notification failed: {e}", file=sys.stderr)
 PYEOF
 }
+
+# =====================================================================
+# Periodic backup loop (background)
+# =====================================================================
+# §32.3 named forced-backups-before-structural-changes as Stage-2+; this
+# is the broader piece — wall-clock-periodic snapshots of the live DB
+# while the cognitive loop is running, kept in a separate directory under
+# wall-clock retention (24h all / 30d daily / 365d monthly). Lives outside
+# autonomous-modification scope per §32.2.
+BACKUP_LOG="logs/backup_db-${SLURM_JOB_ID}.log"
+python3 backup_db.py --loop "$LEVIATHAN_BACKUP_INTERVAL" >> "$BACKUP_LOG" 2>&1 &
+BACKUP_PID=$!
+echo "OK:   backup loop started (pid $BACKUP_PID, interval ${LEVIATHAN_BACKUP_INTERVAL}s, dir $LEVIATHAN_BACKUP_DIR)"
+echo ""
+
+cleanup_backup() {
+    if kill -0 "$BACKUP_PID" 2>/dev/null; then
+        kill "$BACKUP_PID" 2>/dev/null || true
+        wait "$BACKUP_PID" 2>/dev/null || true
+    fi
+}
+trap cleanup_backup EXIT
 
 # =====================================================================
 # Run the pipeline

@@ -4075,6 +4075,61 @@ pressure on durable-interface design now — DAG, memory, scratchpads as
 the seams between user-specific and substrate-general layers; execution
 lands when the seed-system trajectory makes it concrete.
 
+### 32.7 Periodic backup loop (Stage-1 shipped, 2026-05-24)
+
+§32.3's "forced backups before structural changes" is Stage-2+ in
+execution. The broader and cheaper piece — wall-clock-periodic
+snapshots of the live DB while the cognitive loop is running — ships
+now as `backup_db.py` because pre-launch is the right time to start
+producing backups (every hour without one is a window where any DB-
+loss event is unrecoverable). Same `sqlite3 .backup` mechanism as the
+existing pre-boot snapshot in `run_cognitive.sh`, online and safe
+under concurrent writes.
+
+**Mechanism.** `backup_db.py --loop $LEVIATHAN_BACKUP_INTERVAL`
+launched as a background process by `run_cognitive.sh` after the pre-
+flight pass and before the cognitive process; an `EXIT` trap cleans
+it up on Slurm-job teardown. Snapshots land in
+`$LEVIATHAN_BACKUP_DIR` (default `data/backups/`), named
+`cognitive_run.db.YYYY-MM-DDTHH-MM-SSZ` so age-based pruning is
+trivial. Default interval one hour, env-overridable.
+
+**Retention.** Wall-clock based so interval can be tuned without
+breaking the policy: every snapshot kept for the first 24h; one per
+calendar day (UTC) for 24h–30d; one per calendar month (UTC) for
+30d–365d; older than 365d deleted. Pre-boot snapshots (`*.pre-boot.*`)
+have a separate naming convention and are not touched by this prune
+loop — they accumulate until separately addressed (deferred item).
+
+**Storage destination.** Same filesystem as the live DB (ARC's
+backing storage is the failure-domain assumption per Jason 2026-05-
+24). Protects against software-fault DB loss (bad migration, errant
+DELETE, cognitive-loop bug) but not against ARC-level filesystem
+catastrophe. Offsite leg deferred until a clean destination exists;
+the v1 ships local-only so launch is not blocked.
+
+**Verification.** `verify_backup.py` opens a snapshot read-only, runs
+`PRAGMA integrity_check`, and reports row counts on the durable-
+record tables (`goals`, `memory_entries`, `scratchpads`, `messages`).
+Defaults to the latest snapshot in the backup dir; accepts an
+explicit path. Intended to be run manually as a pre-launch restore
+drill (per §32.3 "Restore drills get rehearsed periodically so the
+path is exercised, not just defined") and ad-hoc when a backup is
+about to be relied on.
+
+**Scope-boundary stance.** Both scripts and the launch-script
+integration sit outside autonomous-modification scope per §32.2's
+OS-strict-end (recovery surfaces). They are operational
+infrastructure: the system being backed up must not be able to
+modify what backs it up. The cognitive loop has no tool that writes
+to `data/backups/` or invokes `backup_db.py`.
+
+**Deferred follow-ups.** Pre-boot snapshot pruning (currently
+unbounded); offsite leg once a destination is settled;
+backup-coverage assertion in the brainstormer's startup context (so
+the system knows the snapshot floor it can lose to); restore-drill
+cadence as a periodic operational item rather than ad-hoc.
+
 ---
 
 ## 33. Current state — end of session 2026-05-17
