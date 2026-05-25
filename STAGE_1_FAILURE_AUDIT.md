@@ -316,7 +316,10 @@ applicable to this mode.
 - **D** — data-preservation primitives (FK constraints, WAL +
   `busy_timeout=5000`, idempotent `_run_migrations`, soft gate on
   destructive DAG ops [design only, ops not exposed in construction
-  slice], `cognitive_run.db.pre-boot.<ts>` snapshot per `e862de4`)
+  slice], `cognitive_run.db.pre-boot.<ts>` snapshot per `e862de4`,
+  **periodic snapshot loop `backup_db.py` with 24h/30d/365d wall-
+  clock retention per §32.7 (`96e4fad`)**, **restore-drill
+  verification via `verify_backup.py`**)
 
 | Failure mode | L1 | L2 | L3 | L4 | L5 | L6 | L7 | L8 | D | Gaps / notes |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -329,8 +332,12 @@ applicable to this mode.
 | Walltime exhausted mid-cycle (no buffer) | | | ✅ sweep recovers claim | | ✅ resubmit | | | | | Self-resubmit lands on next boot |
 | 3 consecutive crashes | | | | | | | ⚠️ **A3 broken** | | | **Currently dangerous.** A3 is the dominant gating risk |
 | Schema mismatch on rollback | | | | | | | ⚠️ **A3 broken** | | | Same as above |
-| Partial `_run_migrations` failure | | | | | ✅ resubmit re-runs migration | ✅ restart re-runs | ⚠️ rollback fires after 3x (A3 again) | ✅ Jason commits | ✅ pre-boot snapshot (`e862de4`) + idempotent migrations | Snapshot is per-boot insurance against the asymmetric-cost case DP v2 names |
-| Bad DAG mutation (semantic, non-crashing) | | | | | | | | | ✅ soft gate (design only) | **Soft gate not implemented yet.** Construction slice excludes `delete_goal` / `merge_goals` entirely, so safe pre-1g maintenance |
+| Partial `_run_migrations` failure | | | | | ✅ resubmit re-runs migration | ✅ restart re-runs | ⚠️ rollback fires after 3x (A3 again) | ✅ Jason commits | ✅ pre-boot snapshot (`e862de4`) + idempotent migrations + hourly snapshot loop (§32.7) | Pre-boot snapshot is primary insurance against the asymmetric-cost case DP v2 names; hourly loop adds steady-state cover from prior boot |
+| Bad DAG mutation (semantic, non-crashing) | | | | | | | | | ✅ soft gate (design only) + hourly snapshot rollback floor (§32.7) | **Soft gate not implemented yet.** Construction slice excludes `delete_goal` / `merge_goals` entirely. Hourly snapshot bounds worst-case state-loss window to backup interval |
+| DB corruption mid-run (page corruption, FK orphan from buggy code path) | | | | | | | | | ✅ hourly snapshot + `verify_backup.py` `PRAGMA integrity_check` (§32.7) | Snapshot loop's online `.backup` API copies are independent of the live file; corruption surfaces in `integrity_check` rather than silently propagating |
+| Bad self-modification damages durable state | | | | | | | | ✅ §32.2 substrate boundary | ✅ hourly snapshot rollback floor (§32.7) | Substrate-out-of-scope keeps most of this away; backup is the floor for whatever slips through. Worst-case loss = backup interval |
+| ARC filesystem catastrophe | | | | | | | | ⚠️ ARC operator | ⚠️ **NOT covered** — backups co-located on same FS | **Offsite leg deferred per §32.7.** ARC backing storage is the failure-domain assumption Jason 2026-05-24 |
+| Backup loop dies silently mid-job | | | | | | | | | ⚠️ **NOT covered** — no liveness signal | Cleanup trap handles graceful teardown; mid-job crash invisible to cognitive loop. Follow-up: `inspect_state.py` last-snapshot-age check |
 | Drift-flag false-positive | | | | | | | | | ✅ auto-clear on next pass | §31 `iteration_at_creation` backfill prevents fresh-boot false-flag |
 | Scout-fanout heartbeat gap | | ✅ scout `_beat` keeps `cognitive_pipeline` row fresh | ✅ 2h claim absorbs | | | | | | | First-boot log confirmation added in `e862de4` |
 | Goal-id race (future 1f) | | | ⚠️ JIT `'needed'` set on drift-flagged goal then claim — read-then-write gap | | | | | | | Stage-1 is serial so currently OK; flag for 1f |
@@ -342,16 +349,28 @@ applicable to this mode.
 | `seed_meta_goals.py` reruns | | | | | | | | | ✅ INSERT-OR-IGNORE | §24 explicitly idempotent |
 | Structural cycle has no trigger at boot | | | | | | | | | ⚠️ no `'needed'` stamped, drift flags need 5+ iters to age | **Cold-start mismatch with Jason's expectation.** Resolve in `seed_meta_goals.py` by pre-stamping `'needed'` on selected existing goals |
 
-⚠️ clusters as of `e862de4`:
+⚠️ clusters as of `96e4fad`:
 - A3 (rows "3 consecutive crashes" + "schema mismatch on rollback") —
-  Jason-side fix, sequenced before smoke-test boot.
-- Cold-start structural-cycle trigger — resolve in `seed_meta_goals.py`
-  by pre-stamping `'needed'` on selected existing goals (natural
-  candidates: the four 40+ task SWE-Bench leaves per §14, plus existing
-  top-level goals so upward extension fires immediately).
+  Jason-side fix, sequenced before smoke-test boot. Still dominant.
+- ARC filesystem catastrophe — out of Stage-1 coverage; backups are
+  co-located. Offsite leg is the §32.7 deferred follow-up; lands
+  when a clean destination exists.
+- Backup loop dies silently mid-job — no liveness signal in the
+  cognitive pipeline today. Follow-up: extend `inspect_state.py
+  status` to flag latest-snapshot age against `LEVIATHAN_BACKUP_INTERVAL`.
 - Goal-id race (future 1f) — flagged for the 1f design, not Stage-1.
 - Watchdog-itself-dies — §22 peer-supervisor territory, deliberately
   out of Stage-1 scope.
+
+Resolved since the original drafting (`e862de4`):
+- Cold-start structural-cycle trigger — addressed in
+  `seed_meta_goals.py` (`566c4b1`) via pre-stamping of top-level
+  orphans + high-task-count leaves. Resolves the original §35 G.1
+  cold-start row.
+- Periodic backup coverage — added via `backup_db.py` (`96e4fad`,
+  §32.7). Strengthens DB-loss coverage from boot-only-snapshot to
+  hourly steady-state, with a documented `verify_backup.py`
+  restore-drill primitive.
 
 ### G.2 Blast-radius rings (data preservation)
 
@@ -403,6 +422,11 @@ what isn't.
                 │ │ • READONLY_COMMANDS allowlist (env_adapter) │ │
                 │ │     ↑ planner-read / worker-write gate      │ │
                 │ │ • pre-boot DB snapshot (run_cognitive.sh)   │ │
+                │ │ • periodic backup loop (backup_db.py →      │ │
+                │ │   data/backups/, 24h/30d/365d retention)    │ │
+                │ │ • restore-drill verify (verify_backup.py)   │ │
+                │ │     ↑ backups co-located on ARC FS;         │ │
+                │ │       offsite leg deferred (§32.7)          │ │
                 │ └─────────────────────────────────────────────┘ │
                 │ ┌─────────────────────────────────────────────┐ │
                 │ │ Durable interface (forward-compat per §32.3)│ │
@@ -436,23 +460,27 @@ The boundary §32.2's strict-end keeps autonomous-modification out of:
 the **inner two boxes** (substrate + durable interface). The everyday-
 end (outer box) is in scope. The asymmetric write/read line cuts
 across the substrate's allowlist: workers can author scripts, planners
-can only read them. The pre-boot snapshot lands in the substrate ring
-because it's a recovery primitive on the durable record, not a writable
-runtime surface.
+can only read them. Both the pre-boot snapshot and the periodic
+backup loop land in the substrate ring because they are recovery
+primitives on the durable record, not writable runtime surfaces;
+the cognitive loop has no tool that mutates `data/backups/` or
+invokes `backup_db.py`. The local-only backup destination protects
+against software-fault DB loss (bad migration, errant DELETE,
+cognitive-loop bug) but not against ARC filesystem catastrophe; that
+gap is explicit in the matrix and §32.7 names the offsite leg as
+the deferred follow-up.
 
-### G.3 Pre-boot checklist (5 items, status as of this commit)
+### G.3 Pre-boot checklist (7 items, status as of `96e4fad`)
 
 1. **A3** — refresh `~/leviathan_stable` (Jason-side). **Open.**
    Without it, the rollback layer is worse than absent. Sequence
    before any smoke-test boot. Largest single robustness lever.
 2. **Pre-stamp `decomposition_status='needed'`** on selected existing
-   goals inside `seed_meta_goals.py`. **Deferred to that script's
-   implementation.** Otherwise the first ~5 hours show no autonomous
-   structural mutation despite the construction-quality slice being
-   ready to run. Mismatch with the "considerable self-modification
-   when it first starts" expectation. Natural candidates: the four
-   40+ task SWE-Bench leaves (§14) plus existing top-level goals so
-   upward extension fires immediately.
+   goals inside `seed_meta_goals.py`. **Shipped (`566c4b1`).** Top-
+   level orphans + leaves with ≥30 direct tasks (threshold matches
+   §14's four 40+ task SWE-Bench leaves) get the stamp, resolving
+   the cold-start mismatch with "considerable self-modification when
+   it first starts."
 3. **Pre-boot DB snapshot.** **Shipped (`e862de4`).** Cheap insurance
    against partial `_run_migrations` failure.
 4. **Scout heartbeat empirical confirmation.** **Shipped (`e862de4`).**
@@ -463,6 +491,18 @@ runtime surface.
    `db.py:115` already sets `wal_autocheckpoint=1000`; growth is
    bounded passively. Belt-and-suspenders only if a long-running
    reader holds checkpoint progress back for extended periods.
+6. **Periodic backup loop with verify-restore drill.** **Shipped
+   (`96e4fad`, §32.7).** `backup_db.py` launched as background process
+   by `run_cognitive.sh`; `verify_backup.py` for ad-hoc restore-drill
+   verification. **Pre-launch action**: run `verify_backup.py` once
+   within the first hour to confirm the loop is producing usable
+   snapshots before assuming the steady-state coverage holds.
+7. **Apply `seed_meta_goals.py` + `seed_self_knowledge.py`** against
+   the production DB before launch. **Open (sequenced after A3).**
+   Both ship as idempotent dry-run-default scripts (`566c4b1`,
+   `d4e0a8a`); the live `--apply` step is the operator action that
+   actually lands the meta-goal layer + self-knowledge memory
+   entries + cold-start stamps.
 
 ### G.4 Corrections to the initial drafting
 
@@ -492,6 +532,21 @@ runtime surface.
   during the restart window). Worth tracing once empirical traces
   exist; speculation pre-boot risks designing against scenarios
   that don't happen.
+- ARC-side infrastructure failure modes (filesystem catastrophe,
+  Slurm controller crash, node hardware failure mid-job). The
+  periodic backup loop's local-only destination is honest about
+  not covering these; the matrix and rings reflect that as ⚠️
+  rather than papered-over with assumed coverage. The offsite
+  backup leg (§32.7 deferred follow-up) is the response if/when
+  a clean destination exists. Stage-2+ peer-supervisor (§22)
+  also helps with the Slurm-controller and node-hardware sub-
+  cases by giving the system a sibling pipeline to fall over to.
+- Backup-loop liveness monitoring. The cleanup trap handles
+  Slurm-job teardown, but a backup process crashing mid-job is
+  currently invisible to the cognitive pipeline. Cheapest fix:
+  `inspect_state.py status` extension that flags latest-snapshot
+  age against `LEVIATHAN_BACKUP_INTERVAL` — surfaces "loop has
+  not fired in N intervals" without adding a heartbeat protocol.
 
 This review is a Stage-1-boot artifact, not a durable invariant. The
 file pointers and layer counts will go stale as the architecture
