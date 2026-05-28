@@ -5925,3 +5925,71 @@ historical snapshots.
   empirical signal. Project/goal-level priority is the lever Jason asked
   for; finer-grained leaf priority is a separate capability that should wait
   for evidence the FIFO leaf order actually bites.
+
+
+---
+
+## 43. Current state — seed_meta_goals dry-run findings + --stamp-limit
+
+### What prompted this session
+
+Running `seed_meta_goals.py --dry-run` against the production DB before
+first boot revealed that the "3-6 top-level orphan goals to stamp" estimate
+from §14 was badly off: **24 goals** qualified as cold-start candidates.
+The DB's goal DAG is nearly flat — most goals have no inbound
+`contributes_to` edges — so almost every active goal is technically a
+top-level orphan. The leaves qualify under both criteria (orphan + task
+count above threshold). Pre-stamping all 24 on first boot would dump a
+large `decomposition_status='needed'` backlog into the structural cycle,
+making cycle_summary signal hard to interpret during the early soak window.
+
+### Fix: --stamp-limit N flag on seed_meta_goals.py
+
+`stamp_cold_start` now accepts an optional `stamp_limit` parameter. When
+set, only the N highest-priority candidates (ordered `priority DESC,
+created_at ASC, id` to mirror `get_goals_needing_decomposition`'s claim
+order) are stamped on that run. The remainder keep `decomposition_status
+NULL`; the candidate query already filters on `NULL`, so a later
+unlimited re-run picks them up cleanly with no special handling.
+
+Recommended smoke-test boot command:
+
+```
+python3 seed_meta_goals.py --apply --stamp-limit 3
+python3 seed_self_knowledge.py --apply
+sbatch run_cognitive.sh
+```
+
+This stamps exactly the 3 goals the structural cycle would claim first,
+letting the early cycles proceed against a readable, bounded backlog. After
+the §37 watch-list soak (24-72h), run `seed_meta_goals.py --apply` (no
+limit) to stamp the remaining candidates.
+
+### What changed
+
+- `seed_meta_goals.py` — `--stamp-limit N` argparse flag; `stamp_cold_start`
+  `stamp_limit` parameter; deduplication + ordering step; `deferred` list
+  returned in the result dict; print section shows stamped-now vs. deferred
+  counts and goal previews when limit is set.
+- `_select_cold_start_candidates` ORDER BY fixed to include `created_at` for
+  deterministic tie-breaking, matching the structural cycle's claim order.
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi`. Commit: `576e939`
+  (--stamp-limit addition, rebased onto §42's `update_goal_priority` commit).
+- Pipeline still OFFLINE. §15's smoke-test stance unchanged; A3 remains the
+  gating piece. Production DB not modified this session.
+
+### Don't do
+
+- §15's through §42's "Don't do" lists apply in full.
+- Don't lower `--stamp-limit` below 3 for the initial boot without
+  re-reading cycle_summary after the first few cycles. 3 gives the structural
+  cycle enough work to exercise goal-DAG enforcement, drift-flag detection, and
+  the new `update_goal_priority` tool without drowning the soak signal in
+  backlog noise.
+- Don't remove `--stamp-limit` from the seed command for first boot even if
+  the 24-orphan situation "feels wrong." The flat DAG is real — it is not a
+  schema artifact — and the backlog problem is genuine. Validate first; stamp
+  the rest after signal is readable.
