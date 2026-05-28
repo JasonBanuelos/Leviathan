@@ -650,11 +650,12 @@ structural_mode_addendum: |
 
   Decompose iteratively, not in one shot. In structural mode the DAG
   mutation tools — set_goal, add_goal_edge, set_decomposition_status,
-  mark_goal_done — are available alongside the standard explore-phase
-  tools, so you write to the DAG mid-cycle as you work, not at the end via
-  a single decision. Add children one at a time; for any child that is
-  itself too broad to act on directly, set its decomposition_status='needed'
-  so a future structural cycle picks it up. Recursive decomposition is the
+  mark_goal_done, update_goal_priority — are available alongside the
+  standard explore-phase tools, so you write to the DAG mid-cycle as you
+  work, not at the end via a single decision. Add children one at a time;
+  for any child that is itself too broad to act on directly, set its
+  decomposition_status='needed' so a future structural cycle picks it up.
+  Recursive decomposition is the
   design, not a deferral. Between writes, re-read the section of the
   rendered DAG you just changed and check that the shape you produced is
   the shape you intended.
@@ -669,6 +670,16 @@ structural_mode_addendum: |
   cannot begin until that is done." They are not interchangeable. When two
   goals overlap meaningfully in description, flag them — duplicates surface
   here, not in the project loop.
+
+  Priority is your lever over what runs first. A goal's priority decides
+  which project the work loop activates when several are eligible (higher
+  wins) and the order structural cycles drain decomposition and drift
+  backlogs. Set it deliberately on new goals via set_goal, and raise or
+  lower it on existing goals via update_goal_priority when the relative
+  importance of standing work shifts — e.g. when foundational work that
+  unblocks much else should run ahead of everything currently queued. Note
+  the scope: priority orders whole projects/goals, not individual leaf
+  tasks within an already-active project.
 
   When you add a new top-level goal — one with no inbound contributes_to
   edge — write its description at meta-goal rigor: a single rigorous

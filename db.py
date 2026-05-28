@@ -1327,6 +1327,22 @@ class MiniDatabase:
             conn.commit()
         print(f"[DB] Updated goal {goal_id} description: {description[:60]}")
 
+    def update_goal_priority(self, goal_id: str, priority: int):
+        # Live re-prioritization of an existing goal. Priority feeds
+        # get_active_root_task()'s project-selection sort (higher wins) and
+        # the structural-cycle ordering in get_goals_needing_decomposition /
+        # get_drift_flagged_goals. No sentinel guard: re-prioritizing is
+        # non-destructive and routing is by id, not priority.
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                "UPDATE goals SET priority = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (int(priority), goal_id)
+            )
+            if cur.rowcount == 0:
+                raise ValueError(f"No goal found with id {goal_id}")
+            conn.commit()
+        print(f"[DB] Updated goal {goal_id} priority -> {priority}")
+
     def bulk_reassign_tasks(self, from_goal: str, to_goal: str) -> int:
         """Move every task on from_goal to to_goal. Returns rows affected."""
         if from_goal == to_goal:

@@ -432,8 +432,14 @@ the work actually lands:
   scope-shifting `update_goal_description`. Destructive or restructuring;
   unsafe in the hot path.
 
-The DB methods all exist (added during 1a). 1g exposes structural ones as
-brainstormer tools, gated by mode.
+Most of these DB methods were added during 1a. Two exceptions, corrected
+since this list was first written: `update_goal_priority` did **not** exist
+in db.py (only `create_goal(priority=...)` at creation time and the private
+`_get_goal_priority` reader) — it was added later, alongside its
+structural-mode tool exposure (see §42), so live re-prioritization now
+works end to end. `merge_goals` / `remove_goal_edge` should be re-checked
+against db.py before 1g wires them, rather than assumed present. 1g exposes
+the structural ones as brainstormer tools, gated by mode.
 
 **2. Upward extension as a first-class structural mode.** Today's "roots"
 (SWE-Bench, env_awareness, orchestration) aren't real roots; they're
@@ -5248,6 +5254,38 @@ visibly painful, the 1f case strengthens materially.
    Under K2.6's loose rate, this composition is unlikely to be
    urgent.
 
+**Priority-ordering requirement (folded in 2026-05-28).** When 1f is
+built, its claim machinery must honor goal priority — this is a hard
+requirement on rung 2, not an optional extra. Two specific obligations:
+
+1. **The atomic-claim / leaf-selection query must `ORDER BY` goal
+   priority** (descending), so that the project-level priority lever the
+   brainstormer now controls via `set_goal` / `update_goal_priority` (§42,
+   2026-05-28 session) survives concurrent dispatch instead of degrading
+   to the current `created_at ASC` FIFO in
+   `get_pending_tasks_with_met_deps`. Today, project selection
+   (`get_active_root_task`) is priority-aware but intra-/cross-project leaf
+   ordering is pure FIFO; once N workers drain pending leaves in parallel,
+   FIFO would silently override the brainstormer's stated priorities.
+2. **1f must decide claim scope explicitly: global vs. per-active-root.**
+   If workers only ever claim leaves under the single active root, project
+   priority (already enforced by `get_active_root_task`) does the ordering
+   work and the claim query's `ORDER BY priority` is just intra-project
+   tie-breaking. If workers claim leaves globally across all eligible
+   projects, the claim-query priority ordering becomes load-bearing for
+   "high-priority work runs first." This scope choice is currently
+   unresolved in §5.8 and determines how much the priority ordering
+   actually buys; resolve it deliberately when 1f is designed, do not
+   default into it.
+
+Rationale for deferring the wiring rather than doing it now: the
+atomic-claim query does not yet exist (no `claimed_by` column, no
+`get_and_claim_executable_leaf`), so adding priority ordering today would
+mean building against a not-yet-written interface and pre-deciding the
+scope question above. Cleaner to land it inside 1f where the query is
+written fresh. See §42 for the project-level priority lever that this
+requirement protects under concurrency.
+
 ### 38.5 Response ladder discipline (cross-cutting)
 
 For each deferred gap in the registry, the response ladder is
@@ -5805,3 +5843,85 @@ becomes the first online run of Stage-1 substrate.
   observables are designed to read.
 
 
+---
+
+## 42. Current state — end of session 2026-05-28
+
+Small, self-contained code session. Closed a real gap in the
+brainstormer's control surface: it could set a goal's priority only at
+*creation* time, with no way to re-prioritize standing work. Question that
+prompted it (Jason): "can the brainstormer prioritize which projects get
+worked on first — e.g. parallelization work ahead of everything else?"
+Investigation showed the project-selection path was already priority-aware;
+the missing piece was live re-prioritization. §14-§41 remain accurate as
+historical snapshots.
+
+### What the investigation found (the control surface as it stood)
+
+- `get_active_root_task` (db.py) already picks the active project by
+  sorting eligible roots on status, then **goal priority DESC** — so
+  project selection has always been priority-aware.
+- `get_goals_needing_decomposition` and `get_drift_flagged_goals` both
+  `ORDER BY priority DESC` — structural-cycle ordering is priority-aware too.
+- The brainstormer could set priority via `set_goal` (creation) and shift
+  the active project via `switch_project` / `new_project`.
+- **The gap:** no `update_goal_priority` existed in db.py at all (only
+  `create_goal(priority=...)` and the private `_get_goal_priority` reader),
+  and nothing exposed it as a tool — so an existing goal's priority was
+  immutable. §11's claim that "the DB methods all exist (added during 1a)"
+  was inaccurate on this point; corrected in place.
+- Intra-project leaf ordering is pure `created_at ASC` FIFO
+  (`get_pending_tasks_with_met_deps`); priority does not reach individual
+  leaves. Left as-is deliberately — see §38.4's priority-ordering
+  requirement, folded into 1f rather than done speculatively now.
+
+### Code shipped this session
+
+- `db.py` — new `update_goal_priority(goal_id, priority)`, mirroring the
+  `update_goal_description` pattern (rowcount guard raising on unknown id,
+  no sentinel guard since re-prioritizing is non-destructive and routing is
+  by id). Updates `priority` + `updated_at`.
+- `agents.py` — `update_goal_priority` added to the `BrainstormerAction`
+  action enum; dispatcher branch requiring `goal_id` + `goal_priority`
+  (absent-tool observation is the structural-only gate, same shape as the
+  other mutation actions); `goal_priority` and `goal_id` field docs widened
+  to cover the new action.
+- `run_cognitive.py` — `_update_goal_priority_tool` closure wired into the
+  structural-mode tool block (installed only when the cycle holds a
+  decomposition claim) and added to the `finally` pop-list so a subsequent
+  non-structural cycle can't pick it up.
+- `prompts/brainstormer.yaml` — `update_goal_priority` added to the
+  structural-mode addendum's enumerated mutation tools, plus a short
+  "Priority is your lever over what runs first" paragraph framing priority
+  as project/goal-level (not leaf-level) and naming when to raise it.
+
+### Briefing edits this session
+
+- §11 — corrected the "DB methods all exist" claim; flagged `merge_goals` /
+  `remove_goal_edge` as still-to-verify before 1g wires them.
+- §38.4 — added the **priority-ordering requirement** for 1f: the
+  atomic-claim/leaf-selection query must `ORDER BY` goal priority so the new
+  project-level lever survives concurrent dispatch, and 1f must resolve
+  claim scope (global vs. per-active-root) explicitly. Documented why the
+  wiring is deferred to 1f (the claim query doesn't exist yet).
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi`.
+- Pipeline still OFFLINE. §15's "smoke-test once at end of Stage 1" still
+  stands; A3 remains the gating piece. This session changed no production
+  state.
+- The new tool only activates inside structural cycles, so it will first
+  exercise during the smoke-test boot's structural-cycle activity.
+
+### Don't do
+
+- §15's through §41's "Don't do" lists still apply in full.
+- Don't wire goal-priority ordering into worker dispatch now. The
+  atomic-claim query doesn't exist (1f unbuilt); the ordering and the
+  global-vs-per-root scope decision belong inside 1f per §38.4. Doing it now
+  is building against a not-yet-written interface.
+- Don't add a `tasks.priority` column or per-leaf priority ordering ahead of
+  empirical signal. Project/goal-level priority is the lever Jason asked
+  for; finer-grained leaf priority is a separate capability that should wait
+  for evidence the FIFO leaf order actually bites.

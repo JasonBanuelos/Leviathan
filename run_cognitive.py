@@ -992,10 +992,18 @@ def _run_brainstormer_cycle(
                 return json.dumps({"error": f"{type(e).__name__}: {e}"})
             return json.dumps({"ok": True, "goal_id": gid, "status": "done"})
 
+        def _update_goal_priority_tool(gid: str, priority: int) -> str:
+            try:
+                db.update_goal_priority(gid, priority)
+            except Exception as e:
+                return json.dumps({"error": f"{type(e).__name__}: {e}"})
+            return json.dumps({"ok": True, "goal_id": gid, "priority": priority})
+
         brainstormer.tools["set_goal"] = _set_goal_tool
         brainstormer.tools["add_goal_edge"] = _add_goal_edge_tool
         brainstormer.tools["set_decomposition_status"] = _set_decomposition_status_tool
         brainstormer.tools["mark_goal_done"] = _mark_goal_done_tool
+        brainstormer.tools["update_goal_priority"] = _update_goal_priority_tool
 
     # --- Heartbeat hook for structural cycles ---
     # Refreshes claim_heartbeat at the top of each brainstormer step so
@@ -1063,7 +1071,8 @@ def _run_brainstormer_cycle(
         # structural cycle can't accidentally pick them up via the runner's
         # tool dict. §1g item 7 structural-only gate.
         for _k in ("set_goal", "add_goal_edge",
-                   "set_decomposition_status", "mark_goal_done"):
+                   "set_decomposition_status", "mark_goal_done",
+                   "update_goal_priority"):
             brainstormer.tools.pop(_k, None)
         # Release a structural claim (if any) before the function returns.
         # Default ladder:

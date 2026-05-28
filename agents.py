@@ -151,6 +151,7 @@ class BrainstormerAction(BaseModel):
         "add_goal_edge",
         "set_decomposition_status",
         "mark_goal_done",
+        "update_goal_priority",
         "spawn_scouts",
         "decide",
     ] = Field(
@@ -213,8 +214,12 @@ class BrainstormerAction(BaseModel):
     )
     goal_priority: Optional[int] = Field(
         default=None,
-        description="Priority for the new goal — higher is more important "
-        "(action='set_goal'; default 0)."
+        description="Goal priority — higher is more important. For "
+        "action='set_goal' it is the new goal's priority (default 0). For "
+        "action='update_goal_priority' it is the new priority for the existing "
+        "goal named by goal_id, and is required. Priority drives which project "
+        "get_active_root_task picks first and the order structural cycles "
+        "process goals, so raise it on the work that should run ahead."
     )
     goal_edges: Optional[list[GoalEdge]] = Field(
         default=None,
@@ -225,8 +230,9 @@ class BrainstormerAction(BaseModel):
     goal_id: Optional[str] = Field(
         default=None,
         description="The goal being operated on. For action='add_goal_edge' "
-        "this is the from_goal (the child). For action='set_decomposition_status' "
-        "and action='mark_goal_done', the goal whose state is being changed."
+        "this is the from_goal (the child). For action='set_decomposition_status', "
+        "action='mark_goal_done', and action='update_goal_priority', the goal "
+        "whose state is being changed."
     )
     to_goal: Optional[str] = Field(
         default=None,
@@ -1054,6 +1060,18 @@ class AgentRunner:
             if "mark_goal_done" in tools:
                 return tools["mark_goal_done"](gid)
             return '{"error": "No mark_goal_done tool available (structural mode only)"}'
+
+        elif action == "update_goal_priority":
+            gid = parsed.goal_id or ""
+            new_priority = parsed.goal_priority
+            print(f"      [UpdateGoalPriority]: {gid} -> {new_priority}")
+            if not gid or new_priority is None:
+                return ('{"error": "update_goal_priority requires goal_id and '
+                        'goal_priority"}')
+            if "update_goal_priority" in tools:
+                return tools["update_goal_priority"](gid, new_priority)
+            return ('{"error": "No update_goal_priority tool available '
+                    '(structural mode only)"}')
 
         elif action == "spawn_scouts":
             questions = parsed.scout_questions or []
