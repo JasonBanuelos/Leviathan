@@ -631,10 +631,14 @@ def _select_cold_start_candidates(
     skip_placeholders = ",".join("?" * len(skip_ids))
 
     with db._get_connection() as conn:
-        # Top-level orphans
+        # Top-level orphans. created_at is selected so the --stamp-limit
+        # cap can order candidates identically to the structural cycle's
+        # claim order (get_goals_needing_decomposition: priority DESC,
+        # created_at ASC) — capping then stamps exactly the goals the
+        # cycle would claim first.
         orphan_rows = conn.execute(
             f"""SELECT g.id, g.description, g.priority,
-                       g.decomposition_status
+                       g.decomposition_status, g.created_at
                 FROM goals g
                 WHERE g.status = 'active'
                   AND g.decomposition_status IS NULL
@@ -643,14 +647,14 @@ def _select_cold_start_candidates(
                       SELECT 1 FROM goal_edges e
                       WHERE e.to_goal = g.id AND e.relation = 'contributes_to'
                   )
-                ORDER BY g.priority DESC, g.id""",
+                ORDER BY g.priority DESC, g.created_at ASC, g.id""",
             tuple(skip_ids),
         ).fetchall()
 
         # High-task-count leaves
         leaf_rows = conn.execute(
             f"""SELECT g.id, g.description, g.priority,
-                       g.decomposition_status,
+                       g.decomposition_status, g.created_at,
                        (SELECT COUNT(*) FROM tasks t
                           WHERE t.goal_id = g.id) AS task_count
                 FROM goals g
@@ -667,19 +671,46 @@ def _select_cold_start_candidates(
 
 
 def stamp_cold_start(
-    db: MiniDatabase, apply: bool, leaf_threshold: int
+    db: MiniDatabase, apply: bool, leaf_threshold: int,
+    stamp_limit: Optional[int] = None,
 ) -> dict:
-    """Stamp decomposition_status='needed' on the cold-start candidates."""
+    """Stamp decomposition_status='needed' on the cold-start candidates.
+
+    stamp_limit: when set, only the N highest-priority candidates get
+        stamped, ordered (priority DESC, created_at ASC) to mirror the
+        structural cycle's claim order — so a capped run stamps exactly
+        the goals the cycle would claim first. The remaining candidates
+        keep decomposition_status NULL, which means a later unlimited
+        re-run (the candidate query filters NULL) picks them up cleanly.
+        Use for the smoke-test boot: validate structural-cycle quality
+        on a few cycles, then re-run without the cap to stamp the rest.
+    """
     orphans, leaves = _select_cold_start_candidates(db, leaf_threshold)
 
     # Deduplicate — a goal can be both orphan and leaf.
     seen: set[str] = set()
-    stamped: list[dict] = []
+    deduped: list[dict] = []
     for r in orphans + leaves:
         if r["id"] in seen:
             continue
         seen.add(r["id"])
-        stamped.append(r)
+        deduped.append(r)
+
+    # Cap by claim order so --stamp-limit N stamps exactly the N goals
+    # the structural cycle would claim first. Tie-break on id for
+    # determinism (created_at can collide at second granularity).
+    ordered = sorted(
+        deduped,
+        key=lambda r: (-(r.get("priority") or 0),
+                       r.get("created_at") or "",
+                       r["id"]),
+    )
+    if stamp_limit is not None:
+        stamped = ordered[:stamp_limit]
+        deferred = ordered[stamp_limit:]
+    else:
+        stamped = ordered
+        deferred = []
 
     if apply:
         for r in stamped:
@@ -690,7 +721,8 @@ def stamp_cold_start(
 
     return {"orphan_candidates": orphans,
             "leaf_candidates": leaves,
-            "stamped": stamped}
+            "stamped": stamped,
+            "deferred": deferred}
 
 
 # ---------------------------------------------------------------------
@@ -722,6 +754,15 @@ def main():
         "--leaf-threshold", type=int, default=30,
         help="Minimum direct task count to pre-stamp a leaf goal "
              "(default 30 per §14's four 40+ task SWE-Bench leaves).",
+    )
+    parser.add_argument(
+        "--stamp-limit", type=int, default=None, metavar="N",
+        help="Cap pre-stamping to the N highest-priority candidates "
+             "(claim order: priority DESC, created_at ASC). The rest stay "
+             "decomposition_status NULL; a later unlimited re-run picks "
+             "them up. Use for the smoke-test boot — validate structural-"
+             "cycle quality on a few cycles before committing the full "
+             "backlog. Default: stamp all candidates.",
     )
     parser.add_argument(
         "--db", default=None,
@@ -772,10 +813,13 @@ def main():
 
     # --- Cold-start trigger pre-stamping ---
     if not args.skip_stamp:
+        limit_note = (f", stamp-limit {args.stamp_limit}"
+                      if args.stamp_limit is not None else "")
         print(f"\n=== Pre-stamp decomposition_status='needed' "
-              f"(leaf threshold {args.leaf_threshold}) ===")
+              f"(leaf threshold {args.leaf_threshold}{limit_note}) ===")
         report = stamp_cold_start(
             db, apply=args.apply, leaf_threshold=args.leaf_threshold,
+            stamp_limit=args.stamp_limit,
         )
         print(f"  Top-level orphans: {len(report['orphan_candidates'])}")
         for r in report["orphan_candidates"]:
@@ -787,7 +831,18 @@ def main():
             preview = (r.get("description") or "")[:60]
             print(f"    - {r['id']} (tasks {r['task_count']}, "
                   f"priority {r['priority']}): {preview}")
-        print(f"  Total unique goals to stamp: {len(report['stamped'])}")
+        total_candidates = len(report["stamped"]) + len(report["deferred"])
+        if args.stamp_limit is not None:
+            print(f"  Candidates: {total_candidates} unique; "
+                  f"capping to {len(report['stamped'])} "
+                  f"(highest priority by claim order), "
+                  f"deferring {len(report['deferred'])} to a later re-run.")
+            print(f"  Goals to stamp now:")
+            for r in report["stamped"]:
+                preview = (r.get("description") or "")[:70]
+                print(f"    → {r['id']} (priority {r['priority']}): {preview}")
+        else:
+            print(f"  Total unique goals to stamp: {len(report['stamped'])}")
         if args.apply:
             print("  ✅ stamps applied")
         else:
