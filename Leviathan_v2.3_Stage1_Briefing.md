@@ -5993,3 +5993,92 @@ limit) to stamp the remaining candidates.
   the 24-orphan situation "feels wrong." The flat DAG is real — it is not a
   schema artifact — and the backlog problem is genuine. Validate first; stamp
   the rest after signal is readable.
+
+
+---
+
+## 44. PIPELINE ONLINE — launch + post-boot verification runbook (step 7)
+
+### State change
+
+**The pipeline is LIVE as of 2026-05-28.** Every prior section's "still
+OFFLINE" / "smoke-test once at end of Stage 1" framing is now historical.
+Jason executed the six-step launch runbook on ARC: branch checkout, A3
+(`~/leviathan_stable` refresh), pre-Stage-1 DB backup *before* any
+`MiniDatabase()` open (so the untouched-state snapshot precedes the
+migration that every script triggers), seed dry-runs + `--apply`, day-0
+baseline + `inspect_state` eyeball, and `sbatch run_cognitive.sh`. The job
+is submitted and the periodic `backup_db.py` loop is running under
+`run_cognitive.sh`'s EXIT-trap cleanup.
+
+This is the first time the Stage-1 construction-quality slice runs against
+live self-modification. §37/§38/§40 watch lists are now *active*, not
+prospective.
+
+### Step 7 — post-boot verification (the active checklist)
+
+This is the one launch step not yet done at time of writing. Run on ARC
+from the repo dir, with `DB`/`MINI_DB_PATH` exported as in the runbook.
+
+**Within the first hour — restore-drill (§32.7 / G.3 item 6):**
+
+```
+python3 verify_backup.py            # latest snapshot: integrity_check + row counts
+```
+
+A snapshot that opens read-only, passes `PRAGMA integrity_check`, and
+returns plausible row counts on goals/memory_entries/scratchpads/messages
+confirms the backup loop is producing restorable artifacts — not just
+writing files. This closes the one gap the G.3 checklist could not verify
+until the loop ran against the live DB.
+
+**Continuous liveness watch:**
+
+```
+tail -f logs/cognitive-*.log        # structural-cycle dispatch, 🔭 scouts,
+                                     # ✅ scout heartbeat, [PromptSize], [RetrievalPath]
+watch -n 30 'python3 inspect_state.py status'
+```
+
+In the log, the early-cycle signals that say the Stage-1 slice is working
+as designed: structural-cycle dispatch firing against the 3 stamped goals,
+`[RetrievalPath]` classifying lineage vs. global_fallback (§1a tiered
+retrieval), scout spawns + heartbeat (scout primitive), and `[PromptSize]`
+staying clear of the 80k ceiling.
+
+**24h and 72h marks — deferred-gap signal + baseline diff:**
+
+```
+python3 inspect_state.py --db "$DB" gaps     # §38 signals — READ, do not auto-act
+python3 dump_baseline.py --db "$DB"          # diff against day-0 baseline.<ts>.json
+```
+
+`gaps` reports the §38 deferred-gap observables (recognize-act,
+diffuse-mode, concurrent-leaf for 1f). These are *read-only signal* for the
+post-boot 1f / recognize-act decisions — the discipline from §38.5 holds:
+observe the distribution before building against it. The `dump_baseline`
+re-run gives the day-0 → day-1 → day-3 deltas that turn "it's running" into
+measured progress.
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi`. Pipeline **ONLINE**.
+- Seeds applied to production DB (meta-goals + companionship edge,
+  self-knowledge entries, `--stamp-limit 3` cold-start stamps). A pre-Stage-1
+  DB backup exists from before the first migration.
+- Remaining post-boot action: step 7 above, on the stated cadence.
+
+### Don't do
+
+- §15's through §43's "Don't do" lists apply in full.
+- Don't act on `inspect_state gaps` output reflexively. It is signal for a
+  *later* design decision (1f, recognize-act wiring), not a work queue. §38.5's
+  cross-cutting discipline — measure the distribution first — is the whole point
+  of having the registry emit observables instead of triggering action.
+- Don't skip the within-the-hour `verify_backup.py` drill on the assumption
+  the loop "must be working." The G.3 checklist deliberately left this
+  unverifiable until live; an unrun restore-drill is an unverified backup.
+- Don't treat the first crash/rollback as failure of the slice. A watchdog
+  rollback firing is the §35 safety net working as designed; the pre-Stage-1
+  backup + refreshed `~/leviathan_stable` exist precisely so that path is
+  survivable. Capture the log, then diagnose.
