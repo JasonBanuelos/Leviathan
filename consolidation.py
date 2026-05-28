@@ -469,9 +469,11 @@ class ConsolidationEngine:
         return "\n".join(related[:5])  # Limit context
 
     def _build_consolidation_prompt(self, batch_text: str, existing_context: str) -> str:
-        """Build the user content for the consolidation LLM call."""
-        system_prompt = self.loader.load("consolidator")
+        """Build the user content for the consolidation LLM call.
 
+        The consolidator system prompt is applied by the AgentRunner
+        (role="consolidator"), not here — this builds only the user turn.
+        """
         user_parts = []
         if existing_context:
             user_parts.append("=== EXISTING RELATED MEMORIES ===")

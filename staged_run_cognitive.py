@@ -568,10 +568,20 @@ def main():
             role="reviewer", prompt_loader=loader,
             heartbeat_callback=_agent_heartbeat,
         )
+        # Consolidation runs single-turn under its OWN role so it gets the
+        # consolidator system prompt + ConsolidationResponse-shaped output.
+        # Reusing the brainstormer runner here made every consolidation call
+        # run under the brainstormer system prompt/toolset, so the model
+        # emitted {"action": ...} JSON that failed ConsolidationResponse
+        # validation on every batch.
+        consolidator_runner = AgentRunner(
+            role="consolidator", prompt_loader=loader,
+            heartbeat_callback=_agent_heartbeat,
+        )
 
         # Consolidation engine
         consolidator = ConsolidationEngine(
-            db=db, prompt_loader=loader, agent_runner=brainstormer,
+            db=db, prompt_loader=loader, agent_runner=consolidator_runner,
         )
 
         # Context builder

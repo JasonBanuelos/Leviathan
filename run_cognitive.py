@@ -433,10 +433,23 @@ def main():
             stream=True,
             heartbeat_callback=_agent_heartbeat,
         )
+        # Consolidation runs single-turn under its OWN role so it gets the
+        # consolidator system prompt + ConsolidationResponse-shaped output.
+        # Previously this reused the brainstormer runner, which meant every
+        # consolidation call ran under the brainstormer system prompt and
+        # toolset — the model emitted brainstormer-style {"action": ...}
+        # JSON that failed ConsolidationResponse validation ("entries
+        # Field required") on every batch. Mirrors reviewer_runner (no
+        # tools; single-turn).
+        consolidator_runner = AgentRunner(
+            role="consolidator", prompt_loader=loader,
+            stream=True,
+            heartbeat_callback=_agent_heartbeat,
+        )
 
         # Consolidation engine
         consolidator = ConsolidationEngine(
-            db=db, prompt_loader=loader, agent_runner=brainstormer,
+            db=db, prompt_loader=loader, agent_runner=consolidator_runner,
         )
 
         # Context builder
