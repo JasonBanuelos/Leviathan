@@ -6082,3 +6082,155 @@ measured progress.
   rollback firing is the §35 safety net working as designed; the pre-Stage-1
   backup + refreshed `~/leviathan_stable` exist precisely so that path is
   survivable. Capture the log, then diagnose.
+
+
+---
+
+## 45. Current state — end of session 2026-05-29 (first post-fix run review)
+
+Review-and-plan session, no code shipped. First look at a *live post-fix*
+run: graded job 537173 — the first boot after the §H (H.3) step-budget /
+structural-priority / scratchpad fixes — against the audit's H.4 next-run
+checklist, and root-caused the one item that came back red (the burst
+rate-limit). The artifact reviewed was a **partial, mid-run snapshot** Jason
+pulled to get an early read; the run has since exited and the full log is
+pending (next session). §14-§44 remain accurate as historical snapshots.
+
+### What this session reviewed (analysis only — no code shipped)
+
+- Artifact: a mid-run snapshot of **job 537173** (owl047, started 2026-05-29
+  13:03 EDT) — the first run *after* the H.3 fixes. (§H analyzed the pre-fix
+  run, job 536614 / owl055 / 2026-05-28 21:03.) The snapshot ends
+  mid-worker-step-16 of the first leaf task (F1); it is not the full run.
+- Method: scored the snapshot against audit **H.4** ("Next-run verification
+  checklist"), item by item, from log evidence.
+
+### H.4 verification — how the H.3 fixes landed (on the partial snapshot)
+
+6 of 7 green; the one red was pre-registered as the trigger to escalate 1d.
+
+1. **Step budget — GREEN.** Structural cycles print `/60` (the H.3.3
+   token-throttle safety ceiling), workers `/30`. The clean cycles
+   self-terminated at 19 / 11 / 21 / 30 steps; no brainstormer `None`-returns.
+2. **Structural-first — GREEN (biggest win).** `Boot structural drain` ran
+   (L446); **five** structural cycles fired before the first leaf task
+   dispatched (iteration 4, L891) — two inside the drain, three more after the
+   rate-limit window reset (one drift-flag cycle at L466, two
+   decomposition-debt cycles at L573/L709). Whether the latter three were
+   drain-continuation or the in-loop PRIORITY 1.5 path needs the full log to
+   confirm, but either way structural ran far ahead of leaf work — a direct
+   inversion of §H's "structural mode never started."
+3. **Deep structural cycles — PARTIAL.** One cycle did exceed 30 steps
+   (reached 51), proving the old 30-cap no longer silently binds — but that was
+   the degenerate `mark_goal_done` burst below, not deep deliberation. The
+   `🔻 wind-down nudge` never fired (prompt stayed 25-34% of 80k). No clean
+   example of *deep, useful* structural work in the snapshot yet; re-check on
+   the full log.
+4. **Scratchpad usage (was zero) — GREEN (big win).** Four writes/appends
+   (1281, +1196 → 2478, 1565, 354 chars; L142-174, 290, 531) plus a clear at
+   distillation. Was literally 0 calls in the §H run.
+5. **Task-handoff context — GREEN, tentative.** Zero "insufficient context
+   (found N/5)" warnings — but only one leaf task ran in the snapshot, so the
+   sample is thin. Re-check on the full log.
+6. **Burst rate limit — RED.** "Rate limit exceeded … 30 requests" hit twice
+   (L446, L450) during the boot drain. This is exactly H.4 #6's pre-registered
+   trigger ("if it recurs, 1d moves from deferred to required").
+7. **Latent-bug confirms — GREEN.** No `active_root` heartbeat error (the lone
+   `active_root` string in the log is a memory entry *describing*
+   `get_active_root_task`, not an error), and zero `fts5: syntax error`.
+
+Minor, non-blocking: a `switch_project` schema error (L681-684) — the
+brainstormer emitted `switch_project` as a top-level action when it is a
+`decide` *mode* value; it self-corrected on retry (L688). Matrix boot logged
+undecryptable-Megolm warnings on historical events but connected fine.
+
+### Root cause — the rate-limit trip is a `mark_goal_done` feedback gap
+
+The trip was not paced load. One structural cycle (`goal_69ed21df`) fired
+**30 `mark_goal_done` calls in ~1 min** over 26 unique goals, **4 of them
+marked done twice** (`c08def7e`, `d9db9b2d`, `80d5e25b`, `e3b1a37d` — at
+~step 27-30 and again ~46-49). That burst alone is ≥30 req/min → ceiling.
+Mechanism:
+
+- `_mark_goal_done_tool` (run_cognitive.py:1056-1061) calls
+  `db.update_goal_status(gid, "done")` and **always** returns
+  `{"ok": true, …}` regardless of prior state.
+- `update_goal_status` (db.py:1317-1323) is a blind `UPDATE … SET status` with
+  **no current-status check** and — unlike its siblings
+  `update_goal_description` / `update_goal_priority` — **no `rowcount` guard**,
+  so even a non-existent goal id returns success silently.
+
+So the model receives byte-identical success for a real change, a no-op
+re-mark, and a bogus id: it has **no "nothing changed" signal** to stop the
+spree. That missing feedback, not load, is the defect.
+
+**Designed fix (NOT yet implemented):** ~10-line, tool-local change to
+`_mark_goal_done_tool` — read current status first, return `already_done: true`
+/ "no change" when the goal is already done, leaving `update_goal_status` and
+its other callers untouched. Optional, separate hardening: align
+`update_goal_status`'s `rowcount` behavior with its siblings so silent writes
+to missing goals stop — deferred because it touches every caller, out of scope
+for the minimal fix.
+
+### Design decisions this session
+
+- **Defer 1d (rate-aware scheduler).** Every rate-limit datum so far is from
+  the one-time boot structural drain; steady-state dispatch is paced
+  differently (PRIORITY 1.5 budget, ~70% task iterations) and we have *zero*
+  steady-state burst data. Building 1d now means designing a throttle around a
+  boot artifact — exactly what §38.5 ("measure the distribution before building
+  against it") forbids. H.5's "1d required" = required before relying on bursty
+  dispatch, not required this minute.
+- **Do the `mark_goal_done` feedback fix — at the next natural restart, not by
+  interrupting a healthy run.** The hits were non-fatal (drain error logged
+  non-fatal; the one downstream distillation `None` retried clean, L540). The
+  duplicate-marking is a *defect, not a signal awaiting samples* — and leaving
+  it in **pollutes the very steady-state data we'd gather** (you couldn't tell
+  real load from a loop re-issuing calls). So fix it to clean the signal, then
+  measure.
+- **Data-gathering and fix-prep are parallel, decoupled tracks.** This repo
+  checkout does not touch owl047's running copy at `/home/j23/Leviathan`;
+  prepping/landing the fix on the branch never disrupts a live job — it just
+  waits for the next restart to be picked up.
+
+### Operational state
+
+- Branch: `claude/review-stage-1-briefing-wLMEi`. Pipeline now **OFFLINE** —
+  job 537173 has exited. The Matrix/text alert reports a **clean exit** (not a
+  crash, not a watchdog rollback); the exit *reason* is unknown until the full
+  log is read.
+- This session shipped no code and changed no production state. The H.4
+  scorecard above rests on a *partial mid-run snapshot* and is provisional.
+- Branch mechanics: the web session was auto-assigned
+  `claude/practical-johnson-fwQ0s`, but all live work (§H, §44, this entry)
+  lives on `claude/review-stage-1-briefing-wLMEi` per Jason's direction; this
+  update is committed there.
+
+### Open items / next session priorities
+
+1. **Get + analyze the full clean-exit log for job 537173.** Specifically:
+   (a) the exit reason (walltime requeue / work exhausted / manual?);
+   (b) the **steady-state** 30-req/min behaviour — does the ceiling get hit
+   *after* the boot drain, or was it boot-only? This is the datum that decides
+   1d; (c) re-grade H.4 #3 (deep structural) and #5 (handoff context) on full
+   data — the snapshot samples were thin; (d) scratchpad carry-*across*-cycles
+   (the second half of H.4 #4).
+2. **Implement the `mark_goal_done` feedback fix** (designed above), land on the
+   branch, ready for the next restart.
+3. **Fold the H.4 verification results into audit Section H** (e.g. a new
+   "H.6 — first post-fix run: verification results") so the audit stays the
+   system-of-record for failure-mode tracking; this briefing entry is the
+   session log.
+4. **1d stays deferred** pending the steady-state burst data from (1b).
+
+### Don't do
+
+- §15's through §44's "Don't do" lists apply in full.
+- Don't build 1d off the boot-drain bursts. Wait for steady-state burst data
+  from the full log / next run (§38.5).
+- Don't force a pipeline restart just to land the `mark_goal_done` fix — it's
+  non-fatal and decoupled; it rides the next natural restart.
+- Don't treat the partial-snapshot H.4 scorecard as final; items #3 and #5 rest
+  on thin samples and the full clean-exit log supersedes it.
+- Don't widen the `mark_goal_done` fix into the `update_goal_status` `rowcount`
+  change without auditing all callers — keep the minimal fix tool-local.
