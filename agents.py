@@ -82,7 +82,10 @@ def get_api_client() -> OpenAI:
 
 
 def get_model_name() -> str:
-    return os.environ.get("MINI_VT_MODEL", "Kimi-K2.5")
+    # Fall back to the current model if MINI_VT_MODEL is unset, so a missing
+    # env var doesn't silently downgrade to an older build. Prefer pinning
+    # MINI_VT_MODEL explicitly in .env rather than relying on this default.
+    return os.environ.get("MINI_VT_MODEL", "Kimi-K2.6")
 
 
 # =====================================================================
@@ -567,7 +570,21 @@ class AgentRunner:
         self.temperature = self.config["temperature"]
         self.tools = tools or {}
         self.client = client or get_api_client()
-        self.extra_body = extra_body or {}
+        # Optional per-role API params. extra_body in the role's YAML is the
+        # natural home for K2.6's thinking toggle (it sits next to
+        # temperature, which is already per-role). K2.6 has no graduated
+        # reasoning_effort — thinking is binary on/off:
+        #   extra_body:
+        #     chat_template_kwargs:
+        #       thinking: false     # "instant" mode: skip the reasoning pass
+        # Some endpoint builds name the key enable_thinking instead of
+        # thinking; use whichever the ARC deployment's chat template expects.
+        # Pair an instant-mode role with a lower temperature (Moonshot
+        # recommends ~0.6 instant / ~1.0 thinking). Default is empty, so
+        # behavior is unchanged (endpoint default = thinking on) until a
+        # YAML opts in. A constructor-passed extra_body overrides the YAML.
+        config_extra_body = self.config.get("extra_body") or {}
+        self.extra_body = {**config_extra_body, **(extra_body or {})}
         self.stream = stream
         # Reasoning trace from the most recent _call_api invocation.
         # Populated by both _call_api (non-streaming) and

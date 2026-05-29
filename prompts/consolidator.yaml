@@ -15,6 +15,17 @@ role: consolidator
 max_steps: 1
 temperature: 0.1
 
+# K2.6 thinking toggle (optional). Consolidation is mechanical extraction
+# (input → structured entries) and doesn't need a reasoning pass, so this is
+# a strong candidate for "instant" mode — it was also the source of the worst
+# latency spikes (16k-char reasoning traces on retries). Uncomment to try it.
+# NOTE: confirm the key name the ARC endpoint expects (thinking vs
+# enable_thinking) and consider raising temperature toward ~0.6 for instant
+# mode per Moonshot's guidance. Leave commented to keep current behavior.
+# extra_body:
+#   chat_template_kwargs:
+#     thinking: false
+
 system_prompt: |
   You are a memory consolidation system. Your job is to extract structured,
   self-contained knowledge entries from raw conversation and task data.
