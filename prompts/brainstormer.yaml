@@ -16,11 +16,17 @@
 #   - 30 steps (was 20): accommodates context management + deeper exploration
 
 role: brainstormer
-max_steps: 12  # K2.6 reasoning is expensive per step. 8 was too tight
-               # for exploration; 12 leaves room without giving up
-               # walltime budget. Phase nudges in agents.py
-               # (steps 3 / 7 / 10 / 11) align to this cap. Reassess
-               # downward when scout primitive (1e) lands.
+max_steps: 30  # Restored from 12 after the 2026-05-28 bring-up (job
+               # 536614). The 30->12 cut (1a.5) assumed K2.6 spent
+               # 5-15 min reasoning per call, so few steps were
+               # affordable. The log showed calls complete in ~2s
+               # median / 66s max — the walltime rationale was false,
+               # and 12 starved the decision phase: ~40% of cycles hit
+               # the cap and ~8% produced no decision at all. The prompt
+               # body below still documents the 4-phase 1-5/6-18/19-26/
+               # 27-30 rhythm; 30 re-aligns this cap with what the model
+               # is actually told. Phase nudges in agents.py
+               # (steps 5 / 18 / 26 / 29) match those phase boundaries.
 temperature: 0.4
 
 system_prompt: |

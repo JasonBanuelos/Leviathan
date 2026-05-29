@@ -2309,11 +2309,18 @@ class MiniDatabase:
         sorted by similarity descending.
         """
         import re
-        # Build FTS5 query from content words (3+ chars only)
-        words = [w for w in re.findall(r'\b[a-zA-Z0-9]{3,}\b', content)]
+        # Build FTS5 query from content words (3+ chars only). Drop the
+        # FTS5 boolean keywords (OR/AND/NOT/NEAR) — a content word like
+        # "NOT" left in the OR-joined query parses as an operator and
+        # raises "fts5: syntax error near NOT", which silently dropped
+        # memory entries during the 2026-05-28 bring-up. Same keyword set
+        # as sanitize_fts_query().
+        fts5_keywords = {"OR", "AND", "NOT", "NEAR"}
+        words = [w for w in re.findall(r'\b[a-zA-Z0-9]{3,}\b', content)
+                 if w.upper() not in fts5_keywords]
         if len(words) < 3:
             return []
-        
+
         fts_query = " OR ".join(words[:20])  # Limit to first 20 words for performance
         
         candidates = []

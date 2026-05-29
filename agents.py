@@ -797,29 +797,34 @@ class AgentRunner:
                 except Exception as e:
                     print(f"⚠️  step_callback raised (non-fatal): {type(e).__name__}: {e}")
 
-            # Phase-transition nudges, sized to max_steps=12 (K2.6 budget).
-            # Phases compress: Context (1-3) / Exploration (4-7) /
-            # Ideation (8-10) / Decide (11-12). If max_steps changes
-            # again, re-derive these from the same proportions.
-            if step == 3:
+            # Phase-transition nudges, aligned to the 4-phase rhythm the
+            # brainstormer prompt documents at max_steps=30: Context
+            # (1-5) / Exploration (6-18) / Ideation (19-26) / Decision
+            # (27-30). These step numbers must match the phase boundaries
+            # stated in prompts/brainstormer.yaml — if max_steps changes,
+            # update both the prompt's phase ranges and these nudges
+            # together. (The 2026-05-28 bring-up failed partly because
+            # the cap was 12 here while the prompt still said 30, so the
+            # model planned for a decision phase it never reached.)
+            if step == 5:
                 messages.append({
                     "role": "user",
                     "content": "🔄 END OF PHASE 1 (Context). Transitioning to Phase 2 (Exploration). "
                                "You should now be examining the codebase and generating distinct approaches."
                 })
-            elif step == 7:
+            elif step == 18:
                 messages.append({
                     "role": "user",
                     "content": "🔄 END OF PHASE 2 (Exploration). Transitioning to Phase 3 (Ideation). "
                                "Time to evaluate your approaches and identify the best strategy."
                 })
-            elif step == 10:
+            elif step == 26:
                 messages.append({
                     "role": "user",
                     "content": "🔄 END OF PHASE 3 (Ideation). Transitioning to Phase 4 (Decision). "
                                "Finalize your BrainstormerOutput JSON now."
                 })
-            elif step == 11:
+            elif step == self.max_steps - 1:
                 messages.append({
                     "role": "user",
                     "content": "⚠️ FINAL STEP APPROACHING. You have 1 step left after this. "

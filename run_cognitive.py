@@ -470,6 +470,12 @@ def main():
 
     iteration = 0
     consecutive_errors = 0
+    # Initialized before the loop so the top-of-iteration heartbeat block
+    # can read it on iteration 1 — active_root isn't assigned until later
+    # in the loop body, and reading it unbound raised the "cannot access
+    # local variable 'active_root'" heartbeat error seen at 2026-05-28
+    # startup. None is the correct pre-loop value (no project claimed yet).
+    active_root = None
 
     while True:
         try:
