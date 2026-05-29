@@ -553,3 +553,180 @@ file pointers and layer counts will go stale as the architecture
 evolves; the discipline (enumerate failures, map to layers, look for
 empty cells) regenerates the artifact when the substrate moves.
 
+---
+
+## Section H — First live bring-up: log analysis + fixes (2026-05-29)
+
+*Written after reviewing the runtime log from the first real K2.6 bring-up
+(Slurm job 536614, owl055, started 2026-05-28 21:03 EDT). This is the log
+review Sections A–G deferred ("log review deferred so we know what to look
+for first"). The run was halted manually after ~54 iterations on Gemini's
+recommendation — not a crash; the log just ends mid-cycle. The pipeline
+stayed up the whole time and did real work (12 tasks marked done, 4 v2.3
+memories, structural decomposition of the SWE-Bench goal), so the headline
+is a productivity collapse, not a failure to boot.*
+
+### H.1 The falsified premise (root of most findings)
+
+The entire 1a.5 accommodation package assumed *"K2.6 internal deliberation
+is ~5–15 min per call."* The log flatly contradicts it. Across 1,266 calls:
+
+| Metric | Value |
+|---|---|
+| Median call latency | **2.0 s** |
+| Mean | ~5.7 s |
+| Max (slowest single call in the run) | **66.4 s** |
+| Total API wall-clock | 120 min |
+
+K2.6 still reasons heavily — it just does it fast. **0 of 1,266 calls had
+zero reasoning**; the model emitted **2.3× more reasoning than output**
+(2.12M reasoning chars vs 936K content chars), up to 20,587 reasoning chars
+(~5.1K tokens) in a single 42 s call. Reasoning scales with step difficulty:
+mechanical retrieval steps (~49% of calls, <2 s) emit ~175 reasoning chars;
+the ~5% of calls that are genuine decisions emit ~15K. The 69 slowest calls
+spent their entire first 30 s emitting pure reasoning before any output —
+"think first, answer second," just at seconds-scale, not minutes.
+
+The speed is **not** an artifact of disabling thinking: the `thinking:false`
+config is commented out everywhere and 1,257/1,266 calls produced >50 chars
+reasoning. If earlier K2.6 sessions genuinely ran multi-minute (Jason
+observed this), the change is on ARC/Moonshot's side. Note: no earlier run
+has reasoning-token data — that instrumentation (1a.5 item 4) first shipped
+on this branch, so the May-28 log is the first dataset with reasoning
+visibility. The only measured prior baseline is K2.5 (§3): ~10 s/call avg,
+decisions 22–34 s, one 608 s outlier. K2.6-now is in the same ballpark as
+K2.5, not 30–90× slower as the premise assumed.
+
+**Implication:** the binding constraint flipped from *walltime-per-cycle* to
+*request rate*. The 105-min cycle buffer and 900 s watchdog timeout are now
+oversized belt-and-suspenders (keep them; cost ~0) rather than load-bearing.
+
+### H.2 Findings, by severity
+
+1. **Step-budget starvation (dominant).** The 1a.5 `max_steps` 30→12 cut was
+   justified by the false latency premise. Worse, only the config + agents.py
+   nudges were cut to 12 — the brainstormer prompt body still documented a
+   30-step / 4-phase rhythm and told the model "you have 30 steps total." The
+   model planned for a decision phase it never reached: **~40% of cycles
+   (21/54) hit the step ceiling**, and **~8% (4) returned None** (fully wasted
+   cycles). FIXED — see H.3.1.
+
+2. **Structural mode never started.** The §7 construction-quality slice's
+   stated first capability ("recognize the DAG is bad and work on it") never
+   ran at boot. Root cause: structural cycles were dispatched only as a
+   last-resort idle fallback (P5 + no-project branch), reached only with zero
+   pending/failed tasks and `stuck_iterations < 2`. The system booted onto an
+   active project with pending+failed work and ground through P2/P3/P4 for
+   ~50 of 54 iterations. `"No active project"` appears **once** in the whole
+   log. This inverts §16.6's own ordering (`structural > worker_dispatch`).
+   When structural cycles *did* fire (4×), they worked correctly (decomposed
+   the SWE-Bench goal into well-formed children) — so the gap was dispatch
+   priority, not capability. FIXED — see H.3.2.
+
+3. **Scratchpad usage: zero.** `scratchpad_write`/`scratchpad_append` called
+   **0 times**. The pad rendered in context only 5× and read ~27 tokens (empty
+   placeholder) every time. Downstream of #1 and #2: cycles were cut off before
+   reaching a checkpoint-worthy state, and the strongest pad-write trigger (the
+   structural wind-down nudge) never fired because structural cycles were rare
+   and short. Tools *are* documented in the prompt (manifest line 53 + the
+   addendum), so this is behavioral, not a missing affordance. Expected to
+   improve with #1/#2 fixes; VERIFY next run (H.4).
+
+4. **Burst rate-limit hit.** A worker tripped the 30 req/min burst ceiling
+   ("made 30 requests to Kimi-K2.6"). In the fast-call regime the per-minute
+   burst — not the loose 1000/hr — is the real constraint, and 1d (rate-aware
+   scheduler) isn't built. Not fixed; see H.5.
+
+5. **`active_root` UnboundLocalError (regression).** Heartbeat read
+   `active_root` on iteration 1 before its first assignment; non-fatal but a
+   re-appearance of a Stage-0-fixed bug class. FIXED — H.3.1.
+
+6. **FTS5 memory-write data loss.** `_find_similar_memories` built an OR-joined
+   MATCH query from raw content words; a word like `NOT`/`AND`/`NEAR` parsed as
+   an operator → "fts5: syntax error near NOT" → memory silently dropped (2×).
+   FIXED — H.3.1.
+
+7. **Drift flags re-fire forever.** Every consolidation logs `↻38 re-fired,
+   +0 emitted, -0 cleared` — nothing consumes them (full 1g not wired). Benign
+   now; will mislead later. Not fixed.
+
+8. **Thin task handoffs.** Many subtasks created with "insufficient context
+   (found 1/5 required elements)"; handler only warns. Partly downstream of #1.
+   Mitigated (prompt-only) — H.3.3.
+
+9. **Environment drift.** Preflight reports Python 3.12.12; project target was
+   3.10.12 (§11). No crashes resulted. Confirm whether prod moved to 3.12 (if
+   so, the "no 3.12-only syntax" rule is moot).
+
+### H.3 Fixes shipped this session (branch `claude/review-stage-1-briefing-wLMEi`)
+
+**H.3.1 — Step budget + two bugs (`8955f65`)**
+- `max_steps` 12→30 in brainstormer.yaml, re-aligning the cap with the prompt
+  body's documented phases; agents.py phase nudges moved to 5/18/26/29.
+- `active_root` initialized to `None` before the main loop.
+- `_find_similar_memories` strips FTS5 boolean keywords (matches
+  `sanitize_fts_query`).
+
+**H.3.2 — Structural prioritization (`ffadb8f`)**
+- Boot-time structural drain (`_boot_structural_drain`): before the main loop,
+  run structural cycles until DAG debt clears or `BOOT_STRUCTURAL_MAX_CYCLES`
+  (8). Polls Matrix between cycles; bails if Jason messages.
+- In-loop PRIORITY 1.5: structural debt outranks leaf/decompose/re-strategize,
+  below message handling. Budgeted via `_structural_budget_allows`
+  (`STRUCTURAL_MAX_PER_WINDOW`=3 per `STRUCTURAL_WINDOW_ITERS`=10) so task work
+  keeps ~70% of iterations. All thresholds env-overridable.
+
+**H.3.3 — Deep structural thinking + handoff quality (`276c1b5`)**
+- Structural cycles token-throttle instead of step-cap (§1g item 9): wind-down
+  nudge at pct_80k ≥ 65%, hard force-flush at 100% (80K), safety ceiling 60
+  steps. Step-counted 4-phase nudges skipped in structural mode. Normal cycles
+  unchanged at 30. This closed the prompt/code mismatch where the addendum
+  promised "no step budget" but the loop capped at 30.
+- Decomposition + worker_prompt prompt guidance strengthened: a worker sees
+  ONLY the context field, so it must carry ≥2 of {file paths, code snippets,
+  findings, decisions, rejected approaches}; thin context = explore more before
+  handing off.
+
+### H.4 Next-run verification checklist
+
+Bring the system up and confirm the fixes land empirically. The point of each
+item is to check the *behavior*, not just that the code runs.
+
+1. **Step budget.** Brainstormer steps print `/30`; cycles self-terminate well
+   before 30 (the §3 prior median was ~16). Step-limit-hit rate should fall far
+   below the 40% seen here; None-returns toward zero.
+2. **Structural-first.** Boot log shows `🧬 Boot structural drain …`; structural
+   cycles dispatch via the new PRIORITY 1.5 path during normal operation, not
+   just when idle. The four 40+ task SWE-Bench leaves get attention.
+3. **Deep structural cycles.** At least some structural cycles run past 30 steps
+   and/or trip the `🔻 Structural wind-down nudge` — evidence the token-throttle
+   is doing real work rather than the old 30-cap silently binding.
+4. **Scratchpad usage (was zero).** `scratchpad_write`/`scratchpad_append` fire;
+   pad size grows past the ~27-token empty placeholder; later cycles show the
+   pad carrying real content across invocations. If still ~zero after the budget
+   fixes, add a base-prompt "checkpoint to the pad before ending mid-deliberation"
+   nudge (deliberately deferred — don't add prompt weight until data shows it's
+   needed).
+5. **Task-handoff context.** "insufficient context (found N/5)" warnings drop.
+   If still frequent, escalate Part 2 from prompt-nudge to soft enforcement
+   (bounce a thin subtask once for revision) — not done yet to avoid retry loops.
+6. **Burst rate limit.** Watch for "Rate limit exceeded … 30 requests". If it
+   recurs, 1d (rate-aware scheduler, H.5) moves from deferred to required.
+7. **Latent-bug confirms.** No `active_root` heartbeat error at startup; no
+   "fts5: syntax error near NOT" on memory writes.
+
+### H.5 Still open after this session
+
+- **1d rate-aware scheduler.** Reclassified from "deferred" to near-term: in the
+  fast-call regime the 30 req/min burst is the binding constraint, and nothing
+  throttles it. Its thresholds should be designed around per-minute bursts, not
+  the loose 1000/hr the briefing assumed.
+- **Drift-flag consumption (full 1g).** The 38 perpetually re-firing flags need
+  the structural cycle to actually read and clear them.
+- **Sections A–G must-fix items** (A1 sanitizer re-port, A2 per-step heartbeats
+  + 900 s timeout, A3 refresh `~/leviathan_stable`, A4 consolidation None-coerce)
+  were NOT part of this session's scope and remain as triaged there. A3 is still
+  the dominant robustness lever.
+- **Scratchpad base-prompt nudge** and **task-handoff soft enforcement** — both
+  parked behind next-run data (H.4 items 4–5).
+
