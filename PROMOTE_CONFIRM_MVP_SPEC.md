@@ -269,12 +269,11 @@ philosophy as the scratchpad carrying intent across cycles.
 
 ## 10. Confirm on ARC before implementing
 
-- **Does ARC's `/home/j23/Leviathan/.git` have the GitHub remote, or is it a
-  fresh `git init` (per `ctos_setup.sh`) with no remote?** This is the biggest
-  unknown and it gates the git tie-in (§12): the watchdog already commits every
-  promote/rollback locally (watchdog.sh:418/432/489/502) but nothing pushes, so
-  the system's self-modification history is currently trapped on ARC and
-  diverges from this dev repo.
+- **ARC git ↔ remote: resolved.** ARC's checkout has the GitHub remote (Jason
+  pulls dev branches there and has pushed; deploy flow per §44 + the A3 steps),
+  so the §12 bridge is feasible. The real gap is that the watchdog never
+  `git push`es, so its promote/rollback commits (watchdog.sh:418/432/489/502)
+  stay local and diverge from the remote.
 - Watchdog credentials when sbatch'd (does `sbatch watchdog.sh` inherit DB/Matrix
   env, or need a wrapper?) — sets `LEVIATHAN_WATCHDOG_LAUNCH_CMD`.
 - `WATCHDOG_INTERVAL` value (drives the staleness threshold).
@@ -290,17 +289,22 @@ rendering; semantic quality gate.
 
 ## 12. Git integration — how self-modifications are tracked
 
-*Proposed; some items are Jason's call (marked ⟐).*
+**Operating premise (corrected).** The system self-modifies at **high volume —
+far too often for any human to review each change.** So git's role here is
+**autonomous safety + flight-recorder/forensics + off-box durability**, NOT a
+human review queue. Humans engage reactively (investigate when behaviour
+degrades) and in bulk (periodically fold net self-tuning back into dev), never
+per-change.
 
 **Current reality.** Git is already the self-modification ledger: the watchdog
 `git commit`s at every transition — pre-promotion backup (watchdog.sh:418),
-promote (432), quarantine (489), rollback (502) — and `ctos_setup.sh` `git
-init`s + snapshots. But three gaps: (a) commit messages are opaque
-(`[ctOS] promoted staged changes <ts>` — no what/why/who); (b) `ctos_setup.sh`
-does a *fresh* `git init` and nothing anywhere `git push`es, so the live
-system's self-evolution history is **local-only on ARC** and diverges from this
-dev repo; (c) rollback is a whole-tree `cp` from `~/leviathan_stable`, not a
-git operation, so it can't revert one bad change.
+promote (432), quarantine (489), rollback (502). ARC's checkout *has* the GitHub
+remote (Jason pulls dev branches there and has pushed; deploy per §44 + A3).
+Gaps: (a) commit messages are opaque (`[ctOS] promoted staged changes <ts>` —
+no what/why/who); (b) nothing ever `git push`es those commits, so the
+self-evolution history stays local on ARC, silently diverges from the remote,
+and a node loss would erase weeks of self-tuning; (c) rollback is a whole-tree
+`cp` from `~/leviathan_stable`, not a git op, so it can't revert one bad change.
 
 **How promote-and-confirm ties in:**
 
@@ -312,27 +316,35 @@ git operation, so it can't revert one bad change.
    coordination (gitignore it, like `.staged/`); **git is the durable ledger**,
    linked by putting the change-id in the commit trailer.
 
-2. **Enrich the promote commit with provenance.** Replace the timestamp-only
-   message with the change-id, target path(s), requesting cycle/task, and
-   reason (from the sidecar). Each self-modification becomes a legible
-   `git log` entry — and individually revertable.
+2. **Enrich the promote commit with provenance** (change-id, path(s), requesting
+   cycle/task, reason). This is what makes the flight recorder legible and
+   bisectable — for *forensics*, not approval.
 
-3. **Per-change rollback = `git revert <promoted_commit>`** (surgical), vs.
-   today's nuclear stable-dir `cp`. `~/leviathan_stable` stays as the crash-loop
-   floor for MVP; ⟐ Phase 2 could make the stable checkpoint a git tag advanced
-   on confirmed-healthy runs (`git reset --hard stable`).
+3. **Stable checkpoint → a git tag (adopted).** Replace the `~/leviathan_stable`
+   directory copy with a `stable` tag — a named pointer to the last commit proven
+   healthy. Auto-advance it when HEAD survives a health window; recover by
+   restoring to `stable`, or `git revert <promoted_commit>` for a surgical
+   single-change undo. One repo (no parallel copy to keep in sync), precise
+   (`git diff stable HEAD` shows exactly what drifted). Keep `~/leviathan_stable`
+   as a belt-and-suspenders floor during the migration.
 
-4. **⟐ Bridge ARC ↔ GitHub (the big one).** Push the watchdog's self-mod commits
-   to a **dedicated remote branch** (e.g. `arc-live`), never to dev branches, so
-   Jason can see/diff/review from GitHub exactly what the system changed about
-   itself, reconcile it with the dev line, and so a redeploy doesn't silently
-   clobber self-mods. Requires: ARC git has the GitHub remote (§10), a
-   scoped push credential on the run host (security: limit to the one
-   repo + `arc-live` branch), and a push step after the promote commit
-   (on-promote or batched). Append-only — the system extends its own history;
-   humans own merges back to dev.
+4. **Push self-mods off-box for durability + forensics (not review).** Push the
+   watchdog's commits to a dedicated **`arc-live`** branch, never to dev. It's a
+   backup + flight recorder: history survives ARC, and on a regression Jason can
+   `git log`/`bisect`/diff to find what changed — reactively. Reconciliation
+   into dev is **bulk and periodic** (e.g. review the net `prompts/` diff over a
+   window), never per-commit. Needs a push credential scoped to this repo +
+   `arc-live` only, append-only, plus a push step after the promote commit.
 
-**MVP git scope:** items 1–2 (anchor confirm on git + enrich the commit) — small
-and high-value. Items 3–4 are ⟐ decisions; 4 in particular is the real
-ARC↔GitHub reconciliation and needs the §10 answers + a credential/branch
-policy before building.
+**The deeper requirement this exposes.** With no human gating changes,
+crash-loop rollback only catches changes that *crash* — not self-tuning that
+still runs but quietly degrades quality. So the `stable`-tag auto-advance (and a
+rollback trigger) should be gated on **behavioral health signals** (the §35/§38
+observables — cycle quality, step-ceiling rate, throughput), not merely "didn't
+crash." That behavioral-governance layer is the real safety envelope for
+unsupervised high-volume self-modification — bigger than this MVP, flagged here
+so it isn't lost.
+
+**MVP git scope:** items 1–2 (small, high-value). Item 3 (stable tag) is
+adopted-direction and can phase in. Item 4 (off-box push) needs the
+credential + branch policy. Behavioral governance is a separate, larger design.
