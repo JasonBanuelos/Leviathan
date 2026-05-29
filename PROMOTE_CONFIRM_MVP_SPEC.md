@@ -169,9 +169,13 @@ read-only bash path entirely).
 2. **Rate-limit:** refuse if a `restart_watchdog` fired within the last
    `LEVIATHAN_WATCHDOG_RESTART_COOLDOWN` (default 600s); tracked via a tiny
    `data/watchdog_restart.stamp`.
-3. **Launch:** invoke the watchdog launcher. ⚠️ **CONFIRM THE MECHANISM ON ARC**
-   before implementing — likely `nohup bash watchdog.sh >> logs/watchdog.log 2>&1 &`
-   or a dedicated `sbatch`. Make it env-driven (`LEVIATHAN_WATCHDOG_LAUNCH_CMD`).
+3. **Launch:** the watchdog is its own Slurm job — `watchdog.sh` carries its own
+   `#SBATCH` header (`job-name=ctOS-watchdog`) and its documented launch is
+   `sbatch watchdog.sh`. So `restart_watchdog` runs `sbatch watchdog.sh`,
+   env-overridable via `LEVIATHAN_WATCHDOG_LAUNCH_CMD` (default `sbatch
+   watchdog.sh`). Caveat: confirm the watchdog job inherits its DB/Matrix
+   credentials when sbatch'd (same credentials question the pipeline launcher
+   has) — if it needs a wrapper, point the env var at it.
 4. **Post-check:** poll the heartbeat for up to ~30s; report whether it refreshed.
 5. **Notify Jason** with the outcome either way.
 
@@ -265,12 +269,16 @@ philosophy as the scratchpad carrying intent across cycles.
 
 ## 10. Confirm on ARC before implementing
 
-- **Watchdog launch command** (for `restart_watchdog`) — the single biggest
-  unknown. Confirm how the watchdog is started in prod and set
-  `LEVIATHAN_WATCHDOG_LAUNCH_CMD`.
-- Whether the watchdog process is normally co-launched with the pipeline (so
-  "down" is genuinely anomalous) or run separately.
+- **Does ARC's `/home/j23/Leviathan/.git` have the GitHub remote, or is it a
+  fresh `git init` (per `ctos_setup.sh`) with no remote?** This is the biggest
+  unknown and it gates the git tie-in (§12): the watchdog already commits every
+  promote/rollback locally (watchdog.sh:418/432/489/502) but nothing pushes, so
+  the system's self-modification history is currently trapped on ARC and
+  diverges from this dev repo.
+- Watchdog credentials when sbatch'd (does `sbatch watchdog.sh` inherit DB/Matrix
+  env, or need a wrapper?) — sets `LEVIATHAN_WATCHDOG_LAUNCH_CMD`.
 - `WATCHDOG_INTERVAL` value (drives the staleness threshold).
+- Push credentials/branch policy if we adopt §12 (self-mods → remote branch).
 
 ## 11. Phase 2 (not now)
 
@@ -279,3 +287,52 @@ DB `staged_changes` table with provenance; watchdog writes promotion outcomes
 (the new process verifies `loaded_code_hash == promoted_hash` and notifies —
 would have surfaced the 537173 silent restart failure); richer change-history
 rendering; semantic quality gate.
+
+## 12. Git integration — how self-modifications are tracked
+
+*Proposed; some items are Jason's call (marked ⟐).*
+
+**Current reality.** Git is already the self-modification ledger: the watchdog
+`git commit`s at every transition — pre-promotion backup (watchdog.sh:418),
+promote (432), quarantine (489), rollback (502) — and `ctos_setup.sh` `git
+init`s + snapshots. But three gaps: (a) commit messages are opaque
+(`[ctOS] promoted staged changes <ts>` — no what/why/who); (b) `ctos_setup.sh`
+does a *fresh* `git init` and nothing anywhere `git push`es, so the live
+system's self-evolution history is **local-only on ARC** and diverges from this
+dev repo; (c) rollback is a whole-tree `cp` from `~/leviathan_stable`, not a
+git operation, so it can't revert one bad change.
+
+**How promote-and-confirm ties in:**
+
+1. **Git is the confirm anchor.** Use git-native identity instead of a parallel
+   hash: `git rev-parse HEAD:prompts/worker.yaml` is the blob hash of the live
+   file at HEAD. `promoted` = staged blob present at HEAD; the sidecar stores the
+   watchdog's promote-commit SHA (`promoted_commit`). `confirm_change`'s
+   `in_effect` then = `loaded_hash == HEAD blob`. The sidecar is ephemeral
+   coordination (gitignore it, like `.staged/`); **git is the durable ledger**,
+   linked by putting the change-id in the commit trailer.
+
+2. **Enrich the promote commit with provenance.** Replace the timestamp-only
+   message with the change-id, target path(s), requesting cycle/task, and
+   reason (from the sidecar). Each self-modification becomes a legible
+   `git log` entry — and individually revertable.
+
+3. **Per-change rollback = `git revert <promoted_commit>`** (surgical), vs.
+   today's nuclear stable-dir `cp`. `~/leviathan_stable` stays as the crash-loop
+   floor for MVP; ⟐ Phase 2 could make the stable checkpoint a git tag advanced
+   on confirmed-healthy runs (`git reset --hard stable`).
+
+4. **⟐ Bridge ARC ↔ GitHub (the big one).** Push the watchdog's self-mod commits
+   to a **dedicated remote branch** (e.g. `arc-live`), never to dev branches, so
+   Jason can see/diff/review from GitHub exactly what the system changed about
+   itself, reconcile it with the dev line, and so a redeploy doesn't silently
+   clobber self-mods. Requires: ARC git has the GitHub remote (§10), a
+   scoped push credential on the run host (security: limit to the one
+   repo + `arc-live` branch), and a push step after the promote commit
+   (on-promote or batched). Append-only — the system extends its own history;
+   humans own merges back to dev.
+
+**MVP git scope:** items 1–2 (anchor confirm on git + enrich the commit) — small
+and high-value. Items 3–4 are ⟐ decisions; 4 in particular is the real
+ARC↔GitHub reconciliation and needs the §10 answers + a credential/branch
+policy before building.
