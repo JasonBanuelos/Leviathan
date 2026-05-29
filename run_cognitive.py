@@ -37,6 +37,7 @@ sys.stdout.reconfigure(line_buffering=True)
 sys.stderr.reconfigure(line_buffering=True)
 
 from db import MiniDatabase, make_id
+from rate_limiter import get_rate_limiter
 from prompt_loader import PromptLoader
 from matrix_client import SimpleMatrixClient, MockMatrixClient
 from context import ContextBuilder, ContextManifest, ContextTools
@@ -533,6 +534,25 @@ def main():
                 db.write_heartbeat("cognitive_pipeline", task_id=current_task, metadata={"iteration": iteration})
             except Exception as e:
                 print(f"⚠️  Heartbeat error (non-fatal): {e}")
+
+            # =============================================================
+            # 1d RATE SNAPSHOT — once-per-iteration pulse of the global
+            # request-rate state so steady-state burst behaviour is readable
+            # in the log (§38.5 "measure the distribution before building
+            # against it"). The per-call [RateLimit] lines show *when* we
+            # throttle; this shows how close we run to the ceiling even when
+            # we don't.
+            # =============================================================
+            try:
+                _rl = get_rate_limiter().snapshot()
+                print(
+                    f"      [RateLimit] iter={iteration} "
+                    f"last_min={_rl['last_min']}/{_rl['effective_burst']} "
+                    f"last_hour={_rl['last_hour']}/{_rl['hourly_limit']} "
+                    f"paced_total={_rl['total_wait_s']}s"
+                )
+            except Exception as e:
+                print(f"⚠️  RateLimit snapshot error (non-fatal): {e}")
 
             # =============================================================
             # ① CONSOLIDATE MEMORY

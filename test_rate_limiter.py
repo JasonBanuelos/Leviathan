@@ -1,0 +1,146 @@
+"""Standalone tests for rate_limiter (Stage 1 sub-stage 1d).
+
+Run: python3 test_rate_limiter.py
+Uses an injected fake clock/sleeper so the windowing math is exercised
+deterministically with no real waiting. A final real-thread block smoke-tests
+lock safety. Exit code 0 = all pass.
+"""
+
+import sys
+import threading
+
+from rate_limiter import RateLimiter
+
+
+class FakeClock:
+    """Monotonic clock we advance by hand; .sleep advances it (no real wait)."""
+
+    def __init__(self, t0=1000.0):
+        self.t = t0
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, dt):
+        self.t += dt
+
+    def advance(self, dt):
+        self.t += dt
+
+
+def approx(a, b, eps=1e-6):
+    return abs(a - b) < eps
+
+
+def test_under_ceiling_never_waits():
+    clk = FakeClock()
+    rl = RateLimiter(burst_limit=5, burst_window=10.0, safety_margin=0,
+                     clock=clk, sleeper=clk.sleep)
+    for _ in range(5):
+        assert rl.acquire() == 0.0, "calls under the ceiling must not wait"
+    assert clk.t == 1000.0, "no time should have passed"
+
+
+def test_ceiling_blocks_until_oldest_ages_out():
+    clk = FakeClock()
+    rl = RateLimiter(burst_limit=5, burst_window=10.0, safety_margin=0,
+                     clock=clk, sleeper=clk.sleep)
+    for _ in range(5):
+        rl.acquire()                       # 5 calls at t=1000
+    waited = rl.acquire()                   # 6th must pace
+    assert approx(waited, 10.05), f"expected ~10.05s wait, got {waited}"
+    assert approx(clk.t, 1010.05), "clock should have advanced by the wait"
+    snap = rl.snapshot()
+    assert snap["last_min"] == 1, "only the paced call is within the fresh window"
+    assert snap["last_hour"] == 6, "all six calls are within the hour"
+
+
+def test_sliding_window_spaced_calls_do_not_pile_up():
+    clk = FakeClock(2000.0)
+    rl = RateLimiter(burst_limit=3, burst_window=10.0, safety_margin=0,
+                     clock=clk, sleeper=clk.sleep)
+    for _ in range(3):
+        assert rl.acquire() == 0.0
+        clk.advance(4.0)                    # space 4s apart: 2000, 2004, 2008
+    # At t=2012 the 2000 call has aged out of the 10s window -> room exists.
+    assert rl.acquire() == 0.0, "spaced-out calls must not trip the burst window"
+
+
+def test_safety_margin_reduces_effective_ceiling():
+    rl = RateLimiter(burst_limit=30, burst_window=60.0, safety_margin=2)
+    assert rl.effective_burst == 28
+    rl2 = RateLimiter(burst_limit=3, burst_window=60.0, safety_margin=10)
+    assert rl2.effective_burst == 1, "effective burst floors at 1"
+
+
+def test_fanout_allowance():
+    clk = FakeClock(3000.0)
+    rl = RateLimiter(burst_limit=10, burst_window=60.0, safety_margin=0,
+                     clock=clk, sleeper=clk.sleep)
+    assert rl.fanout_allowance(3, 5) == 3        # min(5, 10//3)
+    for _ in range(8):
+        rl.acquire()                              # recent = 8, remaining = 2
+    assert rl.fanout_allowance(3, 5) == 0         # 2 // 3 == 0
+    assert rl.fanout_allowance(1, 5) == 2         # min(5, 2//1)
+    assert rl.fanout_allowance(3, 0) == 0         # desired 0
+    assert rl.fanout_allowance(0, 4) == 4         # unknown cost -> desired
+
+
+def test_paced_30_step_cycle_stays_under_30_per_min():
+    """The job 537173 failure: a 30-step cycle at ~1.5s/call would 429. With the
+    limiter (effective 28/60s), the same 30 calls succeed, paced under ceiling."""
+    clk = FakeClock()
+    rl = RateLimiter(burst_limit=30, burst_window=60.0, safety_margin=2,
+                     clock=clk, sleeper=clk.sleep)
+    for _ in range(30):
+        rl.acquire(label="brainstormer")
+        clk.advance(1.5)                          # model's own ~1.5s/call
+    # Invariant: at no point did the trailing-60s window exceed the effective
+    # ceiling (acquire enforces this before recording). Spot-check the end state.
+    snap = rl.snapshot()
+    assert snap["last_min"] <= rl.effective_burst, (
+        f"window {snap['last_min']} exceeded ceiling {rl.effective_burst}"
+    )
+    assert snap["total_calls"] == 30
+    assert snap["total_wait_s"] > 0, "a 30-call burst at 1.5s/call must pace"
+
+
+def test_thread_safety_count_integrity():
+    # High ceiling so nothing paces; pure lock-contention smoke test.
+    rl = RateLimiter(burst_limit=10_000, burst_window=60.0, safety_margin=0)
+    n_threads, per = 16, 100
+
+    def worker():
+        for _ in range(per):
+            rl.acquire()
+
+    threads = [threading.Thread(target=worker) for _ in range(n_threads)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert rl.total_calls == n_threads * per, (
+        f"expected {n_threads * per} recorded, got {rl.total_calls}"
+    )
+
+
+def main():
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    failed = 0
+    for t in tests:
+        try:
+            t()
+            print(f"  ✅ {t.__name__}")
+        except AssertionError as e:
+            failed += 1
+            print(f"  ❌ {t.__name__}: {e}")
+        except Exception as e:
+            failed += 1
+            print(f"  💥 {t.__name__}: {type(e).__name__}: {e}")
+    print(f"\n{'❌ FAIL' if failed else '✅ PASS'} — "
+          f"{len(tests) - failed}/{len(tests)} tests passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

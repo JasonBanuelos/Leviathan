@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from openai import OpenAI
 
 from prompt_loader import PromptLoader
+from rate_limiter import get_rate_limiter
 
 
 # =====================================================================
@@ -1426,6 +1427,15 @@ class AgentRunner:
 
     def _call_api(self, messages: list[dict], response_format: type[BaseModel]) -> str:
         import time as _time
+
+        # 1d rate-aware pacing (briefing §5.7 / audit H.5). The binding
+        # constraint in the fast-call K2.6 regime is the per-minute burst
+        # ceiling, tripped by a single agent's sequential step loop — a 30-step
+        # cycle 429'd on its forced-decision call in job 537173 (§45). Every
+        # role pays through one global limiter; acquire() blocks just long
+        # enough to keep the trailing-60s request rate under the ceiling, then
+        # records this call. Pacing waits are logged inside acquire().
+        get_rate_limiter().acquire(label=self.role)
 
         # Prompt-size instrumentation. Tagged [PromptSize] for grep/parse —
         # this is the substrate for the K2.6 quality-vs-context curve we
