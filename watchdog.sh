@@ -32,7 +32,7 @@
 #   LEVIATHAN_DIR             — agent working directory (default: ~/leviathan_v2.3)
 #   LEVIATHAN_STABLE_DIR      — stable checkpoint directory (default: ~/leviathan_stable)
 #   LEVIATHAN_QUARANTINE_DIR  — where broken code goes (default: ~/leviathan_quarantine)
-#   LEVIATHAN_SLURM_SCRIPT    — script to resubmit the pipeline (default: run_cognitive_w_credentials.sh)
+#   LEVIATHAN_SLURM_SCRIPT    — script to resubmit the pipeline (default: run_cognitive.sh)
 #   WATCHDOG_ONCE             — if set, run one check and exit
 #
 # ============================================================================
@@ -65,7 +65,7 @@ WATCHDOG_HEARTBEAT_TIMEOUT="${WATCHDOG_HEARTBEAT_TIMEOUT:-900}"
 LEVIATHAN_DIR="${LEVIATHAN_DIR:-$HOME/leviathan_v2.3}"
 STABLE_DIR="${LEVIATHAN_STABLE_DIR:-$HOME/leviathan_stable}"
 QUARANTINE_DIR="${LEVIATHAN_QUARANTINE_DIR:-$HOME/leviathan_quarantine}"
-SLURM_SCRIPT="${LEVIATHAN_SLURM_SCRIPT:-run_cognitive_w_credentials.sh}"
+SLURM_SCRIPT="${LEVIATHAN_SLURM_SCRIPT:-run_cognitive.sh}"
 DB_PATH="${MINI_DB_PATH:-$LEVIATHAN_DIR/data/cognitive_run.db}"
 
 # Internal state

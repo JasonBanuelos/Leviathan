@@ -1088,9 +1088,12 @@ def _handle_restart(matrix, db, reason):
     new_job_id = None
     
     try:
-        # Submit new job via sbatch
+        # Submit new job via sbatch. Default to the real tracked launcher
+        # (run_cognitive.sh); honor LEVIATHAN_SLURM_SCRIPT to match watchdog.sh.
+        # The old hardcoded 'run_cognitive_w_credentials.sh' did not exist on the
+        # run host and turned restart_system into a silent outage (briefing §45).
         result = subprocess.run(
-            ['sbatch', 'run_cognitive_w_credentials.sh'],
+            ['sbatch', os.environ.get("LEVIATHAN_SLURM_SCRIPT", "run_cognitive.sh")],
             capture_output=True,
             text=True
         )

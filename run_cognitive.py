@@ -568,8 +568,12 @@ def main():
             # =============================================================
             restart_reason = _check_restart_request(db)
             if restart_reason:
-                _handle_restart(matrix, db, restart_reason)
-                break
+                # On a successful relaunch _handle_restart replaces the process
+                # (sys.exit). It only returns when the relaunch failed — in that
+                # case do NOT break, so the pipeline keeps working rather than
+                # exiting cleanly into a silent outage (briefing §45).
+                if _handle_restart(matrix, db, restart_reason):
+                    break
 
             # =============================================================
             # ③ POLL MATRIX
@@ -1054,11 +1058,36 @@ def _run_brainstormer_cycle(
             })
 
         def _mark_goal_done_tool(gid: str) -> str:
+            # Read current state first so the model gets a distinct "nothing
+            # changed" signal instead of byte-identical success for a real
+            # transition, a no-op re-mark, and a bogus id. Without this, a
+            # structural cycle that re-marks already-done goals receives success
+            # every time and keeps firing — a 30-call burst over 26 goals (4
+            # marked done twice) tripped the 30 req/min ceiling at boot in job
+            # 537173 (briefing §45). update_goal_status and its other callers
+            # are left untouched; the guard is intentionally tool-local.
+            try:
+                goal = db.get_goal(gid)
+            except Exception as e:
+                return json.dumps({"error": f"{type(e).__name__}: {e}"})
+            if goal is None:
+                return json.dumps({
+                    "ok": False, "goal_id": gid, "changed": False,
+                    "error": "no such goal",
+                })
+            if goal.get("status") == "done":
+                return json.dumps({
+                    "ok": True, "goal_id": gid, "status": "done",
+                    "already_done": True, "changed": False,
+                    "note": "Goal was already done; no change made.",
+                })
             try:
                 db.update_goal_status(gid, "done")
             except Exception as e:
                 return json.dumps({"error": f"{type(e).__name__}: {e}"})
-            return json.dumps({"ok": True, "goal_id": gid, "status": "done"})
+            return json.dumps({
+                "ok": True, "goal_id": gid, "status": "done", "changed": True,
+            })
 
         def _update_goal_priority_tool(gid: str, priority: int) -> str:
             try:
@@ -1769,10 +1798,16 @@ def _check_restart_request(db):
 
 
 def _handle_restart(matrix, db, reason):
-    """Handle restart request: notify Jason, save message, and restart process via SLURM."""
+    """Handle restart request: notify Jason, save message, and restart process via SLURM.
+
+    Returns False if the relaunch could not be initiated, so the caller can keep
+    the current process alive instead of breaking the loop into a silent exit-0
+    outage. On a successful relaunch the process is replaced via sys.exit(0) and
+    this function does not return.
+    """
     # Get current SLURM job ID
     slurm_job_id = os.environ.get("SLURM_JOB_ID")
-    
+
     if not slurm_job_id:
         msg = "⚠️ SLURM_JOB_ID not set, cannot perform SLURM-based restart"
         print(f"\n{msg}")
@@ -1780,24 +1815,47 @@ def _handle_restart(matrix, db, reason):
             safe_matrix_send(matrix, msg)
         except Exception as e:
             print(f"⚠️ Matrix notification failed: {type(e).__name__}: {e}")
-        return
-    
+        return False
+
     new_job_id = None
-    
+
+    # Resolve the launcher script. Default to the real, tracked launcher
+    # (run_cognitive.sh — see briefing §44) and honor LEVIATHAN_SLURM_SCRIPT so
+    # this stays consistent with watchdog.sh's resubmit. The old hardcoded
+    # 'run_cognitive_w_credentials.sh' did not exist on the run host, so the
+    # restart_system decision in job 537173 shut the pipeline down without
+    # relaunching it — a clean exit-0 into an outage (briefing §45 / audit H).
+    slurm_script = os.environ.get("LEVIATHAN_SLURM_SCRIPT", "run_cognitive.sh")
+    script_path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), slurm_script
+    )
+    if not os.path.isfile(script_path):
+        error_msg = (
+            f"❌ Restart aborted: launcher not found ({script_path}). "
+            f"Set LEVIATHAN_SLURM_SCRIPT if the launcher name differs. "
+            f"Keeping the current process alive instead of exiting into an outage."
+        )
+        print(error_msg)
+        try:
+            safe_matrix_send(matrix, error_msg)
+        except Exception as e:
+            print(f"⚠️ Matrix notification failed: {type(e).__name__}: {e}")
+        return False
+
     try:
         # Submit new job via sbatch
         result = subprocess.run(
-            ['sbatch', 'run_cognitive_w_credentials.sh'],
+            ['sbatch', script_path],
             capture_output=True,
             text=True
         )
-        
+
         if result.returncode != 0:
             error_msg = f"❌ sbatch failed: {result.stderr}"
             print(error_msg)
             safe_matrix_send(matrix, error_msg)
-            return
-        
+            return False
+
         # Extract new job ID from sbatch output
         match = re.search(r'Submitted batch job (\d+)', result.stdout)
         if match:
@@ -1806,23 +1864,23 @@ def _handle_restart(matrix, db, reason):
             error_msg = f"❌ Could not extract job ID from sbatch output: {result.stdout}"
             print(error_msg)
             safe_matrix_send(matrix, error_msg)
-            return
-        
+            return False
+
         # Success - notify about new job
         msg = f"🔄 Restarting cognitive pipeline: {reason}\n✅ Submitted new job: {new_job_id}"
         print(f"\n{msg}")
         safe_matrix_send(matrix, msg)
-        
+
     except subprocess.SubprocessError as e:
         error_msg = f"❌ Subprocess error during restart: {type(e).__name__}: {e}"
         print(error_msg)
         safe_matrix_send(matrix, error_msg)
-        return
+        return False
     except Exception as e:
         error_msg = f"❌ Unexpected error during restart: {type(e).__name__}: {e}"
         print(error_msg)
         safe_matrix_send(matrix, error_msg)
-        return
+        return False
     
     # Save restart message to DB
     try:
