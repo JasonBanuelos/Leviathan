@@ -313,9 +313,35 @@ def _handle_decomposition(output, db, matrix, worker_runner, reviewer_runner, lo
     if not output.subtasks:
         print("⚠️  Decomposition mode but no subtasks provided")
         return HandlerResult.NO_ACTION
-    
+
+    # Dedup against existing children. Re-decomposing the same root (e.g. after
+    # a premature-completion reactivation) was creating fresh duplicates of
+    # subtasks that already existed — the F1/F4/F5/F8 churn, where the same goal
+    # appeared as multiple done/pending children. Skip any subtask whose goal
+    # matches an existing child that is still live or already done. Failed /
+    # failed_resolved children do NOT block, so a re-decomposition can still
+    # legitimately replace a failed attempt.
+    def _norm_goal(g: str) -> str:
+        return " ".join((g or "").lower().split())
+
+    try:
+        existing_children = db.get_children(active_root["id"])
+    except Exception as e:
+        print(f"⚠️  Could not load existing children for dedup: {e}")
+        existing_children = []
+    blocking_goals = {
+        _norm_goal(c.get("goal", "")) for c in existing_children
+        if c.get("status") not in ("failed", "failed_resolved")
+    }
+
     created_tasks = []
+    skipped_duplicates = 0
     for subtask in output.subtasks:
+        if _norm_goal(subtask.goal) in blocking_goals:
+            skipped_duplicates += 1
+            print(f"⏭️  Skipping duplicate subtask '{subtask.goal[:50]}...': "
+                  f"a live or completed child with the same goal already exists")
+            continue
         # F4: Validate decomposition context
         if not subtask.context or len(subtask.context.strip()) == 0:
             print(f"⚠️  Skipping subtask '{subtask.goal[:40]}...': empty context")
@@ -344,9 +370,14 @@ def _handle_decomposition(output, db, matrix, worker_runner, reviewer_runner, lo
                 context_blob=subtask.context,
             )
             created_tasks.append(task_id)
+            # Guard against duplicates within this same decomposition batch too.
+            blocking_goals.add(_norm_goal(subtask.goal))
         except Exception as e:
             print(f"⚠️  Failed to create subtask: {e}")
-    
+
+    if skipped_duplicates:
+        print(f"⏭️  Skipped {skipped_duplicates} duplicate subtask(s) already present under {active_root['id']}")
+
     if created_tasks:
         msg = f"📋 Created {len(created_tasks)} subtasks: {', '.join(created_tasks)}"
         # Use deduplication
