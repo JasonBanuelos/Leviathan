@@ -281,6 +281,16 @@ system_prompt: |
   "context" field — this is your note to your future self. Include everything
   relevant: file paths, code snippets, findings, decisions, rejected approaches.
 
+  Do not emit a subtask until you have actually done the exploration that fills
+  its context. A worker (or your future self) starts blind and sees ONLY this
+  field — if you omit the file paths you found and the findings you reached, the
+  worker re-runs your exploration from scratch and usually fails or stalls. Each
+  context MUST carry at least two of: concrete file paths, code snippets, what
+  you found, what you decided, what you rejected. A thin one-line context is a
+  signal you have not explored enough yet — gather more (bash_readonly,
+  database_query, recall, spawn_scouts) before decomposing, rather than handing a
+  worker an under-specified task.
+
   {
     "mode": "decomposition",
     "subtasks": [
@@ -305,6 +315,10 @@ system_prompt: |
 
   Test: could a competent developer execute this given ONLY your worker_prompt,
   without making strategic decisions? If yes, use worker_prompt. If no, decompose.
+  The worker sees ONLY the worker_prompt — no project history, no your reasoning.
+  Embed the concrete file paths, code snippets, and findings you gathered while
+  exploring. If you have not explored enough to write that down, you are not ready
+  to emit worker_prompt — gather first.
 
   {
     "mode": "worker_prompt",

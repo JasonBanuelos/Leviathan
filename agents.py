@@ -784,9 +784,20 @@ class AgentRunner:
         }
         step = 0
 
-        while step < self.max_steps:
+        # Structural cycles self-throttle on token budget rather than a step
+        # count (§1g item 9; the structural_mode_addendum promises "the cycle
+        # has no step budget"). They run until the live prompt approaches the
+        # 80K soft cap (wind-down nudge) or breaches it (force-flush), bounded
+        # by a high safety ceiling against runaway. Normal task-planning
+        # cycles keep their documented max_steps budget.
+        STRUCTURAL_STEP_CEILING = 60
+        STRUCTURAL_WINDDOWN_PCT = 65.0
+        step_ceiling = STRUCTURAL_STEP_CEILING if structural_mode else self.max_steps
+        winddown_nudged = False
+
+        while step < step_ceiling:
             step += 1
-            print(f"      [Brainstormer Step {step}/{self.max_steps}]")
+            print(f"      [Brainstormer Step {step}/{step_ceiling}]")
             self.cycle_metrics["steps_used"] = step
 
             self._beat(step)
@@ -806,30 +817,33 @@ class AgentRunner:
             # together. (The 2026-05-28 bring-up failed partly because
             # the cap was 12 here while the prompt still said 30, so the
             # model planned for a decision phase it never reached.)
-            if step == 5:
-                messages.append({
-                    "role": "user",
-                    "content": "🔄 END OF PHASE 1 (Context). Transitioning to Phase 2 (Exploration). "
-                               "You should now be examining the codebase and generating distinct approaches."
-                })
-            elif step == 18:
-                messages.append({
-                    "role": "user",
-                    "content": "🔄 END OF PHASE 2 (Exploration). Transitioning to Phase 3 (Ideation). "
-                               "Time to evaluate your approaches and identify the best strategy."
-                })
-            elif step == 26:
-                messages.append({
-                    "role": "user",
-                    "content": "🔄 END OF PHASE 3 (Ideation). Transitioning to Phase 4 (Decision). "
-                               "Finalize your BrainstormerOutput JSON now."
-                })
-            elif step == self.max_steps - 1:
-                messages.append({
-                    "role": "user",
-                    "content": "⚠️ FINAL STEP APPROACHING. You have 1 step left after this. "
-                               "Set action='decide' with your final BrainstormerOutput."
-                })
+            # Skipped in structural mode: the addendum explicitly says the
+            # step-counted 4-phase rhythm does not apply there.
+            if not structural_mode:
+                if step == 5:
+                    messages.append({
+                        "role": "user",
+                        "content": "🔄 END OF PHASE 1 (Context). Transitioning to Phase 2 (Exploration). "
+                                   "You should now be examining the codebase and generating distinct approaches."
+                    })
+                elif step == 18:
+                    messages.append({
+                        "role": "user",
+                        "content": "🔄 END OF PHASE 2 (Exploration). Transitioning to Phase 3 (Ideation). "
+                                   "Time to evaluate your approaches and identify the best strategy."
+                    })
+                elif step == 26:
+                    messages.append({
+                        "role": "user",
+                        "content": "🔄 END OF PHASE 3 (Ideation). Transitioning to Phase 4 (Decision). "
+                                   "Finalize your BrainstormerOutput JSON now."
+                    })
+                elif step == self.max_steps - 1:
+                    messages.append({
+                        "role": "user",
+                        "content": "⚠️ FINAL STEP APPROACHING. You have 1 step left after this. "
+                                   "Set action='decide' with your final BrainstormerOutput."
+                    })
 
             # Prune in-place so subsequent appends still see the
             # condensed history. Cheap (just slicing); idempotent.
@@ -853,6 +867,29 @@ class AgentRunner:
                 except Exception as e:
                     print(f"⚠️  pct_80k refresh skipped (non-fatal): "
                           f"{type(e).__name__}: {e}")
+                # Token-based self-throttle (§1g item 9). Hard force-flush if
+                # the live prompt breaches the 80K soft cap, so the cycle
+                # lands cleanly via the forced-decision path below instead of
+                # being truncated mid-thought. Otherwise, a one-time wind-down
+                # nudge once past the soft threshold.
+                if live_pct_80k >= 100.0:
+                    print(f"⚠️  Structural cycle force-flush at step {step}: "
+                          f"pct_80k={live_pct_80k:.0f}% breached the 80K soft cap.")
+                    break
+                if live_pct_80k >= STRUCTURAL_WINDDOWN_PCT and not winddown_nudged:
+                    winddown_nudged = True
+                    print(f"🔻 Structural wind-down nudge at step {step} "
+                          f"(pct_80k={live_pct_80k:.0f}%).")
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            f"🔻 WIND DOWN: you are past {live_pct_80k:.0f}% of the 80K "
+                            "token cap. Distill any un-acted thinking into the scratchpad, "
+                            "ensure every child you created but did not finish decomposing "
+                            "carries decomposition_status='needed', and emit action='decide' "
+                            "with mode='structural_done' shortly."
+                        ),
+                    })
 
             raw_json = self._call_api(messages, BrainstormerAction)
             self.reasoning_history.append(self.last_reasoning)
@@ -897,13 +934,24 @@ class AgentRunner:
                 "content": f"Observation:\n{observation}\n\nContinue exploring or make your decision."
             })
 
-        # Hit step limit — force a decision
-        print(f"⚠️  Brainstormer hit step limit ({self.max_steps}). Forcing final decision...")
-        messages.append({
-            "role": "user",
-            "content": "You have exhausted your steps. You MUST set action='decide' NOW. "
-                       "Produce a valid BrainstormerOutput JSON based on what you've gathered."
-        })
+        # Loop exit — force a decision. For normal cycles this is the
+        # max_steps cap; for structural cycles it's the pct_80k force-flush
+        # (logged above) or the safety step ceiling.
+        if structural_mode:
+            print(f"⚠️  Structural cycle ending at step {step}/{step_ceiling} "
+                  f"(token-throttle / safety ceiling). Forcing final decision...")
+            force_msg = (
+                "Wind down now. Set action='decide' with mode='structural_done' and a "
+                "terminal_status reflecting what you accomplished. Ensure every child you "
+                "created but did not finish decomposing carries decomposition_status='needed'."
+            )
+        else:
+            print(f"⚠️  Brainstormer hit step limit ({self.max_steps}). Forcing final decision...")
+            force_msg = (
+                "You have exhausted your steps. You MUST set action='decide' NOW. "
+                "Produce a valid BrainstormerOutput JSON based on what you've gathered."
+            )
+        messages.append({"role": "user", "content": force_msg})
         try:
             messages = self._prune_brainstormer_messages(messages)
             if structural_mode and context_manifest is not None:
