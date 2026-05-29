@@ -1162,9 +1162,19 @@ class MiniDatabase:
             return content in recent
 
     def get_unread_messages(self) -> list[dict]:
+        # Only real incoming messages from Jason count as "unread". The
+        # system saves all of its OWN outgoing notices/replies as
+        # sender='system' with read=0 (handler.py replies, the startup
+        # banner, "Project reactivated…" notices, etc.). Including 'system'
+        # here fed those back as phantom input: every cycle the pipeline
+        # emitted a system message, which the next cycle picked up as
+        # "unread", re-triggered a brainstormer cycle, and rendered under
+        # the "New messages from Jason" heading — a self-sustaining loop
+        # that made the brainstormer burn whole invocations hunting for a
+        # Jason request that didn't exist.
         with self._get_connection() as conn:
             cursor = conn.execute(
-                "SELECT * FROM messages WHERE read = 0 AND sender IN ('jason', 'system') ORDER BY created_at ASC"
+                "SELECT * FROM messages WHERE read = 0 AND sender = 'jason' ORDER BY created_at ASC"
             )
             messages = [dict(row) for row in cursor.fetchall()]
 
