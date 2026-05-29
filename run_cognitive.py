@@ -59,6 +59,17 @@ RESUBMIT_BUFFER = 1800
 BRAINSTORMER_CYCLE_WALLTIME_BUFFER = 6300  # 105 min (1h 45m)
 MAX_CONSECUTIVE_ERRORS = 10
 
+# Structural-cycle prioritization (briefing §16.6: structural >
+# worker_dispatch). Structural (DAG-cleanup) cycles outrank ordinary
+# task servicing when structural debt exists, but are budgeted so task
+# work is not starved: at most STRUCTURAL_MAX_PER_WINDOW dispatches per
+# STRUCTURAL_WINDOW_ITERS main-loop iterations. BOOT_STRUCTURAL_MAX_CYCLES
+# bounds the one-time pre-loop drain (recursive decomposition can keep
+# minting 'needed' children, so "drain until empty" is unsafe).
+STRUCTURAL_MAX_PER_WINDOW = int(os.environ.get("LEVIATHAN_STRUCTURAL_MAX_PER_WINDOW", "3"))
+STRUCTURAL_WINDOW_ITERS = int(os.environ.get("LEVIATHAN_STRUCTURAL_WINDOW_ITERS", "10"))
+BOOT_STRUCTURAL_MAX_CYCLES = int(os.environ.get("LEVIATHAN_BOOT_STRUCTURAL_MAX_CYCLES", "8"))
+
 # Set in main(); referenced by walltime helpers in cycle helpers.
 _PROCESS_START_TIME: Optional[float] = None
 
@@ -468,8 +479,28 @@ def main():
     safe_matrix_send(matrix, "🚀 Cognitive pipeline v2.3 is online.")
     db.save_message("system", "🚀 Cognitive pipeline v2.3 is online.")
 
+    # --- Boot-time structural drain ---
+    # Clean up DAG debt before grinding on task work, so the system's
+    # first act is to improve its own goal structure (§7 construction-
+    # quality slice). Bounded; bails if Jason messages.
+    if agents_available and context_builder is not None:
+        try:
+            _boot_structural_drain(
+                db=db, brainstormer=brainstormer,
+                context_builder=context_builder,
+                loader=loader, matrix=matrix,
+                worker_runner=worker_runner,
+                reviewer_runner=reviewer_runner,
+                max_cycles=BOOT_STRUCTURAL_MAX_CYCLES,
+            )
+        except Exception as e:
+            print(f"⚠️  Boot structural drain error (non-fatal): {type(e).__name__}: {e}")
+
     iteration = 0
     consecutive_errors = 0
+    # Per-window structural-cycle budget so in-loop structural prioritization
+    # (PRIORITY 1.5 below) can outrank task work without starving it.
+    structural_budget = {"window_start": 0, "count": 0}
     # Initialized before the loop so the top-of-iteration heartbeat block
     # can read it on iteration 1 — active_root isn't assigned until later
     # in the loop body, and reading it unbound raised the "cannot access
@@ -633,6 +664,24 @@ def main():
             if active_root.get("status") == "awaiting_human":
                 time.sleep(IDLE_POLL_INTERVAL)
                 continue
+
+            # PRIORITY 1.5: structural debt outranks ordinary task servicing
+            # (briefing §16.6: structural > worker_dispatch), budgeted per
+            # rolling window so task work isn't starved. Sits below message
+            # handling (above) so Jason is never queued behind DAG cleanup,
+            # but above leaf execution / decomposition / re-strategize so a
+            # bad DAG gets fixed rather than perpetually worked around.
+            if _structural_budget_allows(structural_budget, iteration):
+                if _attempt_structural_cycle(
+                    db=db, brainstormer=brainstormer,
+                    context_builder=context_builder,
+                    loader=loader, matrix=matrix,
+                    worker_runner=worker_runner,
+                    reviewer_runner=reviewer_runner,
+                    iteration=iteration,
+                ):
+                    structural_budget["count"] += 1
+                    continue
 
             print(f"\n{'='*50}")
             print(f"🔄 ITERATION {iteration} | Project: {active_root['goal'][:50]}")
@@ -1264,6 +1313,79 @@ def _handle_cycle_result(result, active_root, db):
         # Project switched — next iteration will pick up the new active root
         pass
     # NO_ACTION: continue immediately
+
+
+def _structural_budget_allows(budget: dict, iteration: int) -> bool:
+    """Rolling-window cap that lets structural cycles outrank task work
+    (briefing §16.6) without starving it.
+
+    Allows up to STRUCTURAL_MAX_PER_WINDOW structural dispatches per
+    STRUCTURAL_WINDOW_ITERS iterations. `budget` is a mutable dict
+    {"window_start": int, "count": int} owned by the caller; the window
+    resets in place when the iteration crosses the window boundary.
+    """
+    if iteration - budget.get("window_start", 0) >= STRUCTURAL_WINDOW_ITERS:
+        budget["window_start"] = iteration
+        budget["count"] = 0
+    return budget.get("count", 0) < STRUCTURAL_MAX_PER_WINDOW
+
+
+def _boot_structural_drain(
+    db, brainstormer, context_builder, loader, matrix,
+    worker_runner, reviewer_runner, max_cycles: int,
+) -> int:
+    """Pre-loop structural pass: clear DAG debt (decomposition-needed and
+    drift-flagged goals) before normal task servicing begins.
+
+    This is what makes the system "start out in structural mode" — the §7
+    construction-quality slice's stated first capability, which the main
+    loop's idle-only P5 dispatch never delivered (structural was the
+    lowest priority, so a system that booted onto an active project never
+    reached it).
+
+    Bounded by `max_cycles`: a structural cycle can mint new 'needed'
+    children via recursive decomposition, so "drain until empty" could run
+    indefinitely. Polls Matrix between cycles and bails the moment Jason
+    sends a message, so he is never left waiting behind the drain.
+
+    Returns the number of structural cycles dispatched.
+    """
+    if max_cycles <= 0:
+        return 0
+    ran = 0
+    for i in range(max_cycles):
+        # Respect Jason: pull any new messages into the DB and stop the
+        # drain if something is waiting. Mirrors the main loop's poll.
+        try:
+            for msg in matrix.get_new_messages(timeout_ms=500):
+                print(f"💬 Jason: {msg['content']}")
+                db.save_message("jason", msg["content"])
+        except Exception:
+            pass
+        try:
+            if db.get_unread_messages():
+                print("📨 Message arrived — ending boot structural drain, handing to main loop.")
+                break
+        except Exception:
+            pass
+
+        dispatched = _attempt_structural_cycle(
+            db=db, brainstormer=brainstormer,
+            context_builder=context_builder,
+            loader=loader, matrix=matrix,
+            worker_runner=worker_runner,
+            reviewer_runner=reviewer_runner,
+            iteration=-(i + 1),  # negative marks boot-drain cycle_ids
+        )
+        if not dispatched:
+            break
+        ran += 1
+
+    if ran:
+        print(f"🧬 Boot structural drain complete: {ran} structural cycle(s) dispatched.")
+    else:
+        print("🧬 Boot structural drain: no structural debt to clear.")
+    return ran
 
 
 def _attempt_structural_cycle(
