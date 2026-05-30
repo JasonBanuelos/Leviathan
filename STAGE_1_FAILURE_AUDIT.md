@@ -730,3 +730,41 @@ item is to check the *behavior*, not just that the code runs.
 - **Scratchpad base-prompt nudge** and **task-handoff soft enforcement** — both
   parked behind next-run data (H.4 items 4–5).
 
+### H.6 First post-fix run (537173) — full clean-exit log verification
+
+Full-log re-grade of the H.3 fixes; supersedes §45's partial-snapshot scorecard.
+Narrative + design fallout in briefing §46. Job 537173, owl047, 2026-05-29.
+
+| H.4 item | Verdict (full log) | Evidence |
+|---|---|---|
+| 1 Step budget | **MIXED** | `/12` gone, cap=30; but 6/15 normal cycles still hit 30; 3 None (2 rate-limit-induced) |
+| 2 Structural-first | **GREEN** | 11 structural cycles, in-loop (cyc −2…22) |
+| 3 Deep structural | **PARTIAL** | one 60/60 cycle but unproductive; 🔻 wind-down never fired (max 38.6% of 80k) |
+| 4 Scratchpad | **GREEN** | 12 writes / 7 goals; distill-on-done fired |
+| 5 Handoff | **GREEN** | 2 thin-context warnings / 9 dispatches |
+| 6 Burst rate limit | **RED** | hit 3× incl. steady-state 02:03/02:11 → 1d required, now built |
+| 7 Latent bugs | **GREEN** | no `active_root`, no `fts5` |
+
+New failure modes surfaced:
+
+- **`restart_system` relaunch broken** — run_cognitive.py:1790 hardcoded a
+  nonexistent `run_cognitive_w_credentials.sh`; the relaunch sbatch fails and the
+  loop `break`s regardless → every restart = a silent exit-0 outage (the actual
+  537173 exit). FIXED (`b660cb4`): env-driven launcher default `run_cognitive.sh`
+  + existence pre-check + don't break on failed relaunch.
+- **`mark_goal_done` feedback gap** confirmed on full data (30 calls / 4
+  double-marked, L293-438). FIXED (`b660cb4`), tool-local.
+- **Burst rate limit** confirmed steady-state, not boot-only (L3916/4770). 1d
+  BUILT (`febdae5`, `rate_limiter.py`) — per-minute pacer at the call chokepoint.
+- **Read-only validator** (env_adapter.py:100 redirect regex hits quoted `>`;
+  :169 names the wrong token) false-rejects legal commands → ~41 wasted steps.
+  Deferred to its own session.
+- **Retrieval 100% `global_fallback`** (0/26 lineage) — 1a lineage inert. Open.
+- "Recent messages not rendered" — **not a bug** (model misread the manifest TOC;
+  content is in `assemble_user_content`).
+
+Net: items 1/2/4/5/7 green, #3 partial, #6 was the build-1d trigger (done). The
+self-mod deploy cliff (the broken restart + the model's inability to confirm its
+own promotion) motivated the promote-and-confirm + governance design —
+`PROMOTE_CONFIRM_MVP_SPEC.md`, `SELF_MOD_GOVERNANCE_SPEC.md`, briefing §46.
+

@@ -6234,3 +6234,170 @@ for the minimal fix.
   on thin samples and the full clean-exit log supersedes it.
 - Don't widen the `mark_goal_done` fix into the `update_goal_status` `rowcount`
   change without auditing all callers — keep the minimal fix tool-local.
+
+
+---
+
+## 46. Current state — end of session 2026-05-30 (full 537173 clean-exit log: review, three fixes shipped, self-mod design)
+
+Picked up §45's #1 open item: pulled and analyzed the **full** clean-exit log of
+job 537173 (the partial mid-run snapshot §45 graded is now superseded). Shipped
+three fixes to the branch, then designed the self-modification deploy + governance
+layers with Jason. All code is on `claude/review-stage-1-briefing-wLMEi` and
+**rides the next deploy**; the live ARC checkout was not touched. Two new spec
+docs landed: `PROMOTE_CONFIRM_MVP_SPEC.md`, `SELF_MOD_GOVERNANCE_SPEC.md`.
+
+### Exit reason (the §45 #1(a) question) — clean exit masked a failed self-restart
+
+537173 did not finish work or hit walltime. Mid-run it chose
+`decide mode=restart_system` (to load prompt YAML it had just staged), the
+relaunch `sbatch`'d a **nonexistent** `run_cognitive_w_credentials.sh`
+(run_cognitive.py:1790, hardcoded; real launcher is `run_cognitive.sh` per §44),
+the sbatch errored, and the process exited 0 without relaunching — and the caller
+`break`s the loop regardless, so a failed relaunch = a silent exit-0 outage.
+**Every `restart_system` decision was a self-inflicted outage.** That is the
+actual reason the "clean exit" alert was misleading.
+
+### Full-log H.4 re-grade (supersedes §45's partial scorecard)
+
+1. Step budget — **MIXED.** `/12` gone, cap=30 aligned. But 6/15 normal cycles
+   (40%) still hit the 30-ceiling (same rate as pre-fix, higher cap); 3 None-
+   returns — 2 rate-limit-on-forced-decision (L3918/4772), 1 a 60-step structural
+   cycle that failed to decide (L5535).
+2. Structural-first — **GREEN.** 11 structural cycles, firing in-loop throughout
+   (cyc −2…22), not just at boot.
+3. Deep structural — **PARTIAL.** One cycle reached 60/60 (L5529) proving the cap
+   lifted, but it was unproductive (failed→goal released); the 🔻 wind-down nudge
+   never fired (max prompt 38.6% of 80k — token-throttle never engaged; the
+   60-step safety ceiling binds instead).
+4. Scratchpad — **GREEN.** 12 writes/appends across 7 goals; distill-on-done fired
+   (L444/537). Was 0 in §H.
+5. Handoff context — **GREEN.** 2 "insufficient context (found 1/5)" across 9
+   worker dispatches vs §H's "many."
+6. Burst rate limit — **RED, the decisive datum.** Hit 3×: boot 01:11 (the
+   mark_goal_done burst), then **02:03 (L3916) and 02:11 (L4770) in steady-state**
+   — ordinary 30-step cycles running ~30 fast calls/min, 429ing on the
+   forced-decision call. Not boot-only; not a degenerate loop. This flipped 1d
+   from deferred to built.
+7. Latent bugs — **GREEN.** Zero `active_root`, zero `fts5` errors.
+
+### New findings (not previously recorded)
+
+- **restart_system relaunch is broken** (the exit cause above) — the headline.
+- **Retrieval ran 100% `global_fallback`, 0% lineage** (26/26; `in_lineage=0`
+  every time) — the §1a goal-lineage retrieval matched nothing all run. Silent
+  degradation of a shipped feature; investigate.
+- **"Recent messages not rendered" is NOT a bug.** `assemble_user_content()`
+  (context.py:103) does include the content; the model misread the manifest TOC
+  (which shows token counts) as the content being absent, compounded by the
+  messages being genuinely old. Presentation friction at most.
+- **Read-only bash validator bug** (env_adapter.py): the redirect regex (line 100)
+  fires on `>` inside quoted args (`grep 'a->b'`), and the rejection message
+  (line 169) names `command.split()[0]` not the offending segment — so it told the
+  model "grep not allowed" when grep IS allowed. ~41 steps lost to this; a major
+  contributor to the 40% step-ceiling rate. **Deferred to its own session**
+  (Jason's call, to save usage). Fix: quote-aware redirect detection + name the
+  real offender.
+- **Scouts: 0 spawned** (wired — the model confirmed spawn_scouts is in dispatch;
+  non-use is behavioral, the 1e adoption track).
+- **Self-mod quality (the worker.yaml task):** content good — sharp problem
+  statement, staged write → YAML-validate → diff → mandatory-language grep →
+  reviewer `passed:true`; the evidence-discipline gate even caught a weak first
+  attempt. Process muddled — no clear model of staging→promote→restart (cp'd
+  staged→live directly L3295; cp'd live→staged backward L4232; couldn't confirm
+  promotion), which drove it to the fatal restart. The capability is real; the
+  apply-and-confirm loop around it is weak — the motivation for the MVP.
+
+### Shipped this session (on branch, ride next deploy)
+
+- **`mark_goal_done` feedback** (`b660cb4`) — tool-local; reads status first,
+  returns `already_done`/`changed:false`/"no such goal" so the model has a
+  "nothing changed" signal (boot burst was 30 calls / 4 double-marked, L293-438).
+- **restart relaunch** (`b660cb4`) — launcher resolved from `LEVIATHAN_SLURM_SCRIPT`
+  defaulting to `run_cognitive.sh` + existence pre-check + failure no longer
+  breaks the loop into a silent outage. Fixed in run_cognitive.py,
+  staged_run_cognitive.py, watchdog.sh.
+- **1d rate-aware scheduler** (`febdae5`) — `rate_limiter.py`: process-global,
+  thread-safe per-minute burst pacer wired into `agents._call_api`; `acquire()`
+  paces every call under the trailing-60s ceiling (effective 28/min);
+  `fanout_allowance()` ready for scouts/parallel workers; per-iteration
+  `[RateLimit]` snapshot. 7/7 tests. **1d moved deferred→built** because H.4 #6
+  supplied the steady-state burst datum §45/§38.5 was waiting for.
+
+### Design — promote-and-confirm + git + governance (specs on branch)
+
+- **Promote-and-confirm MVP** (`PROMOTE_CONFIRM_MVP_SPEC.md`) — the system can
+  self-edit but can't reliably *deploy and confirm* (the 537173 cliff). MVP:
+  hot-reload prompts (refresh-every-cycle; `PromptLoader.reload()` already exists,
+  agents just snapshot `system_prompt` at construction — agents.py:557-558 — the
+  one gap); a JSON change-sidecar; `confirm_change` via content/git-blob hash
+  (promoted = live==staged, in_effect = loaded==staged); an agent-driven
+  `restart_watchdog` (`sbatch watchdog.sh`) when the promoter heartbeat is stale.
+  No restart for prompt changes; restart reserved for code.
+- **Git integration** (MVP spec §12) — git is ALREADY the self-mod ledger (watchdog
+  commits every promote/rollback, watchdog.sh:418/432/489/502) but local + opaque +
+  never pushed. Tie-in: git blob/commit SHA as the confirm anchor; enriched
+  provenance commits; `git bisect` for per-change attribution; push self-mods to a
+  dedicated `arc-live` branch for **durability + forensics, not review** (Jason:
+  too high-volume to review per-change); stable checkpoint → a git **tag**
+  (auto-advanced) replacing the `~/leviathan_stable` cp.
+- **Governance** (`SELF_MOD_GOVERNANCE_SPEC.md`, self-evaluation against the goal
+  DAG) — terminal criterion is goal-DAG progress (argmax Jason's reward `r`);
+  SWE-Bench Pro honest solve rate / app delivery / self-mod fulfillment are
+  *instrumental legible axes*, not targets. `r` is a vector/gradient not a scalar
+  → ascend the local direction from Jason's live feedback; richness + human-in-loop
+  is what makes it Goodhart-resistant. The system's own judgment is the gate (it
+  devises its own measures for fuzzy dimensions like research taste); git
+  stable-tag for rollback; Jason (via the text updates) + the crash-loop watchdog
+  are the rare external floors — **no automated tripwire**. One honesty guard:
+  no answer access, headline metric not self-redefinable, don't fabricate `r`.
+  The earlier canary-harness / statistical-gating / denylist draft was over-built
+  and is dropped.
+
+### Design decisions locked this session
+
+- 1d = per-minute burst pacer (not the §5.7 fanout-vs-1000/hr sketch); the binding
+  constraint is the burst, hit by one agent's sequential loop.
+- MVP: JSON sidecar (DB table is Phase 2); refresh-every-cycle reload; the agent
+  may `restart_watchdog` itself (guarded) — Jason wants to observe how it handles
+  its own substrate.
+- Git: push self-mods to `arc-live` for durability/forensics (not review); stable
+  → git tag.
+- Governance: system-judgment-led and light; the two external floors are Jason +
+  the existing watchdog; drop the heavy apparatus.
+- The read-only validator fix is deferred to its own session (usage).
+
+### Operational state
+
+- Branch `claude/review-stage-1-briefing-wLMEi`. Pipeline **OFFLINE** — 537173
+  exited via the broken restart and did **not** relaunch; it is down until a human
+  resubmits. The shipped fixes are NOT live until deployed.
+- To bring it back: deploy the branch to ARC, then `sbatch run_cognitive.sh`
+  (after deploy, `restart_system` will actually relaunch).
+- No production state changed this session.
+
+### Open items / next session priorities
+
+1. **Deploy the three fixes + relaunch** (`sbatch run_cognitive.sh`).
+2. **Implement the promote-and-confirm MVP** (`PROMOTE_CONFIRM_MVP_SPEC.md`) — the
+   headline next build; removes the restart cliff for the common self-mod case.
+3. **Read-only validator fix** (env_adapter.py:100/169) — its own session.
+4. Investigate the 100%-`global_fallback` retrieval regression (1a lineage inert).
+5. Git substrate (stable tag + provenance commits + `arc-live` push) then the
+   behavioral-governance loop — both depend on the MVP landing first.
+6. Re-grade once the fixes are live: does the per-minute pacer eliminate the
+   steady-state 429s, and does hot-reload stop `restart_system` being chosen for
+   prompt changes.
+
+### Don't do
+
+- §15–§45 "Don't do" lists still apply where not superseded.
+- Don't treat the pipeline as healthy — it's DOWN; deploy + relaunch first.
+- Don't auto-push self-mods to `arc-live` until the scoped push-credential
+  decision is made (token limited to this repo + `arc-live`, append-only).
+- Don't rebuild the heavy governance (canary harness / statistical gating /
+  denylist) — Jason cut it; the system self-evaluates against the goal DAG.
+- Don't let the system access SWE-Bench answers or silently redefine the headline
+  metric (the one honesty guard).
+- Don't point the restart fix at the walltime path's `MINI_SLURM_SCRIPT` (separate
+  mechanism, gated, didn't fire) without intent.
