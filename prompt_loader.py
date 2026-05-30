@@ -12,6 +12,7 @@ Changes from v2.3:
   - New: assemble_summarization_prompt for summarize_and_replace tool
 """
 
+import hashlib
 import yaml
 from pathlib import Path
 from typing import Optional
@@ -23,6 +24,12 @@ class PromptLoader:
     def __init__(self, prompts_dir: str = "prompts"):
         self.prompts_dir = Path(prompts_dir)
         self._cache: dict[str, dict] = {}
+        # sha256 of the raw file bytes for each role, recorded the last time
+        # that role was read from disk. This is the canonical "loaded_hash"
+        # the promote-and-confirm flow compares against the staged/live hashes
+        # to decide in_effect (PROMOTE_CONFIRM_MVP_SPEC §5.1). Kept in lockstep
+        # with _cache: both are populated on load and both cleared on reload.
+        self._hashes: dict[str, str] = {}
 
         if not self.prompts_dir.exists():
             raise FileNotFoundError(
@@ -41,8 +48,10 @@ class PromptLoader:
                 f"No prompt file found for role '{role}' at {yaml_path.resolve()}"
             )
 
-        with open(yaml_path) as f:
-            config = yaml.safe_load(f)
+        # Read raw bytes so we can hash exactly what's on disk (the canonical
+        # hash everywhere is sha256 of the raw file bytes) before parsing.
+        raw_bytes = yaml_path.read_bytes()
+        config = yaml.safe_load(raw_bytes)
 
         required = ["role", "system_prompt"]
         for field in required:
@@ -54,6 +63,7 @@ class PromptLoader:
         config.setdefault("tools", [])
 
         self._cache[role] = config
+        self._hashes[role] = hashlib.sha256(raw_bytes).hexdigest()
         return config
 
     def get_system_prompt(self, role: str) -> str:
@@ -219,9 +229,25 @@ class PromptLoader:
             f"Content to summarize:\n\n{content}"
         )
 
+    def get_loaded_hash(self, role: str) -> Optional[str]:
+        """Return the sha256 of the raw bytes last read for `role`, or None.
+
+        None means the role has not been loaded since construction/reload, so
+        the next `load(role)` will read it fresh from disk. The promote-and-
+        confirm flow uses this as `loaded_hash` (PROMOTE_CONFIRM_MVP_SPEC §5.3).
+        """
+        return self._hashes.get(role)
+
     def reload(self, role: Optional[str] = None):
-        """Clear cache and force reload from disk."""
+        """Clear cache and force reload from disk.
+
+        Drops both the parsed-config cache and the recorded raw-bytes hash so
+        the next `load` recomputes both — keeping `get_loaded_hash` honest
+        about what's actually in memory (the refresh-every-cycle hot-reload).
+        """
         if role:
             self._cache.pop(role, None)
+            self._hashes.pop(role, None)
         else:
             self._cache.clear()
+            self._hashes.clear()

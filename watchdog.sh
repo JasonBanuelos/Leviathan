@@ -268,6 +268,17 @@ notify_db() {
     fi
 }
 
+write_watchdog_heartbeat() {
+    # Watchdog liveness signal (PROMOTE_CONFIRM_MVP_SPEC §5.4). The agent's
+    # restart_watchdog tool reads this 'watchdog' row's age (via the DB) to
+    # decide whether the promoter is down. Upserted once per pass.
+    if [[ -f "$DB_PATH" ]]; then
+        sqlite3 "$DB_PATH" "INSERT INTO system_heartbeats (id, component, last_beat, metadata)
+            VALUES ('watchdog', 'watchdog', CURRENT_TIMESTAMP, NULL)
+            ON CONFLICT(id) DO UPDATE SET last_beat = CURRENT_TIMESTAMP;" 2>/dev/null || true
+    fi
+}
+
 # ── Pipeline Job Detection ─────────────────────────────────────────────────
 
 find_pipeline_job() {
@@ -299,8 +310,13 @@ is_pipeline_running() {
 validate_staged_changes() {
     local staged_dir="$LEVIATHAN_DIR/.staged"
 
-    if [[ ! -d "$staged_dir" ]] || [[ -z "$(ls "$staged_dir"/*.py 2>/dev/null)" ]]; then
-        # No staged changes — nothing to do
+    local have_py have_yaml
+    have_py="$(ls "$staged_dir"/*.py 2>/dev/null)"
+    have_yaml="$(ls "$staged_dir"/*.yaml 2>/dev/null)"
+    if [[ ! -d "$staged_dir" ]] || { [[ -z "$have_py" ]] && [[ -z "$have_yaml" ]]; }; then
+        # No staged changes — nothing to do. NOTE: must check BOTH .py and
+        # .yaml — a prompt-only self-mod stages only .yaml, and skipping it
+        # here meant prompt changes were never promoted (PROMOTE_CONFIRM_MVP).
         return 0
     fi
 
@@ -309,6 +325,7 @@ validate_staged_changes() {
     local all_valid=true
 
     for f in "$staged_dir"/*.py; do
+        [[ -e "$f" ]] || continue  # nullglob-safe: no .py staged
         local basename
         basename=$(basename "$f")
         log "  Validating: $basename"
@@ -398,17 +415,54 @@ if errors:
         log "  ✅ $basename passed"
     done
 
+    # ── Validate staged prompt YAML (PROMOTE_CONFIRM_MVP) ──
+    # Prompts hot-reload into the live process, so a malformed prompt must
+    # never be promoted. Check it parses and carries the required fields the
+    # PromptLoader enforces (role, system_prompt).
+    for f in "$staged_dir"/*.yaml; do
+        [[ -e "$f" ]] || continue  # nullglob-safe: no .yaml staged
+        local ybase
+        ybase=$(basename "$f")
+        log "  Validating prompt: $ybase"
+        if ! python3 -c "
+import sys, yaml
+try:
+    d = yaml.safe_load(open('$f'))
+except Exception as e:
+    print(f'YAML parse error: {e}', file=sys.stderr); sys.exit(1)
+if not isinstance(d, dict):
+    print('YAML is not a mapping', file=sys.stderr); sys.exit(1)
+for field in ('role', 'system_prompt'):
+    if field not in d:
+        print(f'missing required field: {field}', file=sys.stderr); sys.exit(1)
+" 2>/dev/null; then
+            log_crit "  INVALID PROMPT YAML in $ybase"
+            all_valid=false
+            continue
+        fi
+        log "  ✅ $ybase passed"
+    done
+
     if $all_valid; then
         log "All staged changes passed validation"
 
         # Backup current files before promoting
         local backup_dir="$LEVIATHAN_DIR/.backup/$(date +%Y%m%d_%H%M%S)"
-        mkdir -p "$backup_dir"
+        mkdir -p "$backup_dir" "$backup_dir/prompts"
         for f in "$staged_dir"/*.py; do
+            [[ -e "$f" ]] || continue
             local basename
             basename=$(basename "$f")
             if [[ -f "$LEVIATHAN_DIR/$basename" ]]; then
                 cp "$LEVIATHAN_DIR/$basename" "$backup_dir/$basename"
+            fi
+        done
+        for f in "$staged_dir"/*.yaml; do
+            [[ -e "$f" ]] || continue
+            local basename
+            basename=$(basename "$f")
+            if [[ -f "$LEVIATHAN_DIR/prompts/$basename" ]]; then
+                cp "$LEVIATHAN_DIR/prompts/$basename" "$backup_dir/prompts/$basename"
             fi
         done
         log "  Backed up current files to $backup_dir"
@@ -418,10 +472,11 @@ if errors:
             (cd "$LEVIATHAN_DIR" && git add -A && git commit -m "[ctOS] pre-promotion backup $(date +%Y%m%d_%H%M%S)" 2>/dev/null) || true
         fi
 
-        # Promote staged files
-        cp "$staged_dir"/*.py "$LEVIATHAN_DIR/"
-        # Also promote YAML files if present
-        if [[ -n "$(ls "$staged_dir"/*.yaml 2>/dev/null)" ]]; then
+        # Promote staged files (glob-safe: a prompt-only change has no .py).
+        if [[ -n "$have_py" ]]; then
+            cp "$staged_dir"/*.py "$LEVIATHAN_DIR/"
+        fi
+        if [[ -n "$have_yaml" ]]; then
             cp "$staged_dir"/*.yaml "$LEVIATHAN_DIR/prompts/" 2>/dev/null || true
         fi
         rm -rf "$staged_dir"
@@ -745,6 +800,9 @@ main() {
     mkdir -p "$QUARANTINE_DIR"
 
     while true; do
+        # ── Emit liveness heartbeat (agent's restart_watchdog reads this) ──
+        write_watchdog_heartbeat
+
         # ── Validate any staged changes first ──
         validate_staged_changes
 

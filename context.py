@@ -14,7 +14,7 @@ prompt_loader with a richer, brainstormer-controllable context system.
 """
 
 import json
-from typing import Optional
+from typing import Callable, Optional
 
 from db import MiniDatabase
 
@@ -129,9 +129,21 @@ class ContextBuilder:
     Called by the orchestrator before each brainstormer invocation.
     """
 
-    def __init__(self, db: MiniDatabase, token_budget: int = 8000):
+    def __init__(
+        self,
+        db: MiniDatabase,
+        token_budget: int = 8000,
+        promotion_provider: Optional[Callable[[], list]] = None,
+    ):
         self.db = db
         self.token_budget = token_budget
+        # Optional callable returning the open self-change records (evaluated
+        # state dicts from PromotionLedger.list_open). When provided and
+        # non-empty, build() surfaces a "Pending self-changes" section so the
+        # agent sees deployment status every cycle instead of re-deriving it
+        # (PROMOTE_CONFIRM_MVP_SPEC §5.6). Decoupled via callable so context.py
+        # never imports the ledger.
+        self.promotion_provider = promotion_provider
 
     def build(
         self,
@@ -294,6 +306,32 @@ class ContextBuilder:
                     f"- [{p['status']}] {p['id']}: {p['goal'][:60]}{goal_desc}"
                 )
             manifest.add_section("Other projects", "\n".join(proj_lines), forgettable=True)
+
+        # --- Pending self-changes (PROMOTE_CONFIRM_MVP_SPEC §5.6) ---
+        # Lists open staged/promoted self-modifications so the agent carries
+        # deployment status across cycles (same philosophy as the scratchpad
+        # carrying intent), rather than re-deriving it from diffs.
+        if self.promotion_provider is not None:
+            try:
+                pending = self.promotion_provider() or []
+            except Exception as e:
+                print(f"⚠️  pending self-changes context read failed (non-fatal): {e}")
+                pending = []
+            if pending:
+                lines = []
+                for c in pending:
+                    rt = " [restart]" if c.get("requires_restart") else ""
+                    lines.append(
+                        f"- {c.get('change_id', '?')} · {c.get('target_path', '?')} · "
+                        f"{c.get('state', '?')}{rt} — {c.get('reason') or c.get('reason_text') or ''}"
+                    )
+                manifest.add_section(
+                    "Pending self-changes",
+                    "\n".join(lines)
+                    + "\n\n(Call confirm_change(change_id) to verify deployment; "
+                    "prompts hot-reload — do NOT restart_system for a prompt.)",
+                    forgettable=True,
+                )
 
         # --- Recalled memories (empty at start, populated by recall tool) ---
         manifest.add_section("Recalled memories", "", forgettable=True)

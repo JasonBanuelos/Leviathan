@@ -39,6 +39,7 @@ sys.stderr.reconfigure(line_buffering=True)
 from db import MiniDatabase, make_id
 from rate_limiter import get_rate_limiter
 from prompt_loader import PromptLoader
+from promotion import PromotionLedger, restart_watchdog, _role_for_target
 from matrix_client import SimpleMatrixClient, MockMatrixClient
 from context import ContextBuilder, ContextManifest, ContextTools
 from consolidation import ConsolidationEngine
@@ -434,6 +435,18 @@ def main():
             parent_brainstormer=brainstormer,
             heartbeat_callback=_agent_heartbeat,
         )
+        # Promote-and-confirm self-modification tools (PROMOTE_CONFIRM_MVP_SPEC).
+        # Available in every cycle (self-mod isn't structural-only). The ledger
+        # is the ephemeral coordination sidecar; the watchdog + git are the
+        # durable promote path.
+        promotion_ledger = PromotionLedger(
+            repo_root=os.path.dirname(os.path.abspath(__file__))
+        )
+        for _name, _tool in _make_promotion_tools(
+            ledger=promotion_ledger, loader=loader, db=db, matrix=matrix,
+            brainstormer=brainstormer,
+        ).items():
+            brainstormer.tools[_name] = _tool
         worker_runner = AgentRunner(
             role="worker", prompt_loader=loader,
             tools={"bash": env_adapter.execute},
@@ -464,8 +477,19 @@ def main():
             db=db, prompt_loader=loader, agent_runner=consolidator_runner,
         )
 
-        # Context builder
-        context_builder = ContextBuilder(db=db)
+        # Context builder — surfaces pending self-changes each cycle via the
+        # promotion ledger (PROMOTE_CONFIRM_MVP_SPEC §5.6). The loaded-hash
+        # resolver lets list_open() compute live in_effect state for prompts.
+        def _ledger_loaded_hash(target_path: str):
+            role = _role_for_target(target_path)
+            return loader.get_loaded_hash(role) if role else None
+
+        context_builder = ContextBuilder(
+            db=db,
+            promotion_provider=lambda: promotion_ledger.list_open(
+                loaded_hash_fn=_ledger_loaded_hash
+            ),
+        )
 
         agents_available = True
         print("🤖 Agent runners initialized.")
@@ -553,6 +577,18 @@ def main():
                 )
             except Exception as e:
                 print(f"⚠️  RateLimit snapshot error (non-fatal): {e}")
+
+            # =============================================================
+            # HOT-RELOAD PROMPTS — refresh-every-cycle (PROMOTE_CONFIRM_MVP §5.1)
+            # Clears the loader's cache + hashes so each agent's
+            # refresh_prompt() re-reads the live YAML from disk this cycle. A
+            # promoted prompt change therefore takes effect next cycle with no
+            # restart. Cheap: clears dicts; the 4 small YAMLs re-read lazily.
+            # =============================================================
+            try:
+                loader.reload()
+            except Exception as e:
+                print(f"⚠️  Prompt reload error (non-fatal): {e}")
 
             # =============================================================
             # ① CONSOLIDATE MEMORY
@@ -874,6 +910,11 @@ def _run_brainstormer_cycle(
     """
     from agents import HandlerResult
     from handler import handle_brainstormer_output
+
+    # Stamp the cycle id on the brainstormer so request_promotion can record
+    # provenance (which cycle staged a self-change). None on non-structural
+    # cycles is fine — provenance is best-effort.
+    brainstormer.current_cycle_id = cycle_id
 
     # --- Pre-cycle walltime check ---
     # K2.6 brainstormer cycles can run 60-90 min. Don't start if there's
@@ -1533,6 +1574,62 @@ def _attempt_structural_cycle(
 # =====================================================================
 # Tool Factories
 # =====================================================================
+
+def _make_promotion_tools(ledger, loader, db, matrix, brainstormer):
+    """Build the request_promotion / confirm_change / restart_watchdog tools.
+
+    These give the brainstormer a sanctioned deploy-and-confirm loop for its
+    own self-modifications (PROMOTE_CONFIRM_MVP_SPEC), replacing the diff-
+    guessing + reach-for-restart pattern that took the pipeline down in 537173.
+    """
+    def _loaded_hash_fn(target_path: str):
+        # Only prompts have an in-memory loaded hash; code is null (Phase-2
+        # confirm-on-boot). Maps prompts/<role>.yaml → loader.get_loaded_hash.
+        role = _role_for_target(target_path)
+        if role is None:
+            return None
+        return loader.get_loaded_hash(role)
+
+    def _request_promotion(path: str, reason: str) -> str:
+        cycle = getattr(brainstormer, "current_cycle_id", None)
+        try:
+            rec = ledger.request_promotion(path, reason, created_by_cycle=cycle)
+        except Exception as e:
+            return json.dumps({"error": f"{type(e).__name__}: {e}"})
+        return json.dumps(rec)
+
+    def _confirm_change(change_id: str) -> str:
+        try:
+            return json.dumps(ledger.confirm_change(change_id, loaded_hash_fn=_loaded_hash_fn))
+        except Exception as e:
+            return json.dumps({"error": f"{type(e).__name__}: {e}"})
+
+    def _restart_watchdog() -> str:
+        def _notify(msg: str):
+            try:
+                safe_matrix_send(matrix, msg)
+            except Exception:
+                pass
+            try:
+                db.save_message("system", msg)
+            except Exception:
+                pass
+        try:
+            res = restart_watchdog(
+                ledger,
+                heartbeat_age_fn=lambda: db.get_heartbeat_age_seconds("watchdog"),
+                notify=_notify,
+            )
+            return json.dumps(res)
+        except Exception as e:
+            return json.dumps({"ok": False, "reason": f"{type(e).__name__}: {e}"})
+
+    return {
+        "request_promotion": _request_promotion,
+        "confirm_change": _confirm_change,
+        "restart_watchdog": _restart_watchdog,
+    }
+
 
 def _make_db_query_tool(db):
     """Create a database_query tool callable for the brainstormer."""

@@ -157,6 +157,9 @@ class BrainstormerAction(BaseModel):
         "mark_goal_done",
         "update_goal_priority",
         "spawn_scouts",
+        "request_promotion",
+        "confirm_change",
+        "restart_watchdog",
         "decide",
     ] = Field(
         description="The action to take this step."
@@ -266,6 +269,28 @@ class BrainstormerAction(BaseModel):
         "about X before acting' questions where you would otherwise read large "
         "files or run expensive bash inline — the scout pays for the raw context, "
         "you pay only for its ~500-token summary."
+    )
+
+    # --- Promote-and-confirm self-modification (PROMOTE_CONFIRM_MVP_SPEC) ---
+    promotion_target_path: Optional[str] = Field(
+        default=None,
+        description="Repo-relative path of the file being promoted "
+        "(action='request_promotion'). Must be 'prompts/<name>.yaml' (a prompt, "
+        "hot-reloaded — no restart) or a top-level '<name>.py' (code, requires "
+        "restart). Write the new content to '.staged/<basename>' FIRST, then "
+        "request promotion. Never cp directly onto the live path."
+    )
+    promotion_reason: Optional[str] = Field(
+        default=None,
+        description="Why this change is being made (action='request_promotion'). "
+        "Recorded as provenance in the change ledger and the git commit trailer."
+    )
+    change_id: Optional[str] = Field(
+        default=None,
+        description="The change id returned by request_promotion "
+        "(action='confirm_change'). confirm_change reports whether the change is "
+        "promoted (live==staged) and in_effect (loaded==staged) so you never have "
+        "to diff paths to learn deployment state."
     )
 
     # Final decision — only for action='decide'
@@ -554,6 +579,11 @@ class AgentRunner:
         heartbeat_callback: Optional[Callable[[str, int], None]] = None,
     ):
         self.role = role
+        # Keep the loader so prompts can be hot-reloaded per invocation
+        # (PROMOTE_CONFIRM_MVP_SPEC §5.1). Previously the config was snapshot
+        # once at construction and the agents are built once at startup, which
+        # was the entire reason prompt edits needed a restart.
+        self.prompt_loader = prompt_loader
         self.config = prompt_loader.load(role)
         self.system_prompt = self.config["system_prompt"]
         # Optional addendum appended to system_prompt when run_brainstormer
@@ -620,6 +650,25 @@ class AgentRunner:
         # far past the watchdog timeout.
         self.heartbeat_callback = heartbeat_callback
 
+    def refresh_prompt(self) -> None:
+        """Re-derive config-sourced fields from the current prompt YAML.
+
+        Called at the top of each run method so a promoted+reloaded prompt
+        takes effect on the next invocation with no restart (the refresh-every-
+        cycle hot-reload; the main loop calls loader.reload() each iteration, so
+        load() re-reads from disk here). Fail-safe: a bad YAML mid-promote must
+        never crash a cycle — on any error we keep the previous values and log.
+        """
+        try:
+            config = self.prompt_loader.load(self.role)
+            self.config = config
+            self.system_prompt = config["system_prompt"]
+            self.max_steps = config["max_steps"]
+            self.temperature = config["temperature"]
+            self.structural_mode_addendum = config.get("structural_mode_addendum", "")
+        except Exception as e:
+            print(f"      [PromptReload] {self.role} reload failed, keeping previous: {e}")
+
     def _beat(self, step: int) -> None:
         if self.heartbeat_callback is None:
             return
@@ -637,6 +686,7 @@ class AgentRunner:
         user_content: str,
         response_format: type[BaseModel],
     ) -> tuple[Optional[BaseModel], str]:
+        self.refresh_prompt()
         messages = [
             {"role": "system", "content": self.system_prompt},
             {"role": "user", "content": user_content},
@@ -754,6 +804,10 @@ class AgentRunner:
                 — pct_80k surfacing). Duck-typed (no context.py import) to
                 keep the layering clean.
         """
+        # Hot-reload prompts so a promoted prompt change takes effect this
+        # cycle without a restart (PROMOTE_CONFIRM_MVP_SPEC §5.1).
+        self.refresh_prompt()
+
         # Merge context tools with existing tools
         all_tools = dict(self.tools)
         if context_tools:
@@ -1153,6 +1207,34 @@ class AgentRunner:
                 return tools["spawn_scouts"](questions)
             return '{"error": "No spawn_scouts tool available"}'
 
+        # --- Promote-and-confirm self-modification tools ---
+        elif action == "request_promotion":
+            path = parsed.promotion_target_path or ""
+            reason = parsed.promotion_reason or ""
+            print(f"      [RequestPromotion]: {path} — {reason[:80]}")
+            if not path:
+                return '{"error": "request_promotion requires promotion_target_path"}'
+            if not reason.strip():
+                return '{"error": "request_promotion requires promotion_reason (provenance)"}'
+            if "request_promotion" in tools:
+                return tools["request_promotion"](path, reason)
+            return '{"error": "No request_promotion tool available"}'
+
+        elif action == "confirm_change":
+            cid = parsed.change_id or ""
+            print(f"      [ConfirmChange]: {cid}")
+            if not cid:
+                return '{"error": "confirm_change requires change_id"}'
+            if "confirm_change" in tools:
+                return tools["confirm_change"](cid)
+            return '{"error": "No confirm_change tool available"}'
+
+        elif action == "restart_watchdog":
+            print(f"      [RestartWatchdog]")
+            if "restart_watchdog" in tools:
+                return tools["restart_watchdog"]()
+            return '{"error": "No restart_watchdog tool available"}'
+
         else:
             return f'{{"error": "Unknown action: {action}"}}'
 
@@ -1204,6 +1286,7 @@ class AgentRunner:
                 failure_mode="parse_error",
             )
 
+        self.refresh_prompt()
         user_content_parts = [f"## Question\n\n{question}"]
         if scope_context and scope_context.strip():
             user_content_parts.append(f"## Scope context\n\n{scope_context.strip()}")
@@ -1345,6 +1428,7 @@ class AgentRunner:
         if tool_dispatch is None:
             tool_dispatch = {"run_bash": "bash"}
 
+        self.refresh_prompt()
         messages = [
             {"role": "system", "content": self.system_prompt},
             {"role": "user", "content": user_content},
