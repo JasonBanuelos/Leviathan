@@ -1,0 +1,150 @@
+# Message & Work Timing — Giving Leviathan a Sense of Time
+
+*Forward spec. Prepared with Jason, 2026-05-30. Captures a design session so a
+later Claude Code session can implement piece by piece without re-deriving it.
+Develop on branch `claude/leviathan-message-timing-CGIMA`. Ship the numbered
+parts in §5 order across separate sessions — each part is independently
+landable.*
+
+## 1. Why this exists
+
+The data model tracks time well (every table stamps `created_at` /
+`updated_at` via SQLite `CURRENT_TIMESTAMP`, which is UTC), but the **reasoning
+layer is time-blind**. The brainstormer never sees what time it is, how long
+ago Jason said something, or how long its own work has taken. The result, in
+Jason's words: the system "doesn't seem to have a good sense of time regarding
+its timing of messages and work."
+
+Three concrete gaps confirmed in the current code:
+
+1. **No "now" reaches the model.** No prompt-assembly path —
+   `prompts/brainstormer.yaml`, the context manifest header
+   (`context.py` `assemble_user_content`, ~line 170), or the system-prompt
+   build in `agents.py` — injects the current wall-clock time or date. The
+   only time-awareness in the codebase is `_walltime_remaining()`
+   (`run_cognitive.py:79`), used purely for Slurm self-resubmit and never
+   surfaced to the model.
+
+2. **Message timestamps are stripped at render time.** In `context.py`
+   (~lines 340–353) both "New messages from Jason" and "Recent messages" render
+   as `- {sender}: {content}`, discarding `created_at`. The row *has* the
+   timestamp (`get_recent_messages`, `db.py:1196`, does `SELECT *`) — it is
+   thrown away. So the agent cannot tell whether a message arrived 30 seconds or
+   3 days ago, nor the gap between two messages.
+
+3. **No awareness of its own temporal footprint.** A brainstormer cycle runs
+   60–90 min (`run_cognitive.py:57`), but the agent never sees how long it
+   deliberated, how long since it last messaged Jason, or how long a task has
+   been in progress. It replies to a delayed message as if the conversation were
+   continuous.
+
+The data exists; the cognition operates outside of it. This spec surfaces the
+data to the reasoning layer **and** wires the behavior that should follow.
+
+## 2. Scope
+
+**In scope.** Message timing (Part A) and work timing (Part B): surfacing
+absolute + relative time, a live-changeable timezone, a mid-cycle clock tool,
+and the prompt policy that turns the data into behavior.
+
+**Out of scope (deliberately, for now).**
+- **Deadlines.** No solid deadlines anticipated soon; no deadline parsing or
+  "due in N days" rendering. Revisit when the goal DAG carries real dates.
+- **Notification cadence.** Time work does **not** govern proactive-ping
+  rate-limiting in this effort. Keep that out.
+
+## 3. Settled design decisions
+
+- **Both absolute and relative time, everywhere.** Absolute anchors ("2:23pm
+  PDT"), relative drives intuition ("2h ago"). Relative is what actually changes
+  behavior; absolute prevents drift.
+- **Timezone is live, system-changeable state.** Jason moves sporadically.
+  Currently California (`America/Los_Angeles` — the default). The system updates
+  it when Jason mentions travel/location; it is not inferred silently.
+- **Historical messages render in Jason's *current* timezone**, not the tz they
+  were sent in. Simpler, and relative ages are timezone-independent anyway, so
+  the absolute label is only an anchor. Accepted tradeoff: a message sent at 9am
+  Eastern shows as Pacific after a coast change. Acceptable.
+- **Static header anchors the clock; a `get_current_time` tool gives the live
+  read.** Context is assembled once but a cycle runs 60–90 min, so any stamped
+  "now"/"2h ago" is stale by cycle end. The header is the anchor; the tool is
+  the live clock for mid-cycle work-timing reasoning. We want both.
+- **Data isn't behavior.** Surfacing timestamps is necessary but not
+  sufficient — the prompt must say what to *do* with age, or the agent will see
+  "2h ago" and change nothing (cf. the pin/forget tools the audit found were
+  called zero times).
+
+## 4. Architecture
+
+### Layer 0 — Timezone as live state
+Store `jason_timezone` as a row in the existing `system_state` key-value table
+(`db.py:401`, `key TEXT PRIMARY KEY, value TEXT, updated_at`). It already has
+`INSERT OR REPLACE` usage patterns — reuse them, no new table.
+- `get_jason_timezone()` in `db.py` — returns stored IANA name, falling back to
+  `America/Los_Angeles` if unset or invalid.
+- `set_jason_timezone(tz)` write path — validate against `zoneinfo` (stdlib on
+  Python 3.10) before storing, so `"PST"` / `"California"` are rejected and only
+  IANA names (`America/Los_Angeles`, `Asia/Tokyo`) land.
+
+### Layer 1 — One time-utilities module
+`timeutil.py` (or a clearly-scoped section of an existing util): `now_utc()`,
+`to_local(ts, tz)`, `humanize_age(delta)` → `"just now" / "4m ago" / "2h ago" /
+"yesterday 9:15pm" / "3d ago"`. Every caller goes through these so formatting is
+consistent and tunable in one place. `CURRENT_TIMESTAMP` is UTC, so conversion
+math is clean.
+
+### Layer 2 — Part A: message timing (render changes in `context.py`)
+1. **Stamp "now" into the manifest header** (`assemble_user_content`): e.g.
+   `Current time: Friday 2026-05-30, 2:23pm PDT`. Include day-of-week /
+   part-of-day descriptor — that is what lets it reason about *Jason's* life
+   ("late on a weekday").
+2. **Restore timestamps on messages** (~lines 340–353): e.g.
+   `- Jason (2h ago · 12:15pm): …`. Absolute + relative, both sections.
+
+### Layer 3 — Part B: work timing
+Surface the agent's own temporal footprint, all computable from the DB (no new
+bookkeeping the agent must maintain):
+- **Time since Jason was last messaged** — `MAX(created_at) WHERE sender='system'`.
+- **Current task age** — from `tasks.updated_at` / `created_at`.
+- **Cycle elapsed + walltime remaining** — `_walltime_remaining()` already
+  exists (`run_cognitive.py:79`); just show it to the model.
+Plus a `get_current_time` brainstormer tool for a fresh mid-cycle reading
+(beats the 60–90 min staleness; returns local + UTC + current tz).
+
+### Behavioral wiring (the part that makes "sense of time" visible)
+Prompt policy for what to do with age — tuned against real runs, most likely to
+need iteration:
+- Acknowledge a delayed reply ("just got to this") instead of answering as if
+  instant.
+- Re-check whether a stale request still stands before acting on it.
+- Decay the urgency of an old flag.
+- On `set_jason_timezone`, confirm the change back ("Switched to Tokyo time —
+  11pm there now").
+- Teach the agent to call `set_jason_timezone` when Jason mentions
+  travel/location — otherwise the tool sits unused.
+
+## 5. Shipping order (one part per session)
+
+1. **Foundation** — `timeutil.py` + `jason_timezone` in `system_state` +
+   `get_jason_timezone` / `set_jason_timezone` accessors. No behavior change yet.
+2. **Part A rendering** — manifest "now" header + message timestamps
+   (absolute + relative). Immediate, visible win.
+3. **Timezone tool** — `set_jason_timezone(tz)` brainstormer tool
+   (zoneinfo-validated) + prompt trigger to update on travel mention +
+   confirm-back. Makes tz live.
+4. **`get_current_time` tool + Part B work-timing context** — time since last
+   reply to Jason, current task age, cycle elapsed / walltime remaining. Solves
+   staleness + self-awareness.
+5. **Behavioral prompt wiring** — delay-ack, staleness re-check, urgency decay.
+   Tuned with Jason watching real runs.
+
+## 6. Key file/line references
+
+- `context.py` `assemble_user_content` (~line 170) — inject "now" header here.
+- `context.py` ~lines 340–353 — message rendering; restore timestamps here.
+- `db.py:1191` `get_recent_messages` — already `SELECT *`, timestamp available.
+- `db.py:265` `messages` table — `created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP`.
+- `db.py:401` `system_state` — home for `jason_timezone`.
+- `run_cognitive.py:79` `_walltime_remaining()` — reuse for cycle/walltime context.
+- `prompts/brainstormer.yaml` CONVERSATIONAL AWARENESS (~line 65) — behavioral
+  wiring lands near here.
