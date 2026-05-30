@@ -311,8 +311,13 @@ validate_staged_changes() {
     local staged_dir="$LEVIATHAN_DIR/.staged"
 
     local have_py have_yaml
-    have_py="$(ls "$staged_dir"/*.py 2>/dev/null)"
-    have_yaml="$(ls "$staged_dir"/*.yaml 2>/dev/null)"
+    # NOTE: append '|| true' — a bare `var=$(ls ...)` whose ls finds nothing
+    # returns non-zero, and under `set -euo pipefail` (top of file) that aborts
+    # the whole watchdog on the first loop pass (the .staged dir is empty in the
+    # common case). The original code hid the ls inside an `if` condition, where
+    # set -e is suppressed; this assignment form is not, so it must not fail.
+    have_py="$(ls "$staged_dir"/*.py 2>/dev/null || true)"
+    have_yaml="$(ls "$staged_dir"/*.yaml 2>/dev/null || true)"
     if [[ ! -d "$staged_dir" ]] || { [[ -z "$have_py" ]] && [[ -z "$have_yaml" ]]; }; then
         # No staged changes — nothing to do. NOTE: must check BOTH .py and
         # .yaml — a prompt-only self-mod stages only .yaml, and skipping it
