@@ -138,6 +138,7 @@ need iteration:
 4. **`get_current_time` tool + Part B work-timing context** — time since last
    reply to Jason, current task age, cycle elapsed / walltime remaining. Solves
    staleness + self-awareness.
+   ✅ **DONE** (branch `claude/leviathan-part-2-bYeLs`). See §7.
 5. **Behavioral prompt wiring** — delay-ack, staleness re-check, urgency decay.
    Tuned with Jason watching real runs.
 
@@ -277,3 +278,54 @@ cover only the timezone trigger + confirm-back.
   preserved, empty rejected, same-zone no-op, dispatcher routing (London →
   `11:12pm BST`), and the missing-arg / absent-tool error paths. 4/4
   prompt-loader reload + 13/13 context tests still pass.
+
+### Part 4 — `get_current_time` tool + Part B work-timing ✅ (shipped 2026-05-30, branch `claude/leviathan-part-2-bYeLs`)
+
+Surfaces the agent's own temporal footprint and gives it a live mid-cycle clock.
+All DB-derived — no bookkeeping the agent must maintain (spec §4 Layer 3).
+
+**`timeutil.py` — `humanize_duration(value)`:** non-directional span formatter
+(`"45s" / "23m" / "1h 45m" / "2d 3h"`), distinct from `humanize_age`'s "ago"
+forms. Used for cycle elapsed / walltime remaining / task age. Floors (and
+clamps negatives to `"0s"`) — the safe direction for a "remaining" budget.
+
+**`db.py` — `get_last_message_time(sender=None)`:** `MAX(created_at)` for a
+sender (or overall). The "time since Jason was last messaged" signal is
+`sender='system'`.
+
+**`context.py` — "Work timing" section (`_format_work_timing`):** a new
+forgettable section rendering (1) time since the system last replied to Jason,
+(2) active task age + start date, (3) walltime remaining this run. `build()`
+gained a `walltime_remaining_s` param (the runner passes
+`_walltime_remaining()`). Cycle elapsed is deliberately NOT in the static
+section — it is ~0 at build; `get_current_time` reports it live. Best-effort:
+each line is independently guarded, and an empty section is omitted.
+
+**`run_cognitive.py`:**
+- `_CYCLE_START_TIME` module global + `_cycle_elapsed()`, set at the top of
+  every `_run_brainstormer_cycle` (cycles are serial in-process).
+- `_make_get_current_time_tool(db)`: returns `{local_time, utc, timezone,
+  cycle_elapsed, walltime_remaining, since_last_reply_to_jason}`. Registered in
+  the brainstormer's base tools dict; takes no args.
+- `build()` call now passes `walltime_remaining_s=_walltime_remaining()`.
+
+**`agents.py`:** `get_current_time` added to the action enum + a no-arg dispatch
+branch (with absent-tool error path).
+
+**`prompts/brainstormer.yaml`:** TIME & LOCATION AWARENESS now describes the
+Work-timing section and tells the agent to call `get_current_time` for a fresh
+read when timing matters mid-cycle (the 60–90 min staleness fix). Added to the
+EXPLORE summary, the detailed tool list, and the `tools:` manifest.
+
+**Design notes:**
+- The static anchors (Work timing + the Part 2 "now" header) are stamped at
+  cycle start; `get_current_time` is the live read. The section text says so
+  explicitly so the agent knows to refresh.
+- `humanize_duration` floors at the displayed unit, so e.g. 46h59m renders
+  `"1d 22h"` — intentionally conservative for "walltime remaining" budgeting.
+- Verified end-to-end (real factory + dispatcher, temp DB): `humanize_duration`
+  boundaries; `get_last_message_time` None→value; Work-timing render
+  (`Active task age: 2d 3h (started May 28)`, last-reply, walltime); the tool's
+  live `cycle_elapsed`=`23m`, `walltime_remaining`, local/UTC/tz, and
+  `since_last_reply_to_jason`; `cycle_elapsed=None` when unset; dispatcher
+  routing + absent-tool error. 13/13 context + 4/4 prompt-loader tests pass.

@@ -1207,6 +1207,25 @@ class MiniDatabase:
             messages = [dict(row) for row in cursor.fetchall()]
             return messages[::-1]
 
+    def get_last_message_time(self, sender: Optional[str] = None) -> Optional[str]:
+        """Return the created_at of the most recent message, or None if none.
+
+        Work-timing foundation (message/work-timing spec §4 Layer 3): the
+        "time since Jason was last messaged" signal is the max created_at where
+        sender='system' (the system's outgoing replies). Pass sender=None for
+        the latest message regardless of sender.
+        """
+        with self._get_connection() as conn:
+            if sender:
+                cursor = conn.execute(
+                    "SELECT MAX(created_at) AS ts FROM messages WHERE sender = ?",
+                    (sender,),
+                )
+            else:
+                cursor = conn.execute("SELECT MAX(created_at) AS ts FROM messages")
+            row = cursor.fetchone()
+        return row["ts"] if row and row["ts"] else None
+
     # -- Forensic matrix-history search/read (briefing §5.5 #8) --
     # Last-resort fallback for when the consolidator/retrieval pipeline
     # missed something Jason told the system. Scoped to sender='jason' so

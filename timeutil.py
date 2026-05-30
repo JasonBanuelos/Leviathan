@@ -129,3 +129,26 @@ def humanize_age(delta: timedelta, when_local=None) -> str:
             return "yesterday {}".format(format_clock(when_local))
         return "1d ago"
     return "{}d ago".format(days)
+
+
+def humanize_duration(value) -> str:
+    """Render a non-directional span: ``'45s'`` / ``'23m'`` / ``'1h 45m'`` /
+    ``'2d 3h'``.
+
+    Unlike :func:`humanize_age`, this carries no "ago"/"from now" direction —
+    it is for elapsed/remaining spans (cycle elapsed, walltime remaining, task
+    age). ``value`` is a timedelta or a number of seconds; negatives clamp to
+    ``'0s'``.
+    """
+    seconds = value.total_seconds() if isinstance(value, timedelta) else value
+    seconds = int(max(0, seconds))
+    if seconds < 60:
+        return "{}s".format(seconds)
+    minutes = seconds // 60
+    if minutes < 60:
+        return "{}m".format(minutes)
+    hours, rem_min = divmod(minutes, 60)
+    if hours < 24:
+        return "{}h {}m".format(hours, rem_min) if rem_min else "{}h".format(hours)
+    days, rem_hr = divmod(hours, 24)
+    return "{}d {}h".format(days, rem_hr) if rem_hr else "{}d".format(days)

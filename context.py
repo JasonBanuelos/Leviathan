@@ -18,7 +18,7 @@ import re
 from typing import Callable, Optional
 
 from db import MiniDatabase
-from timeutil import now_utc, to_local, age, humanize_age, format_clock
+from timeutil import now_utc, to_local, age, humanize_age, humanize_duration, format_clock
 
 
 # =========================================================================
@@ -236,6 +236,7 @@ class ContextBuilder:
         unread_messages: Optional[list[dict]] = None,
         project_state_str: Optional[str] = None,
         structural_mode: bool = False,
+        walltime_remaining_s: Optional[float] = None,
     ) -> ContextManifest:
         """
         Build the full context manifest for a brainstormer invocation.
@@ -248,6 +249,10 @@ class ContextBuilder:
                 full DAG (forest by DFS through `contributes_to`) rather than
                 the default 3-hop neighborhood. The runner flips this on for
                 structural-mode cycles per §19 item 2 / §1g item 7.
+            walltime_remaining_s: Seconds left in the Slurm allocation (from
+                run_cognitive._walltime_remaining()), surfaced in the Work
+                timing section. None when unknown (e.g. start time not yet
+                initialized). Spec §4 Layer 3.
 
         Returns:
             A ContextManifest with all sections loaded
@@ -359,6 +364,11 @@ class ContextBuilder:
                 "(no active project — this is a fresh start)",
                 forgettable=True,
             )
+
+        # --- Work timing (the agent's own temporal footprint; spec §4 L3) ---
+        work_text = self._format_work_timing(root_task, jason_tz, walltime_remaining_s)
+        if work_text:
+            manifest.add_section("Work timing", work_text, forgettable=True)
 
         # --- Unread messages (PROTECTED) ---
         if unread_messages:
@@ -530,6 +540,59 @@ class ContextBuilder:
             content = m.get("content", "")
             stamp = self._message_timestamp(m.get("created_at"), tz, now)
             lines.append(f"- {sender}{stamp}: {content}")
+        return "\n".join(lines)
+
+    def _format_work_timing(self, root_task, tz: str, walltime_remaining_s) -> str:
+        """Build the "Work timing" section — the agent's own temporal footprint.
+
+        All DB-derived (spec §4 Layer 3), so the agent maintains no bookkeeping:
+        time since it last replied to Jason, the active task's age, and the
+        walltime left in this run. Cycle elapsed is intentionally NOT here — it
+        is ~0 at build time; the get_current_time tool reports it live mid-cycle
+        (the staleness fix). Best-effort; returns "" on total failure.
+        """
+        now = now_utc()
+        lines = []
+
+        # Time since the system last replied to Jason (max created_at,
+        # sender='system'). "never" when the system has sent nothing yet.
+        try:
+            last_reply = self.db.get_last_message_time(sender="system")
+            if last_reply:
+                rel = humanize_age(age(last_reply, now), when_local=to_local(last_reply, tz))
+                lines.append(f"Last reply to Jason: {rel}")
+            else:
+                lines.append("Last reply to Jason: never (no outgoing message yet)")
+        except Exception as e:
+            print(f"⚠️  work-timing last-reply read failed (non-fatal): {e}")
+
+        # Active task age (since created_at). Framed as a duration, not "ago".
+        if root_task and root_task.get("created_at"):
+            try:
+                started = root_task["created_at"]
+                dur = humanize_duration(age(started, now))
+                local = to_local(started, tz)
+                lines.append(
+                    f"Active task age: {dur} (started {local.strftime('%b ')}{local.day})"
+                )
+            except Exception as e:
+                print(f"⚠️  work-timing task-age read failed (non-fatal): {e}")
+
+        # Walltime remaining in the Slurm allocation (passed in by the runner).
+        if walltime_remaining_s is not None:
+            try:
+                lines.append(
+                    f"Walltime remaining this run: {humanize_duration(walltime_remaining_s)}"
+                )
+            except Exception as e:
+                print(f"⚠️  work-timing walltime render failed (non-fatal): {e}")
+
+        if not lines:
+            return ""
+        lines.append(
+            "(Call get_current_time for a fresh read mid-cycle — this anchor is "
+            "stamped at cycle start and a cycle can run 60–90 min.)"
+        )
         return "\n".join(lines)
 
     # -------------------------------------------------------------

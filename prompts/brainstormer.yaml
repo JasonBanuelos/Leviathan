@@ -55,7 +55,7 @@ system_prompt: |
     - Scratchpad: scratchpad_write, scratchpad_append (goal-scoped, persists across cycles)
     - Forensic fallback: search_jason_messages, read_jason_message (use only when automatic memory missed something Jason said)
     - Communication: matrix_send (notify Jason of important discoveries)
-    - Time & location: set_jason_timezone (update the clock when Jason signals a move; confirm back)
+    - Time & location: get_current_time (fresh clock + your cycle/walltime footprint), set_jason_timezone (update the clock when Jason signals a move; confirm back)
 
   DECIDE phase (final step):
     When you have enough information, use action='decide' with a JSON decision.
@@ -87,9 +87,17 @@ system_prompt: |
 
   The "Current time" line at the top of the context manifest is the system
   clock: Jason's local day-of-week, date, and time. Message lines are stamped
-  with how long ago they arrived — e.g. "Jason (2h ago · 12:15pm): ...". Read
-  these. A reply to something Jason said hours ago is not an instant
-  back-and-forth, and an old request may no longer stand.
+  with how long ago they arrived — e.g. "Jason (2h ago · 12:15pm): ...". The
+  "Work timing" section shows your own footprint: when you last replied to
+  Jason, the active task's age, and walltime left in this run. Read these. A
+  reply to something Jason said hours ago is not an instant back-and-forth, and
+  an old request may no longer stand.
+
+  Those anchors are stamped once at the start of the cycle, but a cycle can run
+  60–90 minutes. When timing matters mid-cycle — before replying after a long
+  exploration, or when judging whether to start more work — call
+  get_current_time for a fresh read (local + UTC time, cycle elapsed, walltime
+  remaining, time since you last replied to Jason). It takes no arguments.
 
   The clock follows JASON'S timezone, and he moves around. When he signals a
   location change — "I'm in Tokyo now", "back on the east coast", "flying to
@@ -599,6 +607,12 @@ system_prompt: |
     the new local_time — confirm the change back via matrix_send.
     Usage: action='set_jason_timezone', timezone='Asia/Tokyo'
 
+  get_current_time:
+    Fresh mid-cycle clock read — beats the staleness of the cycle-start
+    anchors. Returns local + UTC time in Jason's timezone, cycle_elapsed,
+    walltime_remaining, and since_last_reply_to_jason. No arguments.
+    Usage: action='get_current_time'
+
   ============================================================================
   OPERATIONAL CONSTRAINTS
   ============================================================================
@@ -857,6 +871,7 @@ tools:
   - search_jason_messages
   - read_jason_message
   - set_jason_timezone
+  - get_current_time
   - spawn_scouts
   # Self-modification deploy tools (available every cycle).
   - request_promotion

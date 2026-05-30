@@ -152,6 +152,7 @@ class BrainstormerAction(BaseModel):
         "search_jason_messages",
         "read_jason_message",
         "set_jason_timezone",
+        "get_current_time",
         "set_goal",
         "add_goal_edge",
         "set_decomposition_status",
@@ -1152,6 +1153,12 @@ class AgentRunner:
             if "set_jason_timezone" in tools:
                 return tools["set_jason_timezone"](tz)
             return '{"error": "No set_jason_timezone tool available"}'
+
+        elif action == "get_current_time":
+            print(f"      [GetCurrentTime]")
+            if "get_current_time" in tools:
+                return tools["get_current_time"]()
+            return '{"error": "No get_current_time tool available"}'
 
         # --- Structural-mode mutation tools (§19 item 2 piece 2) ---
         # Each requires the tool to be installed by the runner; absent-tool

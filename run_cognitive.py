@@ -75,6 +75,11 @@ BOOT_STRUCTURAL_MAX_CYCLES = int(os.environ.get("LEVIATHAN_BOOT_STRUCTURAL_MAX_C
 # Set in main(); referenced by walltime helpers in cycle helpers.
 _PROCESS_START_TIME: Optional[float] = None
 
+# Set at the top of each brainstormer cycle; lets get_current_time report how
+# long the *current* cycle has been deliberating (the static Work-timing anchor
+# is ~0 at build, so the live read is the staleness fix — spec §4 Layer 3).
+_CYCLE_START_TIME: Optional[float] = None
+
 
 def _walltime_remaining() -> Optional[float]:
     """Seconds remaining in this Slurm allocation, or None if start
@@ -82,6 +87,13 @@ def _walltime_remaining() -> Optional[float]:
     if _PROCESS_START_TIME is None:
         return None
     return SLURM_WALLTIME - (time.time() - _PROCESS_START_TIME)
+
+
+def _cycle_elapsed() -> Optional[float]:
+    """Seconds since the current brainstormer cycle began, or None if unset."""
+    if _CYCLE_START_TIME is None:
+        return None
+    return time.time() - _CYCLE_START_TIME
 
 # =====================================================================
 # Helpers
@@ -419,6 +431,7 @@ def main():
                 "search_jason_messages": _make_search_jason_tool(db),
                 "read_jason_message": _make_read_jason_tool(db),
                 "set_jason_timezone": _make_set_timezone_tool(db),
+                "get_current_time": _make_get_current_time_tool(db),
             },
             stream=True,
             heartbeat_callback=_agent_heartbeat,
@@ -912,6 +925,11 @@ def _run_brainstormer_cycle(
     from agents import HandlerResult
     from handler import handle_brainstormer_output
 
+    # Mark the cycle start so get_current_time can report live cycle-elapsed
+    # (spec §4 Layer 3). Module global; cycles are serial in this process.
+    global _CYCLE_START_TIME
+    _CYCLE_START_TIME = time.time()
+
     # Stamp the cycle id on the brainstormer so request_promotion can record
     # provenance (which cycle staged a self-change). None on non-structural
     # cycles is fine — provenance is best-effort.
@@ -987,6 +1005,7 @@ def _run_brainstormer_cycle(
         unread_messages=unread_messages,
         project_state_str=project_state_str,
         structural_mode=structural_mode,
+        walltime_remaining_s=_walltime_remaining(),
     )
 
     # --- Set up context tools ---
@@ -1756,6 +1775,54 @@ def _make_set_timezone_tool(db):
             ),
         })
     return set_timezone_tool
+
+
+def _make_get_current_time_tool(db):
+    """Fresh mid-cycle clock read (message/work-timing spec Part 4).
+
+    The Work-timing context section is stamped once at cycle start, but a
+    brainstormer cycle runs 60–90 min, so any "now"/"Xm ago" in it is stale by
+    cycle end. This tool is the live read: current local + UTC time in Jason's
+    timezone, plus the agent's own footprint (cycle elapsed, walltime
+    remaining, time since it last replied to Jason). No args.
+    """
+    def get_current_time_tool() -> str:
+        import json
+        from timeutil import (
+            now_utc, to_local, age, humanize_age, humanize_duration, format_clock,
+        )
+
+        now = now_utc()
+        tz = db.get_jason_timezone()
+        local = to_local(now, tz)
+        out = {
+            "local_time": (
+                f"{local.strftime('%A %Y-%m-%d')}, "
+                f"{format_clock(local)} {local.strftime('%Z') or tz}"
+            ),
+            "utc": now.strftime("%Y-%m-%d %H:%M:%S UTC"),
+            "timezone": tz,
+        }
+
+        elapsed = _cycle_elapsed()
+        out["cycle_elapsed"] = humanize_duration(elapsed) if elapsed is not None else None
+
+        remaining = _walltime_remaining()
+        out["walltime_remaining"] = (
+            humanize_duration(remaining) if remaining is not None else None
+        )
+
+        try:
+            last_reply = db.get_last_message_time(sender="system")
+            out["since_last_reply_to_jason"] = (
+                humanize_age(age(last_reply, now)) if last_reply else "never"
+            )
+        except Exception as e:
+            out["since_last_reply_to_jason"] = None
+            out["warning"] = f"last-reply lookup failed: {e}"
+
+        return json.dumps(out)
+    return get_current_time_tool
 
 
 def _matrix_send_tool(matrix, db, msg: str) -> str:
