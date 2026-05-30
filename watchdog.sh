@@ -361,7 +361,7 @@ except Exception as e:
             continue
         fi
         # Cross-module import check - verify exports exist and modules can import each other
-        if ! PYTHONPATH="$staged_dir:$PYTHONPATH" python3 -c "
+        if ! PYTHONPATH="$staged_dir:${PYTHONPATH:-}" python3 -c "
 import sys
 errors = []
 
