@@ -6728,3 +6728,105 @@ restart-coupled). Tests 49/49.
   iter counter advancing is not cognition.
 - Don't trust mem_e288fa3b (handler.py:980 SyntaxError) — false against the live
   file.
+
+## 50. Current state — end of session 2026-05-30 (message/work-timing Parts 2–5 shipped)
+
+This session implemented the message/work-timing effort (MESSAGE_TIMING_SPEC.md)
+end to end — the §49 "next priority" item. The goal: give Leviathan a sense of
+time. The data model already stamped everything in UTC, but the reasoning layer
+was time-blind — no "now" reached the model, message timestamps were stripped at
+render, and the agent had no view of its own temporal footprint. Parts 1–5 of
+the spec close that gap. Part 1 (foundation) had shipped on
+`claude/leviathan-timing-foundation-boVTK` in a prior session; this session did
+Parts 2–5 on `claude/leviathan-part-2-bYeLs`, based on the foundation branch
+(which itself carries the full current codebase off `…-message-timing-CGIMA`).
+
+### Code shipped this session (branch `claude/leviathan-part-2-bYeLs`)
+
+- **Part 2 — Part A rendering.** `context.py`: a "Current time" anchor
+  (day-of-week, date, clock, live tz, weekday/weekend + part-of-day) rendered as
+  the first line of the manifest via `ContextManifest.set_time_header`; both
+  message sections now render `- Jason (2h ago · 12:15pm): …` (absolute +
+  relative) through `_format_message_lines`, restoring the `created_at` the old
+  renderer discarded. `timeutil._format_clock` → public `format_clock`. All
+  reads go through `timeutil` + live `db.get_jason_timezone()`; best-effort
+  (failures omit the stamp, never crash the build).
+- **Part 3 — Timezone tool.** `_make_set_timezone_tool` (run_cognitive) wraps
+  Part 1's validated `db.set_jason_timezone`; registered in the brainstormer base
+  tools (every cycle). Pure DB write + validation; returns the new `local_time`
+  so the agent can confirm back via `matrix_send`. Action enum + `timezone`
+  field + dispatch in `agents.py`; prompt teaches the travel-mention trigger and
+  confirm-back. Idempotent on same-zone (`changed=False`).
+- **Part 4 — get_current_time + Part B work-timing.** `timeutil.humanize_duration`
+  (non-directional spans, floors); `db.get_last_message_time(sender)`; a new
+  "Work timing" context section (time since last reply to Jason, active task age,
+  walltime remaining — `build()` gained `walltime_remaining_s`).
+  `_make_get_current_time_tool` returns local/UTC/tz + `cycle_elapsed` +
+  `walltime_remaining` + `since_last_reply_to_jason` for a live mid-cycle read
+  (beats the 60–90 min staleness of the cycle-start anchors). `_CYCLE_START_TIME`
+  + `_cycle_elapsed()` in run_cognitive. No-arg action + dispatch in agents.py.
+- **Part 5 — Behavioral wiring, first draft.** Prompt-only "ACTING ON TIME"
+  block: delay-acknowledgment, stale-request re-check, urgency decay. Judgment
+  framing with tunable starting-point thresholds (the spec calls this the
+  calibration-heavy part). Urgency decay scoped to re-ranking priority, not ping
+  cadence (notifications out of scope per spec §2).
+
+### Decisions this session
+
+- **Tools kept pure (no auto-send).** `set_jason_timezone` and `get_current_time`
+  do data only; the confirm-back is a separate prompt-driven `matrix_send`,
+  matching the existing granular-action architecture and leaving phrasing to the
+  agent.
+- **`humanize_duration` floors** (46h59m → "1d 22h"). Conservative is correct
+  for a "walltime remaining" budget — you have *at least* that much before a
+  Slurm kill. Traced this during testing to confirm it is float truncation, not
+  a bug.
+- **Cycle-elapsed is live-only.** It is ~0 at build, so it is excluded from the
+  static Work-timing section and reported by `get_current_time` instead. The
+  static section tells the agent to call the tool for a fresh read.
+- **Historical messages render in Jason's *current* tz** (spec §3) — relative
+  ages are tz-independent, the absolute label is only an anchor.
+- **Part 5 is a deliberate first draft.** Shipped to give a starting point, not
+  a finished policy; expects iteration against live runs.
+
+### Operational state
+
+- Branch `claude/leviathan-part-2-bYeLs`: Parts 2–5 commits plus this briefing
+  entry. Built on `…-timing-foundation-boVTK` (Part 1), which is built on
+  `…-message-timing-CGIMA` (full current codebase). No PR opened.
+- Not yet deployed. Parts 2 & 4 touch `context.py`/`db.py`/`run_cognitive.py`/
+  `agents.py` (code — RESTART on deploy); Part 3 & 5 prompt changes hot-reload,
+  but the code changes mean this rides a kill + resubmit.
+- Verified in-sandbox only (had to `pip install pydantic openai` + stub `nio`,
+  which the deploy target has; `py_compile` covers syntax). Targeted + e2e tests
+  pass: render across just-now/m/h/yesterday/Nd, live-tz header/stamps, tool +
+  dispatcher paths, work-timing render, duration boundaries. Regression: 13/13
+  `test_context_section_resolve` + 4/4 `test_prompt_loader_reload` green.
+- MESSAGE_TIMING_SPEC.md §7 progress log documents all five parts with
+  per-part verification notes.
+
+### Open items / next session priorities
+
+- **Deploy + watch.** When the §49 idle-stall fixes are confirmed stable and the
+  pipeline takes a kill + resubmit, fold this branch in and watch real runs for:
+  does the agent actually acknowledge delays, re-check stale requests, call
+  `get_current_time` mid-cycle, and call `set_jason_timezone` on travel mentions?
+- **Tune Part 5.** The "tens of minutes" delay-ack threshold and how
+  aggressively to re-check stale requests are the most likely knobs.
+- **Integration.** This branch is a superset (Parts 1–5); decide how it merges
+  relative to `…-message-timing-CGIMA` and the §49 fixes.
+- Out of scope (revisit later, per spec §2): deadlines / due-date rendering, and
+  letting time govern proactive-ping rate-limiting.
+
+### Don't do
+
+- Don't hardcode a timezone in any render or tool path — always read
+  `db.get_jason_timezone()` and pass it through `timeutil` (spec Part 1 note).
+- Don't change `humanize_duration` to round instead of floor without a reason;
+  flooring is the safe direction for remaining-budget reads.
+- Don't infer/silently set the timezone — `set_jason_timezone` fires only on an
+  explicit travel/location signal from Jason.
+- Don't promote Part 5's thresholds to hard rules; they are judgment defaults
+  meant to be tuned against observed behavior.
+- Don't put cycle-elapsed back into the static Work-timing section — it is
+  meaningless at build time; that is what `get_current_time` is for.
