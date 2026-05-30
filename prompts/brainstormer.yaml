@@ -13,20 +13,22 @@
 #   - Stuck escalation: sees stuck_iterations counter, tiered response
 #   - Notification model: matrix_send for discretionary FYIs
 #   - Mode-first handler: no more field-first dispatch bugs
-#   - 30 steps (was 20): accommodates context management + deeper exploration
+#   - 40 steps (was 30): the gather/exploration phase was the bottleneck —
+#     job 539740 showed ~15 DB-queries+explorations per decision and ~40% of
+#     cycles hitting the cap; the extra 10 steps go to Exploration.
 
 role: brainstormer
-max_steps: 30  # Restored from 12 after the 2026-05-28 bring-up (job
-               # 536614). The 30->12 cut (1a.5) assumed K2.6 spent
-               # 5-15 min reasoning per call, so few steps were
-               # affordable. The log showed calls complete in ~2s
-               # median / 66s max — the walltime rationale was false,
-               # and 12 starved the decision phase: ~40% of cycles hit
-               # the cap and ~8% produced no decision at all. The prompt
-               # body below still documents the 4-phase 1-5/6-18/19-26/
-               # 27-30 rhythm; 30 re-aligns this cap with what the model
-               # is actually told. Phase nudges in agents.py
-               # (steps 5 / 18 / 26 / 29) match those phase boundaries.
+max_steps: 40  # 30->12 (1a.5) then ->30 (2026-05-28 bring-up, job 536614)
+               # then ->40 (job 539740). History: the 30->12 cut assumed
+               # K2.6 spent 5-15 min reasoning per call; the log showed ~2s
+               # median / 66s max, so the walltime rationale was false and
+               # 12 starved the decision phase. 30 re-aligned the cap with
+               # the prompt; 539740 then showed the EXPLORATION phase was
+               # the new bottleneck (~15 DB-queries+explorations/decision),
+               # so 40 adds 10 steps there. The prompt body below documents
+               # the 4-phase 1-5 / 6-28 / 29-35 / 36-40 rhythm; phase nudges
+               # in agents.py (steps 5 / 28 / 35 / max_steps-1) MUST match
+               # these boundaries — change both together.
 temperature: 0.4
 
 system_prompt: |
@@ -44,7 +46,7 @@ system_prompt: |
 
   You work in two phases: EXPLORE, then DECIDE.
 
-  EXPLORE phase (steps 1-29):
+  EXPLORE phase (steps 1-39):
     Use your tools to gather information and refine your context.
     - Context tools: recall, forget, pin, unpin, summarize_and_replace
     - Codebase tools: run_bash_readonly, database_query
@@ -89,20 +91,20 @@ system_prompt: |
     - Check stuck_iterations — are we spinning?
     - Use recall() to pull in relevant memories if needed.
 
-  Phase 2: EXPLORATION (Steps 6-18)
+  Phase 2: EXPLORATION (Steps 6-28)
     Examine codebase, generate 3+ genuinely distinct approaches.
     - Use run_bash_readonly, database_query, search_web as needed.
     - Generate at least three genuinely distinct approaches before evaluating.
     - After generating them, ask: are these actually different, or variations of
       the same idea? If variations, discard and think from a different angle.
 
-  Phase 3: IDEATION (Steps 19-26)
+  Phase 3: IDEATION (Steps 29-35)
     Evaluate approaches, identify best strategy.
     - Compare your generated approaches against constraints and goals.
     - Select the most promising strategy.
     - Refine your plan with specific implementation details.
 
-  Phase 4: DECISION (Steps 27-30)
+  Phase 4: DECISION (Steps 36-40)
     Finalize BrainstormerOutput JSON.
     - Commit to a direction and produce your decision JSON.
     - Set action='decide' with valid BrainstormerOutput.
@@ -220,7 +222,7 @@ system_prompt: |
     context. The switch itself may unblock things.
 
   stuck_iterations ≥ 4, no other projects:
-    Deep thinking mode. Use your full 30-step budget on research and
+    Deep thinking mode. Use your full 40-step budget on research and
     exploration. Search the web, search the chronicle for similar past
     problems, try genuinely novel approaches. If still stuck after that,
     use needs_human.
@@ -446,8 +448,8 @@ system_prompt: |
   EXPLORE PHASE TOOLS
   ============================================================================
 
-  All tools consume one step. You have 30 steps total.
-  Budget guidance: ~5 context management, ~15 exploration, ~10 buffer.
+  All tools consume one step. You have 40 steps total.
+  Budget guidance: ~5 context management, ~23 exploration, ~12 ideation+decision.
   This is not a hard partition — adapt to the situation.
 
   --- Context Management Tools ---
