@@ -6401,3 +6401,104 @@ actual reason the "clean exit" alert was misleading.
   metric (the one honesty guard).
 - Don't point the restart fix at the walltime path's `MINI_SLURM_SCRIPT` (separate
   mechanism, gated, didn't fire) without intent.
+
+## 47. Current state — end of session 2026-05-30 (MVP + validator fix shipped)
+
+Picked up §46 open items #2 (promote-and-confirm MVP) and #3 (read-only validator
+fix). Both implemented, tested, committed on `claude/leviathan-stage1-mvp-vj0m7`
+(this branch was fast-forwarded onto `claude/review-stage-1-briefing-wLMEi` first,
+so it carries all of §1–§46's work). **Rides the next deploy; live ARC checkout
+untouched; pipeline still OFFLINE per §46 until a human deploys + relaunches.**
+
+### Read-only validator fix (§46 #3 / env_adapter.py)
+
+- Replaced the redirect regex (`[^2]?>|>>|[12]>`) — which fired on `>` inside
+  quoted args like `grep 'a->b'` — with **shlex tokenization** (non-posix +
+  `punctuation_chars=True`). Non-posix keeps quotes on word tokens, so a quoted
+  `>` reads as the word `'>'`, not a redirect; only *bare* redirect operator
+  tokens reject. `check_command_readonly()` now returns `(ok, reason)` naming the
+  **real offender** (the disallowed command or the operator), not
+  `command.split()[0]`. `is_command_readonly` kept as a bool wrapper.
+- `test_readonly_validator.py` (8 cases). This was the ~41-steps-lost,
+  40%-step-ceiling contributor in 537173.
+
+### Promote-and-confirm MVP (§46 #2 / PROMOTE_CONFIRM_MVP_SPEC)
+
+- **prompt_loader.py** — sha256(raw bytes) tracked per role on `load`; `reload`
+  drops cache **and** hash; `get_loaded_hash(role)` = canonical `loaded_hash`.
+- **promotion.py (new)** — `PromotionLedger` over `data/staged_changes.json`
+  (atomic flock read-modify-write, temp+os.replace; supersede; GC of terminal
+  records). `classify_target` allowlist: `prompts/*.yaml`→hot-reload
+  (`requires_restart=False`), top-level `*.py`→`requires_restart=True`, all else
+  rejected. `request_promotion` (hashes `.staged/<basename>`, records pre-live
+  hash for drift), `confirm_change` (`promoted=live==staged`,
+  `in_effect=loaded==staged`, `drift` when live matches neither staged nor
+  pre-live), `list_open` (context surfacing). Guarded `restart_watchdog`
+  (precondition: open change AND heartbeat > 2×interval; cooldown via
+  `data/watchdog_restart.stamp`; launch `sbatch watchdog.sh`; ~30s post-check;
+  notify either way).
+- **agents.py** — `AgentRunner` stores the loader; `refresh_prompt()` re-derives
+  `system_prompt`/`max_steps`/`temperature`/`structural_mode_addendum` each
+  invocation, **fail-safe** (bad YAML mid-promote → keep last-good + log
+  `[PromptReload] … keeping previous`, never crash a cycle). Called at the top of
+  `run_single_turn`/`run_brainstormer`/`run_agentic`/`run_knowledge_scout`. Three
+  new brainstormer tools: `request_promotion`, `confirm_change`,
+  `restart_watchdog` (action Literal + fields + dispatch branches).
+- **run_cognitive.py** — `loader.reload()` once per iteration (refresh-every-
+  cycle); ledger built at startup and the 3 tools wired **every cycle** (self-mod
+  isn't structural-only); `brainstormer.current_cycle_id` stamped per cycle for
+  provenance; `ContextBuilder` gets a `promotion_provider`.
+- **context.py** — forgettable "Pending self-changes" section (`target_path ·
+  state · reason`), decoupled via a `promotion_provider` callable.
+- **watchdog.sh** — writes a `watchdog` heartbeat each pass. **Also fixed a real
+  bug:** `validate_staged_changes` only triggered on `.staged/*.py`, so a
+  prompt-only change was **never promoted** — the MVP's common case. Now triggers
+  on `.yaml` too, validates prompt YAML (parses + `role`/`system_prompt`), and the
+  backup/promote steps are glob-safe (a prompt-only change has no `.py`).
+- **prompts/brainstormer.yaml** — sanctioned path: write `.staged/<basename>` →
+  `request_promotion` → `confirm_change` next cycle; **never** cp to live;
+  `restart_system` reserved for code (`requires_restart=true`); `restart_watchdog`
+  (not `restart_system`) when the promoter is stale.
+- Tests (all green, 21 MVP + 8 validator = 29): `test_prompt_loader_reload.py`
+  (4), `test_promotion.py` (10), `test_restart_watchdog.py` (5, launch mocked),
+  `test_promote_confirm_e2e.py` (2 — headline: staged prompt → simulated promote
+  → one reload → `in_effect:true` with **zero restarts**; plus bad-YAML fail-safe).
+
+### Decisions this session
+
+- **staged_* copies NOT mirrored** (Jason's call). Nothing launches
+  `staged_run_cognitive.py` (both `run_cognitive.sh` and `watchdog.sh` run the live
+  `run_cognitive.py`); the staged track is divergent (899 vs 1728 lines) and
+  porting a 6-file feature into it risks inconsistency for no operational benefit.
+  Deferred — revisit only if the staged track is revived.
+- Env knobs for the new path (all defaulted): `LEVIATHAN_WATCHDOG_LAUNCH_CMD`
+  (`sbatch watchdog.sh`), `LEVIATHAN_WATCHDOG_RESTART_COOLDOWN` (600s),
+  `WATCHDOG_INTERVAL` (120s; staleness = 2×).
+
+### Operational state
+
+- Branch `claude/leviathan-stage1-mvp-vj0m7`, pushed. Pipeline **OFFLINE** (still,
+  per §46). Shipped code is NOT live until deployed.
+- Sandbox note: this session's env lacked `pydantic`/`openai`/`nio`; installed
+  pydantic+openai to run the e2e test (ARC already has them). `run_cognitive.py`
+  imports fail in-sandbox only on `nio` (matrix) — it compiles clean and the
+  wiring is exercised by the unit/e2e tests.
+
+### Open items / next session priorities
+
+1. **Deploy** the three §46 fixes + this MVP + relaunch (`sbatch run_cognitive.sh`).
+2. **Re-grade once live:** does refresh-every-cycle stop `restart_system` being
+   chosen for prompt changes; does the watchdog now promote prompt-only stages;
+   does the agent use `request_promotion`/`confirm_change` over cp-to-live.
+3. Watch `restart_watchdog` closely — the agent operating on its own substrate.
+4. §46 leftovers still open: 100%-`global_fallback` retrieval regression (1a
+   lineage inert); git substrate (provenance commits, `stable` tag, `arc-live`
+   push) — builds on this MVP; the behavioral-governance layer.
+
+### Don't do
+
+- §15–§46 "Don't do" lists still apply where not superseded.
+- Don't treat the pipeline as healthy — still DOWN; deploy + relaunch first.
+- Don't mirror into `staged_*` unless that track is deliberately revived.
+- Don't `restart_system` for a prompt change — that's the regression this MVP
+  removes; prompts hot-reload, confirm via `confirm_change`.
