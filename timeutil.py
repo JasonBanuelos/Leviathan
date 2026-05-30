@@ -1,0 +1,128 @@
+"""
+Time utilities for the cognitive pipeline — v2.3
+
+Layer 1 of the message/work-timing effort (see MESSAGE_TIMING_SPEC.md §4).
+Every caller that needs to surface time to the reasoning layer goes through
+these helpers so formatting stays consistent and tunable in one place.
+
+Ground truth: SQLite ``CURRENT_TIMESTAMP`` is UTC and naive (no tzinfo, no
+fractional seconds, e.g. ``'2026-05-30 14:23:00'``). So all parsing here
+assumes naive timestamps are UTC, and conversion math is clean.
+
+This module has no project dependencies on purpose — it sits below db.py in
+the layering and is safe to import from anywhere.
+"""
+
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+# The default Jason timezone. db.get_jason_timezone() is the live source of
+# truth; this constant is only the fallback when no valid zone is available.
+DEFAULT_TIMEZONE = "America/Los_Angeles"
+
+
+def resolve_timezone(tz=None) -> ZoneInfo:
+    """Coerce ``tz`` into a ZoneInfo, falling back to DEFAULT_TIMEZONE.
+
+    ``tz`` may be a ZoneInfo, an IANA name string (``'Asia/Tokyo'``), or
+    None/empty. Anything that does not resolve to a real IANA zone — including
+    junk like ``'PST'`` or ``'California'`` — falls back to the default rather
+    than raising, so render paths can never crash on a bad stored value.
+    """
+    if isinstance(tz, ZoneInfo):
+        return tz
+    if tz:
+        try:
+            return ZoneInfo(str(tz))
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            pass
+    return ZoneInfo(DEFAULT_TIMEZONE)
+
+
+def now_utc() -> datetime:
+    """Return the current time as an aware UTC datetime."""
+    return datetime.now(timezone.utc)
+
+
+def _parse_ts(ts) -> datetime:
+    """Parse a timestamp into an aware UTC datetime.
+
+    Accepts an aware datetime (returned in UTC), a naive datetime (assumed
+    UTC), or a SQLite-style string (``'2026-05-30 14:23:00'``, optionally with
+    a trailing ``Z`` or fractional seconds). Naive values are treated as UTC
+    because that is what ``CURRENT_TIMESTAMP`` produces.
+    """
+    if isinstance(ts, datetime):
+        dt = ts
+    else:
+        s = str(ts).strip()
+        if s.endswith("Z"):
+            s = s[:-1]
+        try:
+            dt = datetime.fromisoformat(s)
+        except ValueError:
+            dt = datetime.strptime(s, "%Y-%m-%d %H:%M:%S")
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def to_local(ts, tz=None) -> datetime:
+    """Convert a UTC timestamp to an aware datetime in ``tz``.
+
+    ``ts`` is anything ``_parse_ts`` accepts; ``tz`` is an IANA name, a
+    ZoneInfo, or None (default zone). Used to anchor absolute labels in
+    Jason's *current* timezone (historical messages are rendered in the
+    current zone by design — see spec §3).
+    """
+    return _parse_ts(ts).astimezone(resolve_timezone(tz))
+
+
+def age(ts, now=None) -> timedelta:
+    """Return how long ago ``ts`` was, as a timedelta (now - ts).
+
+    ``now`` defaults to :func:`now_utc`. Negative results (clock skew, a
+    timestamp slightly in the future) are possible; :func:`humanize_age`
+    clamps them to "just now".
+    """
+    reference = _parse_ts(now) if now is not None else now_utc()
+    return reference - _parse_ts(ts)
+
+
+def _format_clock(dt: datetime) -> str:
+    """Render the local clock as e.g. ``'9:15pm'`` / ``'12:03am'``.
+
+    %I is zero-padded 01-12, so there is at most one leading zero to strip
+    (the format never emits ``'00'``), making lstrip('0') safe here.
+    """
+    return dt.strftime("%I:%M%p").lstrip("0").lower()
+
+
+def humanize_age(delta: timedelta, when_local=None) -> str:
+    """Render a relative age: ``'just now'`` / ``'4m ago'`` / ``'2h ago'`` /
+    ``'yesterday 9:15pm'`` / ``'3d ago'``.
+
+    ``delta`` is a timedelta (typically from :func:`age`). The day-anchored
+    form (``'yesterday 9:15pm'``) needs a clock reading, which a bare delta
+    cannot provide — pass the event's local datetime as ``when_local`` (e.g.
+    from :func:`to_local`) to unlock it; otherwise the one-day case renders as
+    ``'1d ago'``.
+    """
+    seconds = delta.total_seconds()
+    if seconds < 45:
+        return "just now"
+
+    minutes = seconds / 60.0
+    if minutes < 60:
+        return "{}m ago".format(int(minutes))
+
+    hours = minutes / 60.0
+    if hours < 24:
+        return "{}h ago".format(int(hours))
+
+    days = int(seconds // 86400)
+    if days == 1:
+        if when_local is not None:
+            return "yesterday {}".format(_format_clock(when_local))
+        return "1d ago"
+    return "{}d ago".format(days)

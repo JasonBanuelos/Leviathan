@@ -25,6 +25,7 @@ import json
 import uuid
 from datetime import datetime
 from typing import Optional, List, Tuple
+from zoneinfo import ZoneInfo
 
 
 def make_id(prefix: str = "id") -> str:
@@ -39,6 +40,13 @@ def make_id(prefix: str = "id") -> str:
 # should be marked 'done' and the NOT NULL constraint on tasks.goal_id can
 # be tightened with no default.
 MIGRATION_DEFAULT_GOAL_ID = "goal_migration_default"
+
+
+# Fallback timezone for Jason's location. The live value is stored in
+# system_state under 'jason_timezone' (see get/set_jason_timezone); this is
+# only used when nothing valid is stored. Kept in sync with
+# timeutil.DEFAULT_TIMEZONE.
+JASON_TIMEZONE_DEFAULT = "America/Los_Angeles"
 
 
 def sanitize_fts_query(query: str) -> str:
@@ -1817,6 +1825,60 @@ class MiniDatabase:
             row = cur.fetchone()
             conn.commit()
             return row["v"] if row else 1
+
+    # =====================================================================
+    # JASON'S TIMEZONE (message/work-timing foundation — spec §4 Layer 0)
+    # =====================================================================
+    # Live, system-changeable state: Jason moves sporadically, and the system
+    # updates this when he mentions travel/location (it is never inferred
+    # silently). Stored as a plain row in system_state — no new table. All
+    # render paths that turn UTC timestamps into local labels read this.
+
+    def get_jason_timezone(self) -> str:
+        """Return Jason's stored IANA timezone, or the default if unset/invalid.
+
+        Validates the stored value against zoneinfo so a stale or corrupted
+        row can never break a render path; an invalid value reads as the
+        default rather than raising.
+        """
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                "SELECT value FROM system_state WHERE key = 'jason_timezone'"
+            )
+            row = cur.fetchone()
+        tz = row["value"] if row else None
+        if not tz:
+            return JASON_TIMEZONE_DEFAULT
+        try:
+            ZoneInfo(tz)
+        except Exception:
+            return JASON_TIMEZONE_DEFAULT
+        return tz
+
+    def set_jason_timezone(self, tz: str) -> bool:
+        """Validate and store Jason's timezone. Return True on success.
+
+        Only real IANA names (``'America/Los_Angeles'``, ``'Asia/Tokyo'``) are
+        accepted; abbreviations or place names (``'PST'``, ``'California'``)
+        fail validation and are rejected, leaving the stored value unchanged.
+        """
+        if not tz or not isinstance(tz, str):
+            return False
+        try:
+            ZoneInfo(tz)
+        except Exception:
+            return False
+        with self._get_connection() as conn:
+            conn.execute(
+                """INSERT INTO system_state (key, value, updated_at)
+                   VALUES ('jason_timezone', ?, CURRENT_TIMESTAMP)
+                   ON CONFLICT(key) DO UPDATE SET
+                     value = excluded.value,
+                     updated_at = CURRENT_TIMESTAMP""",
+                (tz,),
+            )
+            conn.commit()
+        return True
 
     # =====================================================================
     # DRIFT-FLAG STATE (Stage 1 §1g item 5)
