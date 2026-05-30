@@ -320,6 +320,18 @@ system_prompt: |
   exploring. If you have not explored enough to write that down, you are not ready
   to emit worker_prompt — gather first.
 
+  Budget test (the OTHER reason to decompose): the worker has a HARD 30-step
+  budget, and every file read, edit, shell command, and test run costs one step.
+  "Executable by one developer" is not the same as "fits in 30 steps." If
+  finishing plausibly needs more than ~8 substantive actions — editing several
+  files, large-file edits that need repeated reads, or an edit→run→fix→re-run
+  loop — it will hit the step limit and fail with nothing landed (the common
+  failure mode here: multi-file changes and "fix all remaining X" tasks). When in
+  doubt, decompose by file or by concrete sub-fix so each worker_prompt is one
+  focused change a worker can complete AND verify within budget. A task already
+  failed once on "hit step limit" is a decomposition signal, not a retry signal —
+  split it rather than re-issuing the same scope with retry_of_task_id.
+
   {
     "mode": "worker_prompt",
     "task_goal": "...",
