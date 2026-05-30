@@ -127,6 +127,7 @@ need iteration:
 
 1. **Foundation** — `timeutil.py` + `jason_timezone` in `system_state` +
    `get_jason_timezone` / `set_jason_timezone` accessors. No behavior change yet.
+   ✅ **DONE** (branch `claude/leviathan-timing-foundation-boVTK`). See §7.
 2. **Part A rendering** — manifest "now" header + message timestamps
    (absolute + relative). Immediate, visible win.
 3. **Timezone tool** — `set_jason_timezone(tz)` brainstormer tool
@@ -148,3 +149,43 @@ need iteration:
 - `run_cognitive.py:79` `_walltime_remaining()` — reuse for cycle/walltime context.
 - `prompts/brainstormer.yaml` CONVERSATIONAL AWARENESS (~line 65) — behavioral
   wiring lands near here.
+
+## 7. Progress log
+
+### Part 1 — Foundation ✅ (shipped 2026-05-30, branch `claude/leviathan-timing-foundation-boVTK`)
+
+No behavior change, as scoped. What landed:
+
+**`timeutil.py`** (new — Layer 1):
+- `now_utc()` → aware UTC datetime.
+- `to_local(ts, tz)` → aware local datetime. `ts` accepts a datetime
+  (aware or naive), a SQLite string (`'2026-05-30 14:23:00'`), or a `Z`-suffixed
+  form; naive values are assumed UTC because `CURRENT_TIMESTAMP` is UTC.
+- `humanize_age(delta, when_local=None)` → `"just now" / "4m ago" / "2h ago" /
+  "yesterday 9:15pm" / "3d ago"`. Negative deltas (clock skew) clamp to
+  "just now".
+- Helpers: `resolve_timezone(tz)` (bad/None/abbrev → `DEFAULT_TIMEZONE`, never
+  raises), `age(ts, now=None)` → timedelta, `DEFAULT_TIMEZONE` constant.
+
+**`db.py`** (Layer 0 — live timezone state in `system_state`, no new table):
+- `get_jason_timezone()` → stored IANA name; validated, falls back to
+  `JASON_TIMEZONE_DEFAULT` (`America/Los_Angeles`) if unset/invalid.
+- `set_jason_timezone(tz)` → `bool`; zoneinfo-validated UPSERT. Abbreviations and
+  place names (`"PST"`, `"California"`, `""`, `None`) are rejected and the stored
+  value is left unchanged; only real IANA names land.
+
+**Notes for the next sessions (Parts 2–5):**
+- `humanize_age` signature deviates from the spec's `humanize_age(delta)`: a
+  bare timedelta can't produce the wall-clock in "yesterday 9:15pm", so the
+  clock form is unlocked by the optional `when_local` arg (pass the
+  `to_local(...)` result). Part A's renderer already computes `to_local`, so
+  this is free there. Without `when_local`, the one-day case renders `"1d ago"`.
+- **Part 3** (`set_jason_timezone` brainstormer tool) wraps the already-built
+  `db.set_jason_timezone` — the DB write + validation exist; only the tool
+  surface, prompt trigger, and confirm-back remain.
+- Part A render paths should read the live zone via `db.get_jason_timezone()`
+  and pass it to `timeutil.to_local`. Don't hardcode the zone.
+- Branch base note: `boVTK` was fast-forwarded onto `…-message-timing-CGIMA`'s
+  tip (stale `main` was missing ~1300 lines of `db.py`), so it carries the full
+  current codebase plus Part 1. Continue Part 2 from `boVTK` (or merge it
+  forward first).
