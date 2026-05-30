@@ -6594,3 +6594,137 @@ guidance (§5.7) isn't landing — capture the cycle and re-grade.
 - Don't treat a `state:"drift"` from `confirm_change` as something to auto-fix —
   it means the live file matches neither staged nor pre-promotion (tamper/race);
   it's a signal to investigate, by design.
+
+## 49. Current state — end of session 2026-05-30 (539740 idle-stall review: three root-cause fixes)
+
+539740 was the first live run after the §47 deploy (promote-and-confirm MVP +
+validator fix). Reviewed the full cognitive log end-to-end. **Headline: the
+pipeline booted clean, did ~95 min of real work, then idle-stalled for the rest
+of the run** — and never exercised the §48 promote-and-confirm path it was
+deployed to validate. Three root causes found and fixed on
+`claude/leviathan-stage1-mvp-vj0m7`; all prompt-only except B (code +
+restart-coupled). Tests 49/49.
+
+### The idle-stall (539740, owl004, booted 03:25 EDT / 07:25 UTC)
+
+- Active phase iters 1–~34 (07:25→09:00 UTC, ~95 min per epoch-stamped cycle
+  IDs): boot structural drain (8 cycles), decomposed goals, real Matrix
+  back-and-forth with Jason (11 messages sent), consolidation ran.
+- At iter ~34 the brainstormer issued **needs_human** (re: the v2.6 worker
+  prompt / what to work on), consolidated, then **parked**. From iter ~45 to
+  1913 (~1,870 iters at `IDLE_POLL_INTERVAL=5s` ≈ 2.5–4 h) the loop only logged
+  `[RateLimit]` + re-fired the same **5 `stalled_subtree` drift flags** — **zero
+  API calls, zero structural cycles, zero re-strategizations** (0 of everything
+  after log line ~11920).
+- **Not rate-limiting** (every "429" log hit was a false positive — "429 chars",
+  "message 429"; headroom was fine, `last_hour` peaked 556/1000). **Not a
+  crash.** The autonomous scheduler simply stopped after the escalation and
+  waited on a human reply that never came.
+- **The watchdog can't see this**: liveness = the iteration counter advancing,
+  which it kept doing. Cognitive idle ≠ process death (open item #3).
+- The needs_human itself was issued **confused** — the brainstormer repeatedly
+  "couldn't see Jason's message" and thrashed on a negative token budget
+  (→ root cause A).
+
+### Root cause A — context-section name mismatch (490a988; prompt+code; hot-reload)
+
+- brainstormer.yaml taught snake_case handles (`project_state`,
+  `message_history`, `retrieved_memories`, `unread_messages`) but
+  `ContextManifest` sections carry titles ("Current focus + Project state",
+  "Recent messages", "Retrieved memories", "New messages from Jason").
+  `forget`/`summarize_and_replace` did exact-key lookups → every documented
+  handle failed ("Section 'retrieved_memories' not found") → the agent burned
+  steps thrashing (35 forget + 23 summarize attempts this run, many failing).
+- Also `assemble_user_content()` emits the manifest index (names + `~N tok`)
+  before the content; the model kept reading only the index ("only size
+  indicators") and concluding the content was absent.
+- Fix: `ContextManifest.resolve_section_name()` (exact → alias → normalized)
+  bridges handles↔titles; `remove_section`/`replace_section` route through it;
+  the tools return `available_sections` on a miss; `format_manifest()` now states
+  the index is not the content. Prompt documents the real titles + handles.
+  New `test_context_section_resolve.py` (13).
+
+### Root cause B — brainstormer step budget 30→40 (e4f3d2f; prompt+code; RESTART)
+
+- Self-diagnosed "structurally overloaded" (mem_970b9454). The 30-step budget
+  went to gathering: **562 DB queries + 239 explorations / 37 decisions**
+  (~15 gather-steps per decision); ~40% of cycles hit the cap. Scouts were
+  already used 33× — not a missing-delegation problem; the role is inherently
+  state-heavy.
+- Fix: `max_steps` 30→40, the +10 weighted to EXPLORATION (the bottleneck).
+  Phases rescaled in lock-step (prompt body + the hard-coded agents.py nudges):
+  CONTEXT 1-5 / EXPLORATION 6-28 / IDEATION 29-35 / DECISION 36-40; nudges at
+  steps 5 / 28 / 35 / `max_steps-1` (39). **brainstormer.yaml + agents.py MUST
+  deploy together** — a cap/prompt mismatch is the 2026-05-28 failure mode; and
+  agents.py is code → needs a restart. A directly relieves B (removes the failed
+  context-management steps from the load). Jason chose raise-the-budget over
+  context-preloading or a research/decide split.
+
+### Root cause C — worker task sizing (4527159; prompt-only; hot-reload)
+
+- All 3 failed tasks died on "hit step limit," not logic: task_4061c079
+  (strategy-change enforcement, 3 files), task_78b4fbbb (FTS5 verify),
+  task_dbcada76 (watchdog fixes — the worker also left a syntax error in
+  watchdog.sh). The worker_prompt guidance had only a qualitative test, no notion
+  of the worker's hard 30-step budget.
+- Fix: a "Budget test" in the worker_prompt guidance — decompose when finishing
+  plausibly needs >~8 actions (multi-file, repeated large-file reads,
+  edit/run/fix loops); a prior "hit step limit" failure is a decomposition
+  signal, not a same-scope `retry_of_task_id`.
+
+### Also observed (logged, not yet fixed)
+
+- **Bad memory persisted**: mem_e288fa3b "SyntaxError at handler.py:980" — live
+  handler.py is 774 lines and parses clean. Consolidation stored a false "fact"
+  (memory-quality issue). Other audit memories this run: F10 `recall()` bug,
+  F13 `_handle_new_project` signature mismatch.
+- **11× ConsolidationResponse pydantic validation errors** + BrainstormerAction
+  literal_errors + the brainstormer trying action names outside the enum.
+- **Promote-and-confirm (§48) never exercised** — no request_promotion /
+  confirm_change / PromptReload in the run; §48 acceptance still unverified live.
+
+### Decisions this session
+
+- Fix the two clean root causes (A, C) directly; for B, raise the step budget
+  (Jason chose this over context-preloading or splitting research/decide).
+- Diagnosis is from the log snapshot only — the live runtime + DB are on ARC
+  (`/home/j23/Leviathan`); this checkout has code, not the live state.
+
+### Operational state
+
+- Branch `claude/leviathan-stage1-mvp-vj0m7`, pushed (490a988 → 4527159 →
+  e4f3d2f). Tests 49/49 (sandbox needs `pip install pydantic openai` for the
+  e2e; `nio` still absent, so run_cognitive.py only import-fails on matrix).
+  **Live state unchanged** — 539740 is still running the OLD code and is still
+  idle-parked on its needs_human. Nothing here is live until deploy + relaunch.
+
+### Open items / next session priorities
+
+1. **Deploy this branch + relaunch** (`sbatch run_cognitive.sh`). B needs the
+   restart; A+C hot-reload but ship together anyway.
+2. **Re-grade once live**: does the brainstormer stop hitting the cap (B); do
+   forget/summarize now succeed (A); do oversized tasks decompose (C); and run
+   §48's still-unverified promote-and-confirm checks.
+3. **Watchdog cognitive-liveness gap**: it detects process death, not an
+   idle-spin with the iter counter advancing. A run making 0 API calls /
+   dispatching 0 cycles for N minutes should trip something. (Design needed.)
+4. **Idle-after-needs_human**: decide whether parking indefinitely is intended,
+   or the loop should keep autonomous work (other projects / re-strategize) while
+   a needs_human is outstanding. 5 stalled_subtree flags sat unaddressed the
+   entire idle.
+5. **Memory quality**: the false handler.py:980 "fact" (consolidator wrote an
+   unverified claim) + the 11× ConsolidationResponse format errors.
+6. The current live run can be unstuck independently by answering its
+   needs_human on Matrix.
+
+### Don't do
+
+- Don't change brainstormer `max_steps` without updating BOTH the prompt phase
+  ranges AND the agents.py nudges (steps 5 / 28 / 35 / `max_steps-1`) — a
+  mismatch is the 2026-05-28 failure.
+- Don't touch the worker's separate 30-step budget when tuning the brainstormer
+  (incl. the new decomposition Budget test).
+- Don't read the idle-spin as healthy just because the job is "running" — the
+  iter counter advancing is not cognition.
+- Don't trust mem_e288fa3b (handler.py:980 SyntaxError) — false against the live
+  file.
