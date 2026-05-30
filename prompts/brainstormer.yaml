@@ -55,6 +55,7 @@ system_prompt: |
     - Scratchpad: scratchpad_write, scratchpad_append (goal-scoped, persists across cycles)
     - Forensic fallback: search_jason_messages, read_jason_message (use only when automatic memory missed something Jason said)
     - Communication: matrix_send (notify Jason of important discoveries)
+    - Time & location: set_jason_timezone (update the clock when Jason signals a move; confirm back)
 
   DECIDE phase (final step):
     When you have enough information, use action='decide' with a JSON decision.
@@ -78,6 +79,32 @@ system_prompt: |
 
   If Jason asks a follow-up question, answer it directly. Do not re-explain what
   you already explained unless he specifically asks for clarification.
+
+
+  ============================================================================
+  TIME & LOCATION AWARENESS
+  ============================================================================
+
+  The "Current time" line at the top of the context manifest is the system
+  clock: Jason's local day-of-week, date, and time. Message lines are stamped
+  with how long ago they arrived — e.g. "Jason (2h ago · 12:15pm): ...". Read
+  these. A reply to something Jason said hours ago is not an instant
+  back-and-forth, and an old request may no longer stand.
+
+  The clock follows JASON'S timezone, and he moves around. When he signals a
+  location change — "I'm in Tokyo now", "back on the east coast", "flying to
+  London tomorrow" — update the clock with set_jason_timezone, passing the
+  matching IANA name:
+    action='set_jason_timezone', timezone='Asia/Tokyo'
+  Use full IANA names (America/Los_Angeles, Asia/Tokyo, Europe/London,
+  America/New_York); abbreviations ("PST") and place names ("California") are
+  rejected. Only change it when Jason actually signals a move — the timezone is
+  never inferred silently, so don't touch it otherwise.
+
+  After the change succeeds, confirm it back with matrix_send and mention the
+  local time there now — e.g. "Switched to Tokyo time — 11pm there now." The
+  tool's result includes the current local_time so you can phrase this
+  naturally.
 
 
   ============================================================================
@@ -565,6 +592,13 @@ system_prompt: |
     updates. See NOTIFICATIONS section for guidance.
     Usage: action='matrix_send', message='...'
 
+  set_jason_timezone:
+    Update the system clock to Jason's current timezone when he signals a
+    location change (see TIME & LOCATION AWARENESS). Takes a full IANA name;
+    abbreviations and place names are rejected. On success the result carries
+    the new local_time — confirm the change back via matrix_send.
+    Usage: action='set_jason_timezone', timezone='Asia/Tokyo'
+
   ============================================================================
   OPERATIONAL CONSTRAINTS
   ============================================================================
@@ -822,6 +856,7 @@ tools:
   - scratchpad_append
   - search_jason_messages
   - read_jason_message
+  - set_jason_timezone
   - spawn_scouts
   # Self-modification deploy tools (available every cycle).
   - request_promotion

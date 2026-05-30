@@ -418,6 +418,7 @@ def main():
                 "matrix_send": lambda msg: _matrix_send_tool(matrix, db, msg),
                 "search_jason_messages": _make_search_jason_tool(db),
                 "read_jason_message": _make_read_jason_tool(db),
+                "set_jason_timezone": _make_set_timezone_tool(db),
             },
             stream=True,
             heartbeat_callback=_agent_heartbeat,
@@ -1699,6 +1700,62 @@ def _make_read_jason_tool(db):
         except Exception as e:
             return json.dumps({"error": str(e)})
     return read_tool
+
+
+def _make_set_timezone_tool(db):
+    """Update Jason's live timezone (message/work-timing spec Part 3).
+
+    Wraps the already-built, zoneinfo-validated db.set_jason_timezone (Part 1).
+    The brainstormer calls this when Jason mentions travel/location; the tool
+    stays pure (DB write + validation) and returns the new local time so the
+    agent can confirm the change back conversationally ("Switched to Tokyo
+    time — 11pm there now"). The confirm-back itself is a separate matrix_send,
+    driven by the prompt, so the agent owns the phrasing.
+    """
+    def set_timezone_tool(timezone: str) -> str:
+        import json
+        from timeutil import now_utc, to_local, format_clock
+        tz = (timezone or "").strip()
+        previous = db.get_jason_timezone()
+        if not tz:
+            return json.dumps({
+                "ok": False,
+                "error": "set_jason_timezone requires an IANA timezone name.",
+                "timezone_unchanged": previous,
+            })
+        if not db.set_jason_timezone(tz):
+            return json.dumps({
+                "ok": False,
+                "error": (
+                    f"'{tz}' is not a valid IANA timezone name and was rejected. "
+                    "Use full IANA names like 'America/Los_Angeles', 'Asia/Tokyo', "
+                    "'America/New_York', or 'Europe/London' — not abbreviations "
+                    "('PST') or place names ('California')."
+                ),
+                "timezone_unchanged": previous,
+            })
+        # Compute the current local time in the new zone for the confirm-back.
+        try:
+            local = to_local(now_utc(), tz)
+            local_time = (
+                f"{local.strftime('%A')} {format_clock(local)} "
+                f"{local.strftime('%Z') or tz}"
+            )
+        except Exception:
+            local_time = None
+        return json.dumps({
+            "ok": True,
+            "timezone": tz,
+            "previous_timezone": previous,
+            "changed": tz != previous,
+            "local_time": local_time,
+            "hint": (
+                "Confirm this back to Jason with matrix_send, mentioning the "
+                "local time there now (e.g. 'Switched to Tokyo time — 11pm "
+                "there now')."
+            ),
+        })
+    return set_timezone_tool
 
 
 def _matrix_send_tool(matrix, db, msg: str) -> str:

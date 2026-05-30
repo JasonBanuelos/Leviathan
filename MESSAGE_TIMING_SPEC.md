@@ -134,6 +134,7 @@ need iteration:
 3. **Timezone tool** — `set_jason_timezone(tz)` brainstormer tool
    (zoneinfo-validated) + prompt trigger to update on travel mention +
    confirm-back. Makes tz live.
+   ✅ **DONE** (branch `claude/leviathan-part-2-bYeLs`). See §7.
 4. **`get_current_time` tool + Part B work-timing context** — time since last
    reply to Jason, current task age, cycle elapsed / walltime remaining. Solves
    staleness + self-awareness.
@@ -234,3 +235,45 @@ callers.
 - Verified: 13/13 `test_context_section_resolve.py` pass; targeted render tests
   across the just-now/m/h/yesterday/Nd ranges; end-to-end `build()` against a
   temp DB with a live-set Tokyo zone reflected in both header and stamps.
+
+### Part 3 — Timezone tool ✅ (shipped 2026-05-30, branch `claude/leviathan-part-2-bYeLs`)
+
+Makes the timezone live from the model's side. Wraps Part 1's already-built,
+zoneinfo-validated `db.set_jason_timezone`; only the tool surface, the prompt
+trigger, and confirm-back were missing.
+
+**`run_cognitive.py` — `_make_set_timezone_tool(db)`:** new factory, registered
+in the brainstormer's base tools dict (available every cycle — this is
+conversational, not structural). The tool stays pure (DB write + validation):
+on success it returns `{ok, timezone, previous_timezone, changed, local_time,
+hint}` — `local_time` (e.g. `"Sunday 7:12am JST"`, via `timeutil`) so the agent
+can confirm back naturally; on a bad value it returns `ok=False` with a message
+naming the rejected input and `timezone_unchanged`. The confirm-back is a
+separate `matrix_send` driven by the prompt, so the agent owns the phrasing.
+
+**`agents.py`:** added `set_jason_timezone` to the `BrainstormerAction.action`
+enum, a `timezone` field (IANA-name guidance + travel-trigger doc), and a
+dispatch branch routing to the installed tool (with empty-arg and absent-tool
+error paths).
+
+**`prompts/brainstormer.yaml`:** new **TIME & LOCATION AWARENESS** section right
+after CONVERSATIONAL AWARENESS — explains the manifest clock + message stamps
+(from Part 2), teaches the agent to call `set_jason_timezone` *only* when Jason
+signals a move (never inferred silently), requires full IANA names, and
+mandates the confirm-back with the local time. Tool also added to the EXPLORE
+tool summary, the detailed Communication tool list, and the `tools:` manifest.
+
+**Scope note:** the broader behavioral wiring (delay-ack, staleness re-check,
+urgency decay) is deliberately left for **Part 5** — Part 3's prompt changes
+cover only the timezone trigger + confirm-back.
+
+**Design notes:**
+- A same-zone re-set returns `ok=True, changed=False` (idempotent) rather than
+  an error, so re-confirming a known location isn't punished.
+- Tool kept pure (no auto-send) to match the existing granular-action
+  architecture and let the agent decide whether/how to confirm.
+- Verified against the real factory + real dispatcher: valid change (correct
+  `local_time`/`changed`/`previous_timezone`), `"PST"` rejected with value
+  preserved, empty rejected, same-zone no-op, dispatcher routing (London →
+  `11:12pm BST`), and the missing-arg / absent-tool error paths. 4/4
+  prompt-loader reload + 13/13 context tests still pass.

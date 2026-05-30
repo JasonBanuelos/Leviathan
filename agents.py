@@ -151,6 +151,7 @@ class BrainstormerAction(BaseModel):
         "scratchpad_append",
         "search_jason_messages",
         "read_jason_message",
+        "set_jason_timezone",
         "set_goal",
         "add_goal_edge",
         "set_decomposition_status",
@@ -207,6 +208,14 @@ class BrainstormerAction(BaseModel):
         default=None,
         description="±N surrounding messages to include with read_jason_message "
         "(default 2, capped at 5 server-side)."
+    )
+    timezone: Optional[str] = Field(
+        default=None,
+        description="IANA timezone name (action='set_jason_timezone'). Update "
+        "Jason's live timezone when he mentions travelling or a location change. "
+        "Must be a full IANA name like 'America/Los_Angeles', 'Asia/Tokyo', or "
+        "'Europe/London' — abbreviations ('PST') and place names ('California') "
+        "are rejected. After it succeeds, confirm back via matrix_send."
     )
 
     # --- Structural-mode mutation fields (§19 item 2 piece 2) ---
@@ -1134,6 +1143,15 @@ class AgentRunner:
             if "read_jason_message" in tools:
                 return tools["read_jason_message"](mid, window)
             return '{"error": "No read_jason_message tool available"}'
+
+        elif action == "set_jason_timezone":
+            tz = (parsed.timezone or "").strip()
+            print(f"      [SetTimezone]: {tz}")
+            if not tz:
+                return '{"error": "set_jason_timezone requires timezone (an IANA name)"}'
+            if "set_jason_timezone" in tools:
+                return tools["set_jason_timezone"](tz)
+            return '{"error": "No set_jason_timezone tool available"}'
 
         # --- Structural-mode mutation tools (§19 item 2 piece 2) ---
         # Each requires the tool to be installed by the runner; absent-tool
