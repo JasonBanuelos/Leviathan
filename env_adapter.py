@@ -12,7 +12,8 @@ dict-based execute() method.
 """
 
 import json
-from typing import Optional, List, Dict, Any
+import shlex
+from typing import Optional, List, Dict, Any, Tuple
 
 # SWE-Bench imports with graceful fallback
 try:
@@ -47,6 +48,16 @@ OUTPUT_TRUNCATION_THRESHOLD = 10000
 # How many chars to keep from head and tail when truncating
 OUTPUT_HEAD_SIZE = 5000
 OUTPUT_TAIL_SIZE = 5000
+
+# Shell operators that split a command line into independently-run segments.
+# Each segment is checked against the allowlist on its own.
+_CHAIN_OPS = {"|", "||", "&&", ";", "&", "(", ")"}
+# Redirect / heredoc operators write to disk (or splice input) and are never
+# allowed in read-only mode. shlex with punctuation_chars tokenizes a run of
+# redirect punctuation (e.g. ">>", "<<") as a single token; a leading fd digit
+# ("2>") tokenizes as a separate "2" word followed by ">". We therefore treat
+# *any* token made solely of redirect punctuation as a redirect.
+_REDIRECT_CHARS = set("<>")
 
 
 def format_observation(result_dict: dict) -> str:
@@ -84,58 +95,87 @@ def format_observation(result_dict: dict) -> str:
     return json.dumps(obs)
 
 
-def is_command_readonly(command: str) -> bool:
+def check_command_readonly(command: str) -> Tuple[bool, Optional[str]]:
     """
     Check if a command is safe for read-only mode.
 
-    Parses the first token of the command (handling cd prefixes and &&-chains)
-    and checks against the allowlist. This is a best-effort safety check,
-    not a security boundary — the brainstormer is trusted code, not adversarial.
+    Tokenizes the command with shlex (quote-aware) and checks each
+    chain-separated segment's command name against the allowlist, rejecting
+    any redirect/heredoc. This is a best-effort safety check, not a security
+    boundary — the brainstormer is trusted code, not adversarial.
+
+    Returns (ok, reason). When ok is False, reason names the *actual*
+    offending token — the disallowed command or the redirect operator — so
+    the caller can tell the model what to fix. The earlier version used a
+    regex that fired on '>' inside quoted args (e.g. ``grep 'a->b'``) and
+    reported ``command.split()[0]`` rather than the real offender, telling the
+    model "grep not allowed" when grep IS allowed (briefing §46).
     """
-    # Strip common prefixes like env var assignments and cd
     stripped = command.strip()
+    if not stripped:
+        return True, None
 
-    # Reject any command with output redirects — these write to disk
-    import re
-    if re.search(r'[^2]?>|>>|[12]>', stripped):
-        return False
+    # Quote-aware tokenization. punctuation_chars=True makes shlex emit shell
+    # operators (<>|&;()) as their own tokens. We use non-posix mode so quotes
+    # are *preserved* on word tokens: `grep '>' file` yields the token `'>'`
+    # (with quotes), which is distinguishable from a real redirect operator
+    # token `>` — the whole point of the §46 fix. A bare operator token has no
+    # quote characters; a quoted one does.
+    try:
+        lexer = shlex.shlex(stripped, posix=False, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError as e:
+        # Unbalanced quotes / malformed input. It wouldn't run cleanly anyway;
+        # be conservative and reject with a useful reason.
+        return False, f"could not parse command ({e})"
 
-    # Also reject heredocs
-    if '<<' in stripped:
-        return False
+    # First pass: any *bare* redirect or heredoc operator token rejects
+    # outright. Quoted occurrences carry their quote chars and won't match.
+    for tok in tokens:
+        if tok and set(tok) <= _REDIRECT_CHARS:
+            return False, f"output redirection ('{tok}') writes to disk"
 
-    # Handle pipes and chains — check each segment
-    # Split on pipes and && and || and ;
-    segments = re.split(r'\s*(?:\|\||&&|[|;])\s*', stripped)
+    # Split into chain segments and validate each segment's command name.
+    segment: List[str] = []
+    segments: List[List[str]] = []
+    for tok in tokens:
+        if tok in _CHAIN_OPS:
+            segments.append(segment)
+            segment = []
+        else:
+            segment.append(tok)
+    segments.append(segment)
 
-    for segment in segments:
-        segment = segment.strip()
-        if not segment:
-            continue
-
-        # Skip env var assignments at the start (e.g., "MY_VAR=val cmd")
-        tokens = segment.split()
+    for seg in segments:
         cmd_token = None
-        for token in tokens:
-            if '=' in token and not token.startswith('-'):
-                continue  # env var assignment
-            if token == "cd":
-                # cd with any arguments is safe in a subshell — skip entire segment
-                cmd_token = "cd"
-                break
+        for token in seg:
+            # Skip leading env var assignments (e.g. "MY_VAR=val cmd").
+            if "=" in token and not token.startswith("-"):
+                continue
             cmd_token = token
             break
 
-        if cmd_token is None or cmd_token == "cd":
+        if cmd_token is None:
+            continue
+        # Non-posix tokens keep any surrounding quotes; strip them so a quoted
+        # command name still resolves against the allowlist.
+        if len(cmd_token) >= 2 and cmd_token[0] in "'\"" and cmd_token[-1] == cmd_token[0]:
+            cmd_token = cmd_token[1:-1]
+        # `cd` with any arguments is safe in a subshell — skip the segment.
+        if cmd_token == "cd":
             continue
 
-        # Extract the base command name (strip path)
-        base_cmd = cmd_token.split('/')[-1]
-
+        base_cmd = cmd_token.split("/")[-1]
         if base_cmd not in READONLY_COMMANDS:
-            return False
+            return False, f"'{base_cmd}' is not in the read-only allowlist"
 
-    return True
+    return True, None
+
+
+def is_command_readonly(command: str) -> bool:
+    """Boolean convenience wrapper around :func:`check_command_readonly`."""
+    return check_command_readonly(command)[0]
 
 
 class MiniSWEEnvAdapter:
@@ -163,12 +203,14 @@ class MiniSWEEnvAdapter:
             A JSON-formatted observation string with returncode, output (possibly
             truncated), and exception_info.
         """
-        if readonly and not is_command_readonly(command):
-            return json.dumps({
-                "returncode": 1,
-                "output": f"Command rejected: read-only mode does not allow '{command.split()[0]}'. "
-                          f"Allowed commands: {', '.join(sorted(READONLY_COMMANDS))}",
-            })
+        if readonly:
+            ok, reason = check_command_readonly(command)
+            if not ok:
+                return json.dumps({
+                    "returncode": 1,
+                    "output": f"Command rejected: read-only mode does not allow this command "
+                              f"({reason}). Allowed commands: {', '.join(sorted(READONLY_COMMANDS))}",
+                })
 
         action = {"command": command}
 
