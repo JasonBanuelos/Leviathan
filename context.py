@@ -18,6 +18,7 @@ import re
 from typing import Callable, Optional
 
 from db import MiniDatabase
+from timeutil import now_utc, to_local, age, humanize_age, format_clock
 
 
 # =========================================================================
@@ -33,6 +34,16 @@ class ContextManifest:
     def __init__(self, total_budget: int = 8000):
         self.total_budget = total_budget
         self.sections: dict[str, dict] = {}  # name → {"content": str, "tokens": int, "forgettable": bool}
+        # Absolute "now" anchor line (e.g. "Current time: Friday 2026-05-30,
+        # 2:23pm PDT (weekday, afternoon)"), rendered at the top of the manifest
+        # so the model always knows what time it is. ContextBuilder.build()
+        # stamps it via set_time_header(); None until set. Message/work-timing
+        # spec §4 Layer 2 item 1.
+        self.time_header: Optional[str] = None
+
+    def set_time_header(self, text: Optional[str]):
+        """Set the manifest's "now" anchor line. Empty/None clears it."""
+        self.time_header = text or None
 
     def add_section(self, name: str, content: str, forgettable: bool = True):
         tokens = self._estimate_tokens(content)
@@ -148,11 +159,18 @@ class ContextManifest:
 
     def format_manifest(self) -> str:
         """Format the manifest for the brainstormer to read."""
-        lines = [
+        lines = []
+        # "Now" anchor first — absolute clock/date + live timezone + a
+        # day-of-week / part-of-day descriptor, so the agent can reason about
+        # Jason's life ("late on a weekday") before reading anything else.
+        if self.time_header:
+            lines.append(self.time_header)
+            lines.append("")
+        lines.append(
             "Sections loaded (this is an INDEX — the full content of each "
             "section follows below under its own '## <name>' heading; the "
             "'~N tok' figures are sizes, not the content itself):"
-        ]
+        )
         for name, info in self.sections.items():
             flag = ""
             if not info["forgettable"]:
@@ -235,6 +253,13 @@ class ContextBuilder:
             A ContextManifest with all sections loaded
         """
         manifest = ContextManifest(total_budget=self.token_budget)
+
+        # --- "Now" anchor + live timezone (message/work-timing spec §4) ---
+        # Read Jason's live timezone once and reuse it for the manifest header
+        # and every message timestamp below. get_jason_timezone() is validated
+        # and falls back to the default, so it never raises in the build path.
+        jason_tz = self.db.get_jason_timezone()
+        manifest.set_time_header(self._format_now_header(jason_tz))
 
         # --- Prompt-size status (structural mode only) ---
         # Initialised at 0.0%; the runner refreshes it before every API call
@@ -337,19 +362,13 @@ class ContextBuilder:
 
         # --- Unread messages (PROTECTED) ---
         if unread_messages:
-            msg_text = "\n".join(
-                f"- {m.get('sender', 'unknown').capitalize()}: {m['content']}"
-                for m in unread_messages
-            )
+            msg_text = self._format_message_lines(unread_messages, jason_tz)
             manifest.add_section("New messages from Jason", msg_text, forgettable=False)
 
         # --- Recent messages ---
         recent = self.db.get_recent_messages(limit=5)
         if recent:
-            recent_text = "\n".join(
-                f"- {m.get('sender', 'unknown').capitalize()}: {m['content']}"
-                for m in recent
-            )
+            recent_text = self._format_message_lines(recent, jason_tz)
             manifest.add_section("Recent messages", recent_text, forgettable=True)
 
         # --- Auto-retrieved memories (FTS5 search) ---
@@ -422,6 +441,96 @@ class ContextBuilder:
                 full_context_text=full_context
             )
         return manifest
+
+    # -------------------------------------------------------------
+    # Time rendering — "now" header + message timestamps (spec §4 Layer 2)
+    # -------------------------------------------------------------
+
+    @staticmethod
+    def _part_of_day(hour: int) -> str:
+        """Coarse part-of-day bucket from a local 24h hour.
+
+        Lets the agent reason about Jason's life ("late on a weekday") without
+        re-deriving it from the clock. Buckets are deliberately human, not
+        astronomical.
+        """
+        if hour < 5:
+            return "late night"
+        if hour < 8:
+            return "early morning"
+        if hour < 12:
+            return "morning"
+        if hour < 17:
+            return "afternoon"
+        if hour < 21:
+            return "evening"
+        return "night"
+
+    def _format_now_header(self, tz: str) -> str:
+        """Build the manifest's "Current time" anchor line.
+
+        Absolute clock + date + live timezone abbreviation, plus day-of-week
+        and a weekday/weekend + part-of-day descriptor. Best-effort: any
+        failure returns "" so the build path can never crash on time rendering.
+        """
+        try:
+            local = to_local(now_utc(), tz)
+            clock = format_clock(local)
+            tzabbr = local.strftime("%Z") or tz
+            weekday = local.strftime("%A")
+            date = local.strftime("%Y-%m-%d")
+            kind = "weekend" if local.weekday() >= 5 else "weekday"
+            part = self._part_of_day(local.hour)
+            return (
+                f"Current time: {weekday} {date}, {clock} {tzabbr} "
+                f"({kind}, {part})"
+            )
+        except Exception as e:
+            print(f"⚠️  now-header render failed (non-fatal): {e}")
+            return ""
+
+    def _message_timestamp(self, ts, tz, now) -> str:
+        """Render a ' (relative · absolute)' stamp for one message.
+
+        Relative age drives intuition ("2h ago"); the absolute anchor prevents
+        drift. The anchor adapts to age: a clock for messages inside the last
+        day ("· 12:15pm"), nothing extra for "yesterday 9:15pm" (the relative
+        form already carries the clock), and a date for older messages
+        ("· May 27"). Returns "" when there is no timestamp or on any error.
+        """
+        if not ts:
+            return ""
+        try:
+            local = to_local(ts, tz)
+            delta = age(ts, now)
+            rel = humanize_age(delta, when_local=local)
+            days = delta.total_seconds() / 86400.0
+            if days < 1:
+                anchor = format_clock(local)
+            elif rel.startswith("yesterday"):
+                anchor = None
+            else:
+                anchor = local.strftime("%b ") + str(local.day)
+            return f" ({rel} · {anchor})" if anchor else f" ({rel})"
+        except Exception:
+            return ""
+
+    def _format_message_lines(self, messages: list, tz: str) -> str:
+        """Render message rows as "- Sender (2h ago · 12:15pm): content".
+
+        Used for both the "New messages from Jason" and "Recent messages"
+        sections. Restores the created_at the rows already carry (db.py
+        get_recent_messages / get_unread_messages both SELECT *) but that the
+        old renderer discarded — spec §1 gap 2.
+        """
+        now = now_utc()
+        lines = []
+        for m in messages:
+            sender = (m.get("sender") or "unknown").capitalize()
+            content = m.get("content", "")
+            stamp = self._message_timestamp(m.get("created_at"), tz, now)
+            lines.append(f"- {sender}{stamp}: {content}")
+        return "\n".join(lines)
 
     # -------------------------------------------------------------
     # Auto-retrieval — weighted, diversified, multi-query

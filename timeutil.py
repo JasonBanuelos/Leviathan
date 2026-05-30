@@ -89,11 +89,14 @@ def age(ts, now=None) -> timedelta:
     return reference - _parse_ts(ts)
 
 
-def _format_clock(dt: datetime) -> str:
+def format_clock(dt: datetime) -> str:
     """Render the local clock as e.g. ``'9:15pm'`` / ``'12:03am'``.
 
     %I is zero-padded 01-12, so there is at most one leading zero to strip
-    (the format never emits ``'00'``), making lstrip('0') safe here.
+    (the format never emits ``'00'``), making lstrip('0') safe here. Public so
+    render paths (the manifest "now" header, message stamps) share one clock
+    format with :func:`humanize_age` — Layer 1's single-home-for-formatting
+    rule (spec §4).
     """
     return dt.strftime("%I:%M%p").lstrip("0").lower()
 
@@ -123,6 +126,6 @@ def humanize_age(delta: timedelta, when_local=None) -> str:
     days = int(seconds // 86400)
     if days == 1:
         if when_local is not None:
-            return "yesterday {}".format(_format_clock(when_local))
+            return "yesterday {}".format(format_clock(when_local))
         return "1d ago"
     return "{}d ago".format(days)

@@ -130,6 +130,7 @@ need iteration:
    ✅ **DONE** (branch `claude/leviathan-timing-foundation-boVTK`). See §7.
 2. **Part A rendering** — manifest "now" header + message timestamps
    (absolute + relative). Immediate, visible win.
+   ✅ **DONE** (branch `claude/leviathan-part-2-bYeLs`). See §7.
 3. **Timezone tool** — `set_jason_timezone(tz)` brainstormer tool
    (zoneinfo-validated) + prompt trigger to update on travel mention +
    confirm-back. Makes tz live.
@@ -189,3 +190,47 @@ No behavior change, as scoped. What landed:
   tip (stale `main` was missing ~1300 lines of `db.py`), so it carries the full
   current codebase plus Part 1. Continue Part 2 from `boVTK` (or merge it
   forward first).
+
+### Part 2 — Part A rendering ✅ (shipped 2026-05-30, branch `claude/leviathan-part-2-bYeLs`)
+
+Built on `boVTK` (Part 1). Surfaces time to the reasoning layer; all reads go
+through `timeutil` and the live `db.get_jason_timezone()` — no hardcoded zone.
+
+**`context.py` — "now" header (Layer 2 item 1):**
+- `ContextManifest` gained a `time_header` field + `set_time_header()`;
+  `format_manifest()` renders it as the first line of the manifest body (so it
+  appears at the top of every assembly path: the runners, agents.py, and the
+  context log).
+- `ContextBuilder.build()` reads the live zone once and stamps the header via
+  `_format_now_header(tz)`: e.g.
+  `Current time: Friday 2026-05-30, 2:23pm PDT (weekday, afternoon)`.
+  Includes day-of-week + a weekday/weekend and part-of-day descriptor
+  (`_part_of_day`: late night / early morning / morning / afternoon / evening /
+  night) — the "late on a weekday" reasoning hook from spec §4.
+
+**`context.py` — message timestamps (Layer 2 item 2):**
+- Both "New messages from Jason" and "Recent messages" now render through
+  `_format_message_lines(messages, tz)` →
+  `- Jason (2h ago · 12:15pm): …` (absolute + relative).
+- `_message_timestamp()` adapts the absolute anchor to age: clock inside the
+  last day (`· 12:15pm`); nothing extra for `yesterday 9:15pm` (the relative
+  form already carries the clock, avoiding duplication); a date for older
+  messages (`· May 27`). Missing `created_at` → no stamp, no crash.
+
+**`timeutil.py`:** promoted `_format_clock` → public `format_clock` so the
+header, message stamps, and `humanize_age` all share one clock format
+(Layer 1's single-home-for-formatting rule). No behavior change to existing
+callers.
+
+**Design notes / accepted tradeoffs:**
+- Historical messages render in Jason's *current* zone, per spec §3 — a message
+  sent at 9am Eastern shows Pacific after a coast change. Relative ages are
+  zone-independent, so the absolute label is only an anchor.
+- All time rendering is best-effort: `_format_now_header` returns `""` on any
+  error (header simply omitted) and `_message_timestamp` returns `""` (line
+  renders without a stamp). The build path can never crash on time rendering.
+- The header is a *static* anchor stamped at build time; a 60–90 min cycle will
+  drift from it. Part 4's `get_current_time` tool is the live mid-cycle read.
+- Verified: 13/13 `test_context_section_resolve.py` pass; targeted render tests
+  across the just-now/m/h/yesterday/Nd ranges; end-to-end `build()` against a
+  temp DB with a live-set Tokyo zone reflected in both header and stamps.
