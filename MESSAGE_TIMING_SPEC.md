@@ -141,6 +141,8 @@ need iteration:
    ✅ **DONE** (branch `claude/leviathan-part-2-bYeLs`). See §7.
 5. **Behavioral prompt wiring** — delay-ack, staleness re-check, urgency decay.
    Tuned with Jason watching real runs.
+   ✅ **DONE (first draft)** (branch `claude/leviathan-part-2-bYeLs`). See §7.
+   Expect iteration against live runs.
 
 ## 6. Key file/line references
 
@@ -329,3 +331,43 @@ EXPLORE summary, the detailed tool list, and the `tools:` manifest.
   live `cycle_elapsed`=`23m`, `walltime_remaining`, local/UTC/tz, and
   `since_last_reply_to_jason`; `cycle_elapsed=None` when unset; dispatcher
   routing + absent-tool error. 13/13 context + 4/4 prompt-loader tests pass.
+
+### Part 5 — Behavioral prompt wiring ✅ first draft (shipped 2026-05-30, branch `claude/leviathan-part-2-bYeLs`)
+
+Pure prompt work — turns the time *data* (Parts 2 & 4) into *behavior*, the
+"data isn't behavior" point from spec §3. Expect iteration against live runs;
+this is the calibration-heavy part by design.
+
+**`prompts/brainstormer.yaml` — "ACTING ON TIME" block** added to the TIME &
+LOCATION AWARENESS section. Three judgment-based policies, each with starting-
+point thresholds (explicitly flagged as tunable, not mechanical rules):
+1. **Delay acknowledgment** — when replying to a message that arrived a while
+   ago (~tens of minutes+), open with a brief, size-matched nod to the gap
+   ("Just getting to this —"); skip it for near-instant back-and-forth.
+2. **Stale-request re-check** — the longer a request has sat (hours, or across
+   an inferable sleep/work boundary), the more to verify it still stands before
+   spinning up work: check Recent messages, task/project state, and
+   get_current_time; ask a one-line check when a stale, consequential request
+   is genuinely ambiguous rather than blindly executing it.
+3. **Urgency decay** — an old flag/alert loses heat as it ages without
+   fallout; re-rank rather than auto-escalate. Explicitly scoped to
+   re-judging priority, NOT ping cadence (notification cadence is out of scope
+   per spec §2).
+
+**Scope notes:**
+- The confirm-back and travel-trigger behaviors (also listed under spec §4
+  behavioral wiring) already shipped with Part 3; Part 5 adds the remaining
+  three (delay-ack, staleness, urgency).
+- No code change. Verified the YAML loads and the four markers ("ACTING ON
+  TIME", and each policy lead-in) appear in the assembled `system_prompt`; 4/4
+  prompt-loader reload tests pass.
+- **Open for tuning:** the "tens of minutes" delay-ack threshold and how
+  aggressively to re-check stale requests are the most likely knobs to adjust
+  once Jason watches real runs. The block says as much to the agent.
+
+---
+
+**All five parts of MESSAGE_TIMING_SPEC are now landed on
+`claude/leviathan-part-2-bYeLs`** (Part 1 on `…-timing-foundation-boVTK`, merged
+in as the base). Parts 2–5 are independently landable and were shipped in
+order. Part 5 is a first draft pending live-run calibration.
