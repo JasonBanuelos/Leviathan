@@ -6502,3 +6502,95 @@ untouched; pipeline still OFFLINE per §46 until a human deploys + relaunches.**
 - Don't mirror into `staged_*` unless that track is deliberately revived.
 - Don't `restart_system` for a prompt change — that's the regression this MVP
   removes; prompts hot-reload, confirm via `confirm_change`.
+
+## 48. Promote-and-confirm — post-deploy verification runbook
+
+Run after deploying §47's branch to ARC and `sbatch run_cognitive.sh`. Same
+shell conventions as §44 (run from the repo dir with `DB`/`MINI_DB_PATH`
+exported). Five checks; the first three are human-driven and deterministic (they
+don't wait on the agent choosing to self-modify), the last two watch the agent
+exercise the path organically. `WATCHDOG_INTERVAL` defaults to 120s — one
+"watchdog pass" below means ≤ that.
+
+**Check 0 — validator fix is live (instant, no pipeline needed):**
+
+```
+python3 -c "from env_adapter import is_command_readonly as r; \
+print('quoted >  :', r(\"grep 'a->b' file\")); \
+print('real >    :', r('cat a > b')); \
+print('disallowed:', r('rm x'))"
+# expect:  quoted > : True   |   real > : False   |   disallowed: False
+```
+
+**Check 1 — the watchdog promotes a PROMPT-ONLY stage (the bug this fixes).**
+Pre-fix, `validate_staged_changes` only triggered on `.staged/*.py`, so this
+never promoted. Stage a *harmless* no-op edit (a YAML comment — parses fine,
+changes the hash) and watch the watchdog consume it:
+
+```
+cp prompts/reviewer.yaml .staged/reviewer.yaml
+printf '\n# promote-confirm smoke %s\n' "$(date +%s)" >> .staged/reviewer.yaml
+# wait one watchdog pass (~WATCHDOG_INTERVAL), then:
+grep -c "promote-confirm smoke" prompts/reviewer.yaml          # 1 = promoted to live
+ls .staged/ 2>/dev/null                                        # empty/gone = watchdog consumed it
+sqlite3 "$DB" "SELECT created_at, content FROM messages \
+  WHERE content LIKE '%promoted staged changes%' ORDER BY created_at DESC LIMIT 2;"
+```
+
+And confirm it took effect **with no restart** — the whole point:
+
+```
+sqlite3 "$DB" "SELECT created_at, content FROM messages \
+  WHERE content LIKE '%RESTART_EXECUTED%' AND created_at > datetime('now','-10 minutes');"
+# expect EMPTY — the prompt hot-reloaded, nothing restarted
+```
+
+(Leave the comment or strip it later with the same stage→promote path; never
+`cp` onto the live file by hand — that's the anti-pattern the MVP replaces. The
+comment is inert either way.)
+
+**Check 2 — watchdog heartbeat exists (restart_watchdog's precondition):**
+
+```
+sqlite3 "$DB" "SELECT id, last_beat, \
+  (strftime('%s','now') - strftime('%s',last_beat)) AS age_s \
+  FROM system_heartbeats WHERE id='watchdog';"
+# a 'watchdog' row with age_s < 2×WATCHDOG_INTERVAL = the liveness signal is flowing
+```
+
+**Check 3 — log signals while it runs:**
+
+```
+tail -f logs/cognitive-*.log     # [RateLimit] per iter (already there);
+                                  # [PromptReload] should be ABSENT — it only logs on
+                                  # bad YAML (fail-safe). Its presence = a malformed
+                                  # promoted prompt; the cycle survived but investigate.
+grep -nE "RequestPromotion|ConfirmChange|RestartWatchdog" logs/cognitive-*.log
+```
+
+**Check 4 — the agent's own self-mod loop (organic; the headline acceptance):**
+When the agent next self-modifies a prompt, the ledger records the round-trip:
+
+```
+cat data/staged_changes.json     # records walk staged → promoted → in_effect
+                                  # (or superseded/rejected); gitignored, ephemeral
+```
+
+The success criterion (§8 acceptance #1/#2): a prompt change reaches
+`state:"in_effect"` via `confirm_change` on the cycle **after** promotion, with
+**no `restart_system` in between**. The failure it replaces: a `restart_system`
+decision logged right after staging a prompt. If you see the latter, the prompt
+guidance (§5.7) isn't landing — capture the cycle and re-grade.
+
+### Don't do
+
+- Don't hand-`cp` onto a live prompt/code path to "test" promotion — Check 1
+  stages first on purpose; the direct-write anti-pattern is what 537173 did.
+- Don't read `[PromptReload]` as routine — in healthy operation it never fires;
+  it means a promoted prompt was malformed (the cycle kept the last-good prompt).
+- Don't expect `restart_watchdog` to fire in normal runs — it's guarded
+  (pending change AND stale heartbeat). A no-op return is the correct healthy
+  state, not a failure.
+- Don't treat a `state:"drift"` from `confirm_change` as something to auto-fix —
+  it means the live file matches neither staged nor pre-promotion (tamper/race);
+  it's a signal to investigate, by design.
