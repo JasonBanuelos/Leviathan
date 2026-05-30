@@ -14,6 +14,7 @@ prompt_loader with a richer, brainstormer-controllable context system.
 """
 
 import json
+import re
 from typing import Callable, Optional
 
 from db import MiniDatabase
@@ -41,25 +42,82 @@ class ContextManifest:
             "forgettable": forgettable,
         }
 
+    # The brainstormer prompt teaches short snake_case section handles
+    # (prompts/brainstormer.yaml), but the live sections carry human-readable
+    # titles. Three titles differ enough that plain normalization can't bridge
+    # them, so they get explicit aliases here. Without this, forget()/
+    # summarize_and_replace() on a documented handle silently failed —
+    # "Section 'retrieved_memories' not found" — and the agent burned step
+    # budget thrashing on context management (observed in job 539740).
+    _SECTION_ALIASES = {
+        "project_state": "Current focus + Project state",
+        "message_history": "Recent messages",
+        "recent_messages": "Recent messages",
+        "unread_messages": "New messages from Jason",
+        "new_messages": "New messages from Jason",
+    }
+
+    @staticmethod
+    def _normalize_name(name: str) -> str:
+        """Lowercase and strip everything but [a-z0-9] for tolerant matching."""
+        return re.sub(r"[^a-z0-9]", "", name.lower()) if name else ""
+
+    def resolve_section_name(self, name: str) -> Optional[str]:
+        """Map a caller-supplied section name to a live section key.
+
+        Tolerant of the snake_case handles documented in the brainstormer
+        prompt, case differences, and minor punctuation/spacing variants.
+        Returns the actual section key, or None if nothing matches.
+        """
+        if not name:
+            return None
+        # 1. exact
+        if name in self.sections:
+            return name
+        # 2. documented alias (snake_case handle → live title)
+        alias = self._SECTION_ALIASES.get(name.strip().lower())
+        if alias and alias in self.sections:
+            return alias
+        # 3. normalized match against live section titles
+        target = self._normalize_name(name)
+        if not target:
+            return None
+        for key in self.sections:
+            if self._normalize_name(key) == target:
+                return key
+        # 4. normalized match against alias handles
+        for handle, actual in self._SECTION_ALIASES.items():
+            if self._normalize_name(handle) == target and actual in self.sections:
+                return actual
+        return None
+
     def remove_section(self, name: str) -> int:
         """Remove a section. Returns freed tokens. Raises if not forgettable."""
-        section = self.sections.get(name)
+        key = self.resolve_section_name(name)
+        section = self.sections.get(key) if key else None
         if not section:
-            raise ValueError(f"Section '{name}' not found in context")
+            available = ", ".join(self.sections.keys()) or "(none)"
+            raise ValueError(
+                f"Section '{name}' not found in context. Available sections: {available}"
+            )
         if not section["forgettable"]:
-            raise ValueError(f"Section '{name}' is protected and cannot be forgotten")
+            raise ValueError(f"Section '{key}' is protected and cannot be forgotten")
         freed = section["tokens"]
-        del self.sections[name]
+        del self.sections[key]
         return freed
 
     def replace_section(self, name: str, new_content: str):
         """Replace a section's content (used by summarize_and_replace)."""
-        if name not in self.sections:
-            raise ValueError(f"Section '{name}' not found in context")
-        old_tokens = self.sections[name]["tokens"]
+        key = self.resolve_section_name(name)
+        if not key:
+            available = ", ".join(self.sections.keys()) or "(none)"
+            raise ValueError(
+                f"Section '{name}' not found in context. Available sections: {available}"
+            )
+        old_tokens = self.sections[key]["tokens"]
         new_tokens = self._estimate_tokens(new_content)
-        self.sections[name]["content"] = new_content
-        self.sections[name]["tokens"] = new_tokens
+        self.sections[key]["content"] = new_content
+        self.sections[key]["tokens"] = new_tokens
         return old_tokens - new_tokens  # positive = freed tokens
 
     # Structural mode surfaces current prompt-stack size via this section so
@@ -90,7 +148,11 @@ class ContextManifest:
 
     def format_manifest(self) -> str:
         """Format the manifest for the brainstormer to read."""
-        lines = ["Sections loaded:"]
+        lines = [
+            "Sections loaded (this is an INDEX — the full content of each "
+            "section follows below under its own '## <name>' heading; the "
+            "'~N tok' figures are sizes, not the content itself):"
+        ]
         for name, info in self.sections.items():
             flag = ""
             if not info["forgettable"]:
@@ -98,6 +160,11 @@ class ContextManifest:
             lines.append(f"  · {name}: ~{info['tokens']} tok{flag}")
         lines.append(f"Budget remaining: ~{self.get_remaining_tokens()} tok")
         lines.append(f"Available context tools: recall, forget, pin, unpin, summarize_and_replace")
+        lines.append(
+            "forget/summarize_and_replace accept either the exact section name "
+            "above or its short handle (e.g. 'message_history', 'project_state', "
+            "'retrieved_memories', 'unread_messages')."
+        )
         return "\n".join(lines)
 
     def assemble_user_content(self) -> str:
@@ -988,15 +1055,19 @@ class ContextTools:
 
     def forget(self, section_name: str) -> str:
         """Drop a context section to free tokens."""
+        resolved = self.manifest.resolve_section_name(section_name)
         try:
             freed = self.manifest.remove_section(section_name)
             return json.dumps({
-                "forgotten": section_name,
+                "forgotten": resolved or section_name,
                 "freed_tokens": freed,
                 "budget_remaining": self.manifest.get_remaining_tokens(),
             })
         except ValueError as e:
-            return json.dumps({"error": str(e)})
+            return json.dumps({
+                "error": str(e),
+                "available_sections": list(self.manifest.sections.keys()),
+            })
 
     def pin(self, memory_id: str) -> str:
         """Pin a memory entry for persistence across invocations."""
@@ -1038,21 +1109,25 @@ class ContextTools:
         if not self.summarize_fn:
             return json.dumps({"error": "Summarization not available (no LLM configured)."})
 
-        section = self.manifest.sections.get(section_name)
+        key = self.manifest.resolve_section_name(section_name)
+        section = self.manifest.sections.get(key) if key else None
         if not section:
-            return json.dumps({"error": f"Section '{section_name}' not found."})
+            return json.dumps({
+                "error": f"Section '{section_name}' not found.",
+                "available_sections": list(self.manifest.sections.keys()),
+            })
         if not section["forgettable"]:
-            return json.dumps({"error": f"Section '{section_name}' is protected."})
+            return json.dumps({"error": f"Section '{key}' is protected."})
 
         original_content = section["content"]
         if not original_content or not original_content.strip():
-            return json.dumps({"error": f"Section '{section_name}' is empty."})
+            return json.dumps({"error": f"Section '{key}' is empty."})
 
         try:
             summary = self.summarize_fn(original_content)
-            freed = self.manifest.replace_section(section_name, summary)
+            freed = self.manifest.replace_section(key, summary)
             return json.dumps({
-                "summarized": section_name,
+                "summarized": key,
                 "freed_tokens": freed,
                 "budget_remaining": self.manifest.get_remaining_tokens(),
             })

@@ -448,8 +448,14 @@ system_prompt: |
 
   forget(section_name):
     Drop a context section to free tokens. Returns freed token count.
-    Forgettable: project_state, message_history, retrieved_memories
-    NOT forgettable: unread_messages, pinned_memories, goal_context
+    section_name accepts the exact title from the "## Context manifest" index
+    OR a short handle. Forgettable sections (title — handle):
+      - "Current focus + Project state" — project_state
+      - "Recent messages" — message_history
+      - "Retrieved memories" — retrieved_memories
+    PROTECTED (cannot be forgotten): "New messages from Jason" (unread_messages),
+    "Pinned memories" (pinned_memories), "Goal context" (goal_context).
+    If a name doesn't resolve, the error returns available_sections — pick from it.
     Usage: action='forget', section_name='project_state'
 
   pin(memory_id):
