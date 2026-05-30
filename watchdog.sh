@@ -62,7 +62,12 @@ WATCHDOG_INTERVAL="${WATCHDOG_INTERVAL:-120}"
 CRASH_THRESHOLD="${WATCHDOG_CRASH_THRESHOLD:-3}"
 BOOT_GRACE="${WATCHDOG_BOOT_GRACE:-180}"
 WATCHDOG_HEARTBEAT_TIMEOUT="${WATCHDOG_HEARTBEAT_TIMEOUT:-900}"
-LEVIATHAN_DIR="${LEVIATHAN_DIR:-$HOME/leviathan_v2.3}"
+# Resolve the agent dir the same way run_cognitive.sh resolves its launcher:
+# prefer an explicit LEVIATHAN_DIR, else the Slurm submit dir (where
+# `sbatch watchdog.sh` was run from = the checkout), else the legacy default.
+# Hard-defaulting to ~/leviathan_v2.3 made the watchdog look for the pipeline
+# (and its DB) in the wrong place when the checkout lives elsewhere.
+LEVIATHAN_DIR="${LEVIATHAN_DIR:-${SLURM_SUBMIT_DIR:-$HOME/leviathan_v2.3}}"
 STABLE_DIR="${LEVIATHAN_STABLE_DIR:-$HOME/leviathan_stable}"
 QUARANTINE_DIR="${LEVIATHAN_QUARANTINE_DIR:-$HOME/leviathan_quarantine}"
 SLURM_SCRIPT="${LEVIATHAN_SLURM_SCRIPT:-run_cognitive.sh}"
