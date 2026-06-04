@@ -491,15 +491,10 @@ def _handle_switch_project(output, db, matrix, worker_runner, reviewer_runner, l
         
         # Activate target project
         db.update_task_status(target_id, "active")
-        
-        reason = output.reason or "Switching projects"
-        msg = f"🔄 {reason} → {target_id}"
-        # Use deduplication
-        if _send_system_notification(matrix, db, msg):
-            return HandlerResult.SWITCHED
-        else:
-            # Message was suppressed but switch still happened
-            return HandlerResult.SWITCHED
+
+        # Project switches are silent — Jason found these notifications noise
+        # (Locutus Phase 1 follow-up). The switch still happens; no ping.
+        return HandlerResult.SWITCHED
     except Exception as e:
         print(f"⚠️  Failed to switch project: {e}")
         return HandlerResult.NO_ACTION
@@ -570,21 +565,17 @@ def _handle_restart_system(output, db, matrix, worker_runner, reviewer_runner, l
     """Handle restart_system mode - save restart request and notify Jason."""
     reason = output.restart_reason or "System restart requested"
     
-    # Save [RESTART_REQUEST] prefixed message to DB
+    # Save [RESTART_REQUEST] prefixed message to DB — this internal signal
+    # drives the actual restart; it is not a Jason-facing notification.
     restart_msg = f"[RESTART_REQUEST] {reason}"
     try:
         db.save_message("system", restart_msg)
     except Exception as e:
         print(f"⚠️  Failed to save restart request: {e}")
-    
-    # Notify Jason - use deduplication for the notification
-    notification_msg = f"🔄 {reason}"
-    if not _is_duplicate_message(db, notification_msg):
-        safe_matrix_send(matrix, notification_msg)
-    else:
-        print(f"[DEDUP] Suppressed duplicate restart notification: {notification_msg[:100]}...")
-    
-    return HandlerResult.SENT_MESSAGE
+
+    # No Jason ping for restarts — he only wants to know if the system has gone
+    # down entirely (the crash-shutdown alert), not routine restarts.
+    return HandlerResult.NO_ACTION
 
 
 def _resolve_tasks(task_ids: list[str], db: MiniDatabase):
