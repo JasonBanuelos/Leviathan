@@ -172,17 +172,14 @@ def _send_system_notification(matrix, db: MiniDatabase, msg: str) -> bool:
     if _is_duplicate_message(db, msg):
         print(f"[DEDUP] Suppressed duplicate message: {msg[:100]}...")
         return False
-    
-    # Send the message
-    safe_matrix_send(matrix, msg)
-    
-    # Save to database
-    try:
-        db.save_message("system", msg)
-    except Exception:
-        pass
-    
-    return True
+
+    # Route through Locutus's send door (LOCUTUS_SPEC Phase 1): sends now if the
+    # door is open, else stashes into the living draft for delivery when quiet
+    # hours end. deliver() owns the save_message on actual send. A held message
+    # still counts as handled (True) — it is not a duplicate to re-emit.
+    import locutus
+    result = locutus.deliver(db, matrix, msg, urgency="routine")
+    return bool(result.get("ok"))
 
 
 # =====================================================================
@@ -265,13 +262,12 @@ def _handle_needs_human(output, db, matrix, worker_runner, reviewer_runner, load
                 print(f"⚠️  Failed to update task status: {e}")
         return HandlerResult.SENT_MESSAGE
     
-    safe_matrix_send(matrix, msg)
-    
-    try:
-        db.save_message("system", f"[NEEDS_HUMAN] {output.message_to_jason}")
-    except Exception as e:
-        print(f"⚠️  Failed to save message: {e}")
-    
+    # Route through Locutus's send door. A "blocked, need you" note is routine,
+    # not fire — it can wait until morning rather than waking Jason (LOCUTUS_SPEC
+    # §3). deliver() owns the save on actual send.
+    import locutus
+    locutus.deliver(db, matrix, msg, urgency="routine")
+
     if active_root:
         try:
             db.update_task_status(active_root["id"], "awaiting_human")

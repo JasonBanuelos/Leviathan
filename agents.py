@@ -153,6 +153,7 @@ class BrainstormerAction(BaseModel):
         "read_jason_message",
         "set_jason_timezone",
         "get_current_time",
+        "set_availability",
         "set_goal",
         "add_goal_edge",
         "set_decomposition_status",
@@ -217,6 +218,15 @@ class BrainstormerAction(BaseModel):
         "Must be a full IANA name like 'America/Los_Angeles', 'Asia/Tokyo', or "
         "'Europe/London' — abbreviations ('PST') and place names ('California') "
         "are rejected. After it succeeds, confirm back via matrix_send."
+    )
+    availability: Optional[str] = Field(
+        default=None,
+        description="Jason's availability (action='set_availability'): "
+        "'unavailable' when he says he's going to bed / will be away (routine "
+        "messages are then held until morning), 'available' when he says he's "
+        "back or up late and wants to keep talking (opens the send door through "
+        "quiet hours), or 'default' to clear an override. Only call this when "
+        "Jason actually signals it — never inferred silently."
     )
 
     # --- Structural-mode mutation fields (§19 item 2 piece 2) ---
@@ -1159,6 +1169,16 @@ class AgentRunner:
             if "get_current_time" in tools:
                 return tools["get_current_time"]()
             return '{"error": "No get_current_time tool available"}'
+
+        elif action == "set_availability":
+            state = (parsed.availability or "").strip()
+            print(f"      [SetAvailability] {state}")
+            if not state:
+                return ('{"error": "set_availability requires availability '
+                        "('available', 'unavailable', or 'default')\"}")
+            if "set_availability" in tools:
+                return tools["set_availability"](state)
+            return '{"error": "No set_availability tool available"}'
 
         # --- Structural-mode mutation tools (§19 item 2 piece 2) ---
         # Each requires the tool to be installed by the runner; absent-tool

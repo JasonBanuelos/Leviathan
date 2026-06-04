@@ -74,7 +74,7 @@ report authoring — staged across §5.
   schedules nothing. It answers only: *may a routine message go out right now?*
   The draft waits behind it in Locutus-land. The existing 5-second idle poll is
   the clock — no scheduler.
-- **Quiet hours = 20:00–08:00 in Jason's timezone**, plus explicit voice-set DND.
+- **Quiet hours = 20:00–09:00 in Jason's timezone**, plus explicit voice-set DND.
   Explicit beats inferred. Fire bypasses both.
 - **Commit pressure prevents the mirror failure (perpetual revision → never
   sending).** When the door opens, the *current* draft is sent, not re-revised.
@@ -110,7 +110,7 @@ Jason-notes), different task framing:
 ### 4.3 The door
 `door_open(db, now) -> bool`:
 - `now_local` via `timeutil.to_local(now, db.get_jason_timezone())`.
-- Closed if `20:00 <= local_time < 08:00` (quiet hours).
+- Closed if `20:00 <= local_time < 09:00` (quiet hours).
 - Closed if `do_not_disturb_until` is set and in the future.
 - A `fire`-tagged draft bypasses both → sends immediately.
 
@@ -176,11 +176,11 @@ front-of-house seat, not the planner.
 1. **Phase 1 — outbound voice + the door (the relaunch-blocker fix).**
    Remove the brainstormer's direct `matrix_send`; add `surface_to_jason`;
    `locutus_outbound()` maintaining one living draft; the door (quiet hours
-   20:00–08:00 + voice-set DND + fire bypass); deterministic commit on door-open
+   20:00–09:00 + voice-set DND + fire bypass); deterministic commit on door-open
    and on Jason-reply; `outbound_drafts` table + DND `system_state` keys +
    `set_availability` tool. **This alone kills the 2am-blast symptom; relaunch on
    it.** *Smoke test:* a flagged routine update at 02:00 local does not send,
-   commits at 08:00; a `fire` sends immediately; a second flag before commit
+   commits at 09:00; a `fire` sends immediately; a second flag before commit
    *revises* the draft rather than queuing a second message; Jason messaging at
    01:00 commits the pending draft and resets DND.
 2. **Phase 2 — inbound voice.** `locutus_inbound()` replaces `classify_and_route`:
@@ -221,5 +221,74 @@ front-of-house seat, not the planner.
 
 ## 8. Progress log
 
-*(empty — parts shipped here as they land, in the MESSAGE_TIMING_SPEC §7 style:
-what landed, files touched, design notes / accepted tradeoffs, verification.)*
+### Phase 1 — outbound voice + the door ✅ (shipped 2026-06-04, branch `claude/leviathan-essentials-brainstorm-09ab9`)
+
+The relaunch-blocker fix. Kills the bad-timing message blast: every conversational
+send now passes through Locutus's door and is held into one living draft during
+quiet hours, delivered together in the morning (or the moment Jason messages).
+
+**Implementation note — chokepoint, not schema surgery.** The spec's §3 framing
+(remove `matrix_send` from the brainstormer, add a `surface_to_jason` payload)
+turned out heavier than needed for Phase 1, and would have missed sends: there are
+*two* Jason-facing channels — the explore-phase `matrix_send` tool *and*
+decide-phase fields (`conversational_reply`/`message_to_jason`/project-complete),
+all funneling through `safe_matrix_send`. So Phase 1 puts the door at the **send
+chokepoint** instead: the brainstormer keeps its `matrix_send` tool, but every
+conversational send routes through `locutus.deliver()`, which sends-now-or-stashes.
+This catches all paths with no schema change and is lower-risk for relaunch. The
+full `surface_to_jason` + Locutus-cognition restructure (where Locutus *composes*
+the voice) remains the Phase 2+ vision; the structural no-blast guarantee holds at
+the chokepoint rather than at the schema.
+
+**What landed:**
+- **`locutus.py`** (new) — `door_open` (quiet hours 20:00–09:00 + DND/available
+  overrides, holds-on-error so a bug can't blast), `deliver` (send-now-or-stash,
+  flushes the held draft alongside an open-door send), `commit_pending` (flush on
+  door-open or `force=True`), `make_set_availability_tool`. Depends only on
+  `timeutil` + the passed `db`/`matrix` — no cycles.
+- **`timeutil.py`** — `in_quiet_hours(local, start, end)` (across-midnight wrap)
+  and `next_local_hour(now, tz, hour)` (auto-expiring availability windows).
+- **`db.py`** — `outbound_drafts` table (slot-keyed, `routine` in Phase 1);
+  `get/append/clear_pending_draft`; DND/available accessors over `system_state`
+  (`get/set_dnd_until`, `get/set_available_until`, `clear_availability`,
+  `_set/_get_system_state`).
+- **`run_cognitive.py`** — `import locutus`; explore-phase `_matrix_send_tool`
+  routes through `deliver`; `set_availability` registered in the brainstormer
+  tools dict; per-iteration `commit_pending(force=bool(new_msgs))` right after the
+  Matrix poll (force when Jason just messaged → he's available).
+- **`handler.py`** — `_send_system_notification` and `_handle_needs_human` route
+  through `deliver` (`needs_human` is routine, not fire — can wait till morning).
+- **`agents.py`** — `set_availability` added to the action enum + `availability`
+  field + dispatch branch (mirrors `set_jason_timezone`).
+- **`prompts/brainstormer.yaml`** — new "TALKING TO JASON" section (send-door
+  behavior, `set_availability` triggers, and the salience filter: don't surface
+  technical questions — scout/decide instead; "proceeding with X unless you
+  object"); dead "notification cadence is governed elsewhere" line repointed at
+  the door; `set_availability` added to the explore summary + tools manifest.
+
+**Design notes / accepted tradeoffs:**
+- **Fire is plumbed but unused.** No current call site emits `fire`, so during
+  quiet hours *nothing* reaches Jason until 09:00 — the conservative default he
+  asked for. A genuine-emergency fire path can be wired later.
+- **Door coverage is the conversational core**, not literally every send.
+  Operational sends (startup banner, restart/walltime notices on
+  `run_cognitive.py`'s own `safe_matrix_send`) and the lower-frequency
+  switch_project/set_goal confirm-backs in `handler.py` still send directly. Same
+  one-line `deliver` pattern extends to them; deferred to keep the restart-critical
+  path untouched for relaunch.
+- **DND/available auto-expire at the next 9am** so a stuck override self-heals.
+  `available` overrides quiet hours; `unavailable` shuts the door early.
+- A held draft is **not** saved to `messages` until actually sent, so
+  `since_last_reply_to_jason` and dedup stay correct.
+
+**Verification:** `test_locutus.py` 21/21 (quiet-hours wrap; door open/closed +
+DND/available overrides; deliver stash-vs-send; fire flush; forced + door-gated
+commit; the availability tool). `brainstormer.yaml` loads with all markers and the
+dead line gone; 4/4 prompt-loader reload tests pass; `py_compile` clean on all six
+modified modules. **Not import-tested here:** `agents.py`/`handler.py` need
+`pydantic`, absent in this sandbox — validated by `py_compile` + 1:1 mirroring of
+the proven `set_jason_timezone` wiring; confirm on the deployment host before
+relaunch.
+
+*(Phases 2–4 — inbound voice, report authoring, people-model + confidence — land
+here as they ship.)*

@@ -43,6 +43,7 @@ from promotion import PromotionLedger, restart_watchdog, _role_for_target
 from matrix_client import SimpleMatrixClient, MockMatrixClient
 from context import ContextBuilder, ContextManifest, ContextTools
 from consolidation import ConsolidationEngine
+import locutus
 
 # =====================================================================
 # Configuration
@@ -432,6 +433,7 @@ def main():
                 "read_jason_message": _make_read_jason_tool(db),
                 "set_jason_timezone": _make_set_timezone_tool(db),
                 "get_current_time": _make_get_current_time_tool(db),
+                "set_availability": locutus.make_set_availability_tool(db),
             },
             stream=True,
             heartbeat_callback=_agent_heartbeat,
@@ -656,6 +658,15 @@ def main():
             except Exception as e:
                 print(f"⚠️  Matrix poll failed: {type(e).__name__}: {e}")
                 new_msgs = []
+
+            # Locutus: flush any held draft (LOCUTUS_SPEC Phase 1). A new message
+            # from Jason means he's available now → force-commit. Otherwise commit
+            # only if the send door is open — this is what delivers a draft held
+            # overnight once quiet hours end, caught within one ~5s poll.
+            try:
+                locutus.commit_pending(db, matrix, force=bool(new_msgs))
+            except Exception as e:
+                print(f"⚠️  Locutus commit failed: {type(e).__name__}: {e}")
 
             if not agents_available:
                 time.sleep(IDLE_POLL_INTERVAL)
@@ -1826,14 +1837,17 @@ def _make_get_current_time_tool(db):
 
 
 def _matrix_send_tool(matrix, db, msg: str) -> str:
-    """Matrix send tool for brainstormer's explore phase."""
+    """Matrix send tool for brainstormer's explore phase.
+
+    Routes through Locutus's send door (LOCUTUS_SPEC Phase 1): sends now if the
+    door is open, else stashes into the living draft for delivery when quiet
+    hours end. A held message is not a failure — the result says so.
+    """
     import json
     if not msg or not msg.strip():
         return json.dumps({"error": "Empty message."})
     try:
-        safe_matrix_send(matrix, msg)
-        db.save_message("system", msg)
-        return json.dumps({"sent": True})
+        return json.dumps(locutus.deliver(db, matrix, msg, urgency="routine"))
     except Exception as e:
         return json.dumps({"error": str(e)})
 

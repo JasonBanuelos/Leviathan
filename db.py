@@ -239,6 +239,19 @@ class MiniDatabase:
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
 
+        -- Locutus outbound drafts (LOCUTUS_SPEC §4.8). The single living draft
+        -- that accumulates Jason-facing content while the send door is shut
+        -- (quiet hours / DND), flushed when the door next opens. Keyed by slot
+        -- so a future 'fire' lane can coexist; Phase 1 uses only 'routine'.
+        CREATE TABLE IF NOT EXISTS outbound_drafts (
+            slot TEXT PRIMARY KEY,
+            content TEXT NOT NULL DEFAULT '',
+            urgency TEXT DEFAULT 'routine',
+            refs TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+
         -- =================================================================
         -- TASKS (existing, extended)
         -- =================================================================
@@ -1898,6 +1911,106 @@ class MiniDatabase:
             )
             conn.commit()
         return True
+
+    # =====================================================================
+    # LOCUTUS — outbound voice state (LOCUTUS_SPEC Phase 1)
+    # =====================================================================
+    # The send door (quiet hours / DND) and the single living draft. Availability
+    # overrides live in system_state and auto-expire (stored as UTC timestamp
+    # strings); the draft lives in outbound_drafts (slot='routine' in Phase 1).
+
+    def _set_system_state(self, key: str, value) -> None:
+        """UPSERT a system_state row (None value clears the key)."""
+        with self._get_connection() as conn:
+            if value is None:
+                conn.execute("DELETE FROM system_state WHERE key = ?", (key,))
+            else:
+                conn.execute(
+                    """INSERT INTO system_state (key, value, updated_at)
+                       VALUES (?, ?, CURRENT_TIMESTAMP)
+                       ON CONFLICT(key) DO UPDATE SET
+                         value = excluded.value,
+                         updated_at = CURRENT_TIMESTAMP""",
+                    (key, str(value)),
+                )
+            conn.commit()
+
+    def _get_system_state(self, key: str):
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                "SELECT value FROM system_state WHERE key = ?", (key,)
+            )
+            row = cur.fetchone()
+        return row["value"] if row else None
+
+    def set_dnd_until(self, ts) -> None:
+        """Suppress routine sends until ``ts`` (UTC timestamp string). Clears
+        any opposing 'available' override so the two never both apply."""
+        self._set_system_state("locutus_dnd_until", ts)
+        self._set_system_state("locutus_available_until", None)
+
+    def get_dnd_until(self):
+        return self._get_system_state("locutus_dnd_until")
+
+    def set_available_until(self, ts) -> None:
+        """Force the door open (override quiet hours) until ``ts``. Clears any
+        opposing DND so the two never both apply."""
+        self._set_system_state("locutus_available_until", ts)
+        self._set_system_state("locutus_dnd_until", None)
+
+    def get_available_until(self):
+        return self._get_system_state("locutus_available_until")
+
+    def clear_availability(self) -> None:
+        self._set_system_state("locutus_dnd_until", None)
+        self._set_system_state("locutus_available_until", None)
+
+    def get_pending_draft(self, slot: str = "routine"):
+        """Return the held draft content for ``slot``, or None if empty."""
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                "SELECT content FROM outbound_drafts WHERE slot = ?", (slot,)
+            )
+            row = cur.fetchone()
+        if not row:
+            return None
+        content = row["content"]
+        return content if content and content.strip() else None
+
+    def append_pending_draft(self, text: str, slot: str = "routine",
+                             separator: str = "\n\n") -> None:
+        """Append ``text`` to the held draft (creating it if absent). This is
+        the living-draft accumulation: things said while the door is shut merge
+        into one message rather than queuing separately."""
+        if not text or not text.strip():
+            return
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                "SELECT content FROM outbound_drafts WHERE slot = ?", (slot,)
+            )
+            row = cur.fetchone()
+            if row and row["content"] and row["content"].strip():
+                new_content = row["content"] + separator + text
+                conn.execute(
+                    "UPDATE outbound_drafts SET content = ?, "
+                    "updated_at = CURRENT_TIMESTAMP WHERE slot = ?",
+                    (new_content, slot),
+                )
+            else:
+                conn.execute(
+                    """INSERT INTO outbound_drafts (slot, content)
+                       VALUES (?, ?)
+                       ON CONFLICT(slot) DO UPDATE SET
+                         content = excluded.content,
+                         updated_at = CURRENT_TIMESTAMP""",
+                    (slot, text),
+                )
+            conn.commit()
+
+    def clear_pending_draft(self, slot: str = "routine") -> None:
+        with self._get_connection() as conn:
+            conn.execute("DELETE FROM outbound_drafts WHERE slot = ?", (slot,))
+            conn.commit()
 
     # =====================================================================
     # DRIFT-FLAG STATE (Stage 1 §1g item 5)

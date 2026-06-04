@@ -131,6 +131,39 @@ def humanize_age(delta: timedelta, when_local=None) -> str:
     return "{}d ago".format(days)
 
 
+def in_quiet_hours(local_dt: datetime, start_hour: int = 20, end_hour: int = 9) -> bool:
+    """True if ``local_dt`` (an aware local datetime) falls inside the quiet
+    window ``[start_hour, end_hour)``.
+
+    Handles the across-midnight wrap: with the default 20→9, quiet means
+    ``hour >= 20`` OR ``hour < 9``. A non-wrapping window (``start < end``) is
+    the simple in-range check. Used by Locutus's send door (LOCUTUS_SPEC §4.3).
+    """
+    h = local_dt.hour
+    if start_hour == end_hour:
+        return False  # zero-width window: never quiet
+    if start_hour < end_hour:
+        return start_hour <= h < end_hour
+    return h >= start_hour or h < end_hour
+
+
+def next_local_hour(now, tz, hour: int) -> datetime:
+    """Return the next occurrence of ``hour:00`` in ``tz``, as an aware UTC
+    datetime.
+
+    If the target hour today has already passed (or is exactly now), roll to
+    tomorrow. Used to compute auto-expiring availability windows (e.g. "going
+    to bed" → suppress until next 9am local). ``now`` is anything
+    :func:`_parse_ts` accepts; defaults to :func:`now_utc`.
+    """
+    reference = _parse_ts(now) if now is not None else now_utc()
+    local = reference.astimezone(resolve_timezone(tz))
+    target = local.replace(hour=int(hour), minute=0, second=0, microsecond=0)
+    if target <= local:
+        target = target + timedelta(days=1)
+    return target.astimezone(timezone.utc)
+
+
 def humanize_duration(value) -> str:
     """Render a non-directional span: ``'45s'`` / ``'23m'`` / ``'1h 45m'`` /
     ``'2d 3h'``.
