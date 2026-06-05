@@ -41,11 +41,11 @@ from nio import (
 
 
 class _NioSessionNoiseFilter(logging.Filter):
-    """Drop repeating 'No Olm/Megolm session' records from nio's crypto
-    loggers. They fire on every sync while sessions are being
-    established and grow log files without surfacing anything
-    actionable — when a message we actually receive fails to decrypt,
-    the call site below prints its own ``Failed to decrypt message``."""
+    """Deprecated shim — the real filter now lives in nio_log_filter.py, which
+    fixes the import-time-only attachment that let the noise leak (see that
+    module's docstring and briefing §36). Kept only so any external reference
+    does not break; new code should use nio_log_filter.install_nio_log_filter.
+    """
 
     _PATTERNS = (
         "no olm session",
@@ -64,16 +64,7 @@ class _NioSessionNoiseFilter(logging.Filter):
         return not any(p in msg for p in self._PATTERNS)
 
 
-def _install_nio_log_filter():
-    flt = _NioSessionNoiseFilter()
-    # nio's submodules were imported by the `from nio import ...` block
-    # above, so every `nio.*` logger created via
-    # `logging.getLogger(__name__)` already exists in the manager dict.
-    # Attaching at the source logger drops records before they reach any
-    # handler — works regardless of whether logging was configured.
-    for name, lg in list(logging.Logger.manager.loggerDict.items()):
-        if isinstance(lg, logging.Logger) and (name == "nio" or name.startswith("nio.")):
-            lg.addFilter(flt)
+from nio_log_filter import install_nio_log_filter as _install_nio_log_filter
 
 
 _install_nio_log_filter()
@@ -396,7 +387,14 @@ The bot tried to enable encryption automatically but doesn't have sufficient per
         Returns:
             True on successful login and sync.
         """
-        return self._run_async(self._login_async())
+        result = self._run_async(self._login_async())
+        # nio's crypto loggers are created lazily during login/first sync, so
+        # re-attach the noise filter now that they exist (idempotent).
+        try:
+            _install_nio_log_filter()
+        except Exception:
+            pass
+        return result
 
     async def _send_message_async(self, text: str) -> bool:
         """Async message send with encryption."""
