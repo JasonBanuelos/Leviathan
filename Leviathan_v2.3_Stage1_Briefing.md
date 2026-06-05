@@ -6830,3 +6830,162 @@ Parts 2–5 on `claude/leviathan-part-2-bYeLs`, based on the foundation branch
   meant to be tuned against observed behavior.
 - Don't put cycle-elapsed back into the static Work-timing section — it is
   meaningless at build time; that is what `get_current_time` is for.
+
+## 51. Current state — end of session 2026-06-04 (Locutus Phase 1 + olm-noise real fix; relaunch-ready)
+
+A multi-day brainstorm-and-build session that started from Jason's realization
+that the message/work-timing work (§50) had given the system a *sense* of time
+but not *governance* of its outward behavior — it still messaged him in bursts at
+night, after he'd said he was going to bed and without his having replied. That
+seeded a wider "what else, like time, is obvious in hindsight?" sweep, four
+forward specs, and one implemented build (Locutus Phase 1) that is the actual
+relaunch-blocker fix. Work landed on a new branch,
+`claude/leviathan-essentials-brainstorm-09ab9`, which **merged
+`claude/leviathan-part-2-bYeLs` in** (so it carries the full §50 timing work plus
+everything below).
+
+### The framing that organized the session
+
+"Obvious-in-hindsight" gaps come in three flavors: **plumbing** (data exists but
+is stripped before the reasoning layer — time, cost, memory-freshness),
+**practice** (data evaporates and must be created/concentrated — failure memory),
+and **derivative** (data is persisted but never differenced across snapshots —
+the system has no first-order senses; `stuck_iterations` is the lone exception
+that proves the rule). And a separate axis: time/cost/etc. are *inward
+perception*; how the system *paces itself to Jason* is *outward governance*, and
+perception ≠ governance.
+
+### Code shipped this session (branch `claude/leviathan-essentials-brainstorm-09ab9`)
+
+- **Locutus Phase 1 — the outbound send door + living draft (LOCUTUS_SPEC.md).**
+  The relaunch-blocker fix: kills the bad-timing message blast. Implemented as a
+  **chokepoint** at `safe_matrix_send`, not the spec's heavier "remove matrix_send
+  + add surface_to_jason schema" plan — there are *two* Jason-facing channels
+  (the explore-phase `matrix_send` tool and decide-phase
+  `conversational_reply`/`message_to_jason`/project-complete), all funneling
+  through the send helpers, so the chokepoint catches them all with no schema
+  surgery and lower relaunch risk. New `locutus.py`: `door_open` (quiet hours
+  **20:00–09:00** local + DND/available overrides, holds-on-error so a bug can't
+  blast), `deliver` (send-now-or-stash into one living draft, flushing the held
+  draft alongside an open-door send), `commit_pending` (flush on door-open or
+  `force=True`), `make_set_availability_tool`. `timeutil`: `in_quiet_hours`
+  (across-midnight wrap) + `next_local_hour`. `db`: `outbound_drafts` table
+  (slot-keyed) + draft accessors + DND/available `system_state` accessors.
+  `run_cognitive`: explore-tool routes through `deliver`; `set_availability`
+  registered; per-iteration `commit_pending(force=bool(new_msgs))` after the
+  Matrix poll (force-commit when Jason just messaged → he's available; otherwise
+  delivers a held draft within one ~5s poll once the door opens). `handler`:
+  `_send_system_notification` + `needs_human` route through `deliver`. `agents`:
+  `set_availability` action + field + dispatch (mirrors `set_jason_timezone`).
+  `prompts/brainstormer.yaml`: new "TALKING TO JASON" section (send-door
+  behavior, `set_availability` triggers, and the **salience filter** — don't
+  surface technical/implementation questions, scout/recall/web/decide instead;
+  default "proceeding with X unless you object"); dead "notification cadence is
+  governed elsewhere" line repointed at the door.
+- **Notification cleanup.** Switch-project pings removed entirely (noise);
+  restart-request pings removed (Jason only wants to know if the system has gone
+  down *entirely* — the crash-shutdown `💥` alert stays). Both underlying actions
+  (the switch, the `[RESTART_REQUEST]` internal signal) are preserved; only the
+  Jason-facing messages are dropped. The rare operational lifecycle alerts
+  (startup, walltime/SLURM resubmit) stay direct, by Jason's call.
+- **"missing olm session" log noise — actually fixed (briefing §8 / §36 redo).**
+  The §36 fix never worked: it attached the filter only to `nio.*` loggers
+  present at *import* time, but nio's crypto loggers are created lazily at login
+  (after import), and a Filter on a parent logger isn't consulted for records
+  propagated from child loggers — so the noise leaked to `lastResort`/root and
+  into the logs (and §36 admits it was never verified live). New `nio_log_filter.py`
+  attaches the filter at the points every nio record passes through *at emit time*
+  (timing-independent): `lastResort`, root handlers, and each `nio.*` logger + its
+  handlers; re-installed after login. Extracted into a **nio-free module so it is
+  unit-testable without matrix-nio** — the reason §36 shipped unverified.
+
+### Forward specs written this session (parked — NOT implemented, post-launch)
+
+Each in the MESSAGE_TIMING_SPEC house style (numbered, independently-landable
+parts, empty §-progress logs to fill on landing):
+
+- **`COST_SENSE_SPEC.md`** — give the brainstormer a felt API budget.
+  `rate_limiter.snapshot()` is consumed system-side only; the agent that decides
+  to `spawn_scouts`/dispatch workers can't see the ceiling it's built around.
+  Decided: render raw numbers; the asymmetric "spend-into-headroom" posture
+  (system runs at 34% util — under-spending is the failure mode, not over) lives
+  in the prompt.
+- **`MEMORY_FRESHNESS_SPEC.md`** — humanized age on the retrieval surface
+  (`_format_memory_entries`), anchoring `source_timestamp or created_at`; plus a
+  category-aware soft "verify stale technical memory before citing" posture.
+  Finishes the §50 timing work one layer over.
+- **`FAILURE_MEMORY_SPEC.md`** — forcing-function failure capture + a global
+  (non-goal-scoped) traps store. Audit found failure knowledge mostly survives
+  (scratchpad, episode/pattern, FTS-indexed reviewer_verdict) but leaks on four
+  seams clustered on the stuck-goal case; key principle is mechanical guaranteed
+  capture + one discretionary promotion (don't add another zero-call tool).
+- **`LOCUTUS_SPEC.md`** — the full design; Phase 1 shipped (above), Phases 2–4
+  parked (inbound voice replacing `classify_and_route`, report authoring,
+  people-model + confidence-sense).
+
+Also discussed, not yet specced: **confidence-as-first-class-output** (a hard
+dependency for Locutus Phase 2+'s "flag when confident"), and a **cross-cycle /
+delta sense** ("what changed since my last cycle", velocity, provenance — all
+ride the already-stamped-but-unused `main_loop_iteration` / `created_by_cycle_id`
+substrate).
+
+### Decisions this session
+
+- **Locutus is the system's voice, not a separate persona.** Same base model
+  (K2.6) everywhere ⇒ a "role" is just context + tools + objective. The only
+  reason to split it from the brainstormer is **context economics** (the
+  relationship payload — history, drafts, reports, delivery-timing — is large and
+  shares nothing with deep task execution). On a ≥1M-token model you'd collapse
+  them, so **design Locutus to be re-mergeable** (shared substrate, no private
+  state that blocks a merge). Named "Locutus" (Latin "the one who has spoken" /
+  the collective's voice; on-brand ominous-grand).
+- **Living draft, not a parked queue.** One draft that's *revised* as the world
+  changes; batching and unanswered-streak dissolve (only ever one pending thing).
+  Commit pressure: when the door opens the *current* draft is sent, not
+  re-revised forever.
+- **The governor collapses to a one-bit door** (may a routine message go now?);
+  the existing 5s idle poll is the clock — no scheduler.
+- **Fire is plumbed but unused in Phase 1** → during quiet hours *nothing*
+  reaches Jason until 09:00 (the conservative default he asked for).
+- **Async accepted**: brainstormer stays non-interruptible (reads at cycle-top);
+  the "busy coworker who gets back within the hour" model is fine.
+
+### Operational state
+
+- Branch `claude/leviathan-essentials-brainstorm-09ab9` (merged `part-2`):
+  commits for the four specs, Locutus Phase 1, notification cleanup, and the olm
+  fix. No PR opened.
+- **Not yet deployed.** Code changes (`db.py` schema add, `locutus.py`,
+  `run_cognitive.py`, `agents.py`, `handler.py`, `matrix_client.py`) mean a kill +
+  resubmit. `outbound_drafts` auto-creates on boot (CREATE TABLE IF NOT EXISTS).
+- **Verification is offline-only** (sandbox lacks `pydantic`/`nio`): all 39
+  python files `py_compile`-clean; `test_locutus.py` 21/21; `test_nio_log_filter.py`
+  8/8 (incl. the lazy-child-logger regression §36 failed). **Not import-tested
+  here:** `agents.py`/`handler.py`/`run_cognitive.py` — confirm on the host.
+
+### Open items / next session priorities
+
+- **Launch (Jason, on the Slurm host).** Sequence: `git pull` →
+  `python3 -c "import run_cognitive"` + run `test_locutus.py`/`test_nio_log_filter.py`
+  with real deps → short foreground `python3 run_cognitive.py` boot → `sbatch
+  run_cognitive.sh`, confirm healthy in `logs/cognitive-<jobid>.log`, **then**
+  `sbatch watchdog.sh`. Watch for: olm noise gone, and routine messages held
+  after 20:00 local.
+- **Post-launch, the parked specs** in rough priority: Memory-freshness (cheapest,
+  finishes §50), Cost-sense (load-bearing for scouts/workers), Failure-memory,
+  then Locutus Phases 2–4 (+ the confidence-sense it depends on).
+
+### Don't do
+
+- **Don't start the watchdog before the pipeline is confirmed healthy** — it
+  auto-resubmits on death, so a startup bug becomes a silent crash-loop. Boot
+  manually first.
+- Don't widen the olm-noise patterns to bare "olm"/"session" (swallows "Olm
+  account loaded from store"); §36's warning still stands.
+- Don't route the operational lifecycle alerts (startup/walltime/crash-down)
+  through the door — Jason wants health alerts regardless of hour. The door is for
+  *work chatter*.
+- Don't reintroduce a frozen-message queue or unanswered-streak backoff — the
+  living draft makes both unnecessary and is the agreed design.
+- Don't treat the four parked specs as launch blockers; they are post-launch by
+  explicit decision.
