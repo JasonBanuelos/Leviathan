@@ -112,9 +112,9 @@ def classify_and_route(
     
     Returns HandlerResult or None if full brainstormer needed.
     """
-    from agents import HandlerResult, BrainstormerOutput
+    from agents import HandlerResult, BrainstormerOutput, get_model_name
     from handler import handle_brainstormer_output
-    
+
     if not unread_messages:
         return None
     
@@ -135,15 +135,21 @@ Message: \"{latest_msg[:500]}\"
 Classification:"""
 
     try:
-        response = brainstormer.client.chat.completions.create(
-            model=brainstormer.model,
-            messages=[
-                {"role": "system", "content": "You are a message classifier. Respond with exactly one word."},
-                {"role": "user", "content": classification_prompt},
-            ],
-            temperature=0.1,
-            max_tokens=10,
-        )
+        # One-word routing decision: runs on the classifier role's model
+        # (default Kimi-K2.6-non-thinking — no reasoning pass, so the
+        # fast-path is actually fast; override via MINI_VT_MODEL_CLASSIFIER).
+        # request_slot paces the call and holds an in-flight slot like every
+        # other LLM call — this site previously bypassed the limiter.
+        with get_rate_limiter().request_slot(label="classifier"):
+            response = brainstormer.client.chat.completions.create(
+                model=get_model_name("classifier"),
+                messages=[
+                    {"role": "system", "content": "You are a message classifier. Respond with exactly one word."},
+                    {"role": "user", "content": classification_prompt},
+                ],
+                temperature=0.1,
+                max_tokens=10,
+            )
         content = response.choices[0].message.content
         if content is None:
             return None
@@ -439,11 +445,12 @@ def main():
             heartbeat_callback=_agent_heartbeat,
         )
         # Knowledge-scout dispatch (Stage 1 sub-stage 1e). Installed after
-        # construction so the factory can pass the brainstormer's client +
-        # model through to each scout (shared client = thread-safe httpx,
-        # one connection pool for the fanout). Available in both task-
-        # planning and structural cycles — the addendum and base prompt
-        # both reference spawn_scouts in their tool manifests.
+        # construction so the factory can pass the brainstormer's client
+        # through to each scout (shared client = thread-safe httpx, one
+        # connection pool for the fanout; each scout resolves its own role
+        # model). Available in both task-planning and structural cycles —
+        # the addendum and base prompt both reference spawn_scouts in their
+        # tool manifests.
         brainstormer.tools["spawn_scouts"] = _make_spawn_scouts_tool(
             loader=loader,
             readonly_adapter=readonly_adapter,
@@ -1022,16 +1029,21 @@ def _run_brainstormer_cycle(
     # --- Set up context tools ---
     def _summarize_fn(content):
         """LLM-based summarization for summarize_and_replace tool."""
+        from agents import get_model_name
         prompt = loader.assemble_summarization_prompt(content)
         try:
-            response = brainstormer.client.chat.completions.create(
-                model=brainstormer.model,
-                messages=[
-                    {"role": "system", "content": "You are a concise summarizer."},
-                    {"role": "user", "content": prompt},
-                ],
-                temperature=0.1,
-            )
+            # Base model, not brainstormer.model — summarization doesn't
+            # need the brainstormer's thinking-high budget. Paced + slot-held
+            # like every other LLM call (previously bypassed the limiter).
+            with get_rate_limiter().request_slot(label="summarizer"):
+                response = brainstormer.client.chat.completions.create(
+                    model=get_model_name(),
+                    messages=[
+                        {"role": "system", "content": "You are a concise summarizer."},
+                        {"role": "user", "content": prompt},
+                    ],
+                    temperature=0.1,
+                )
             return response.choices[0].message.content
         except Exception as e:
             raise RuntimeError(f"Summarization failed: {e}")
@@ -1924,12 +1936,16 @@ def _make_spawn_scouts_tool(loader, readonly_adapter, db, parent_brainstormer, h
     import json
 
     parent_client = parent_brainstormer.client
-    parent_model = parent_brainstormer.model
     scout_recall = _make_scout_recall_tool(db)
     scout_db_query = _make_db_query_tool(db)
 
     def _run_one_scout(question: str):
         from agents import AgentRunner
+        # Client is shared with the parent (thread-safe httpx, one connection
+        # pool for the fanout). Model is NOT inherited from the parent — the
+        # brainstormer defaults to thinking-high, which a 3-5 step scoped
+        # question doesn't need; scouts resolve their own role model (base
+        # K2.6 by default, override via MINI_VT_MODEL_KNOWLEDGE_SCOUT).
         scout = AgentRunner(
             role="knowledge_scout",
             prompt_loader=loader,
@@ -1939,7 +1955,6 @@ def _make_spawn_scouts_tool(loader, readonly_adapter, db, parent_brainstormer, h
                 "recall": scout_recall,
             },
             client=parent_client,
-            model=parent_model,
             stream=True,
             heartbeat_callback=heartbeat_callback,
         )

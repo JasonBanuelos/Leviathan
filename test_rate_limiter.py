@@ -8,6 +8,7 @@ lock safety. Exit code 0 = all pass.
 
 import sys
 import threading
+import time
 
 from rate_limiter import RateLimiter
 
@@ -103,6 +104,63 @@ def test_paced_30_step_cycle_stays_under_30_per_min():
     )
     assert snap["total_calls"] == 30
     assert snap["total_wait_s"] > 0, "a 30-call burst at 1.5s/call must pace"
+
+
+def test_request_slot_enforces_max_concurrent():
+    """The ARC max-concurrent-requests ceiling (10 per user; 2 here for the
+    test): at no point may more than max_concurrent requests be in flight,
+    no matter how many threads want one."""
+    rl = RateLimiter(burst_limit=10_000, burst_window=60.0, safety_margin=0,
+                     max_concurrent=2)
+    hold = threading.Event()
+    lock = threading.Lock()
+    active = [0]
+    max_seen = [0]
+
+    def worker():
+        with rl.request_slot("t"):
+            with lock:
+                active[0] += 1
+                max_seen[0] = max(max_seen[0], active[0])
+            hold.wait(2.0)
+            with lock:
+                active[0] -= 1
+
+    threads = [threading.Thread(target=worker) for _ in range(5)]
+    for t in threads:
+        t.start()
+    time.sleep(0.3)                      # two enter and park; three block
+    assert rl.snapshot()["in_flight"] == 2, "exactly max_concurrent in flight"
+    hold.set()
+    for t in threads:
+        t.join()
+    assert max_seen[0] <= 2, f"in-flight peaked at {max_seen[0]}, cap is 2"
+    assert rl.snapshot()["in_flight"] == 0, "all slots released"
+    assert rl.total_calls == 5, "every thread eventually got through"
+
+
+def test_request_slot_releases_on_exception():
+    rl = RateLimiter(burst_limit=10_000, burst_window=60.0, safety_margin=0,
+                     max_concurrent=1)
+    try:
+        with rl.request_slot("x"):
+            raise ValueError("boom")
+    except ValueError:
+        pass
+    assert rl.snapshot()["in_flight"] == 0, "slot must release on exception"
+    with rl.request_slot("y"):             # must not deadlock
+        assert rl.snapshot()["in_flight"] == 1
+
+
+def test_fanout_allowance_bounded_by_free_slots():
+    """Fanout sizing reserves one slot for the parent/other roles and never
+    hands out more children than free in-flight slots."""
+    rl = RateLimiter(burst_limit=100, burst_window=60.0, safety_margin=0,
+                     max_concurrent=4)
+    assert rl.fanout_allowance(1, 10) == 3        # 4 slots - 0 in flight - 1 reserve
+    with rl.request_slot("a"), rl.request_slot("b"):
+        assert rl.fanout_allowance(1, 10) == 1    # 4 - 2 - 1
+    assert rl.fanout_allowance(0, 10) == 3        # unknown cost -> slots bound
 
 
 def test_thread_safety_count_integrity():

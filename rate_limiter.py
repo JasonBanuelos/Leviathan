@@ -33,6 +33,7 @@ import os
 import threading
 import time
 from collections import deque
+from contextlib import contextmanager
 
 
 def _env_int(name: str, default: int) -> int:
@@ -64,6 +65,7 @@ class RateLimiter:
         burst_window: float | None = None,
         hourly_limit: int | None = None,
         safety_margin: int | None = None,
+        max_concurrent: int | None = None,
         sleeper=time.sleep,
         clock=time.monotonic,
     ):
@@ -84,6 +86,16 @@ class RateLimiter:
             safety_margin if safety_margin is not None
             else _env_int("LEVIATHAN_RATE_SAFETY_MARGIN", 2)
         )
+        # ARC caps in-flight requests at 10 per user (docs, 2026-06). A
+        # request is in-flight for its full duration — including stream
+        # consumption — so this is a separate axis from the per-minute
+        # request-start pacing above. Enforced by request_slot().
+        self.max_concurrent = (
+            max_concurrent if max_concurrent is not None
+            else _env_int("LEVIATHAN_MAX_CONCURRENT", 10)
+        )
+        self._slots = threading.Semaphore(self.max_concurrent)
+        self._in_flight = 0
         self._sleep = sleeper
         self._clock = clock
         self._times: deque[float] = deque()  # monotonic ts, ascending, pruned 1h
@@ -139,20 +151,49 @@ class RateLimiter:
             self._sleep(sleep_for)
             waited += sleep_for
 
+    @contextmanager
+    def request_slot(self, label: str = ""):
+        """Hold an in-flight slot for the duration of one API request, with
+        burst pacing on entry. Wrap the WHOLE request — for streaming calls
+        that includes consuming the stream, since the request stays in-flight
+        server-side until the last chunk. This is what enforces ARC's
+        max-concurrent-requests ceiling (10); acquire() alone only paces
+        request *starts*."""
+        if not self._slots.acquire(blocking=False):
+            print(
+                f"      [RateLimit] {label or 'call'}: "
+                f"{self.max_concurrent} requests in flight — waiting for a slot"
+            )
+            self._slots.acquire()
+        with self._lock:
+            self._in_flight += 1
+        try:
+            self.acquire(label=label)
+            yield
+        finally:
+            with self._lock:
+                self._in_flight -= 1
+            self._slots.release()
+
     def fanout_allowance(self, expected_calls_per_child: int, desired: int) -> int:
         """How many children (scouts/workers) may be dispatched right now
-        without exceeding the burst budget. The shared gate for spawn_scouts and
-        parallel worker dispatch (briefing §5.7/§5.8). Does not reserve the
-        budget — callers acquire() per child as those calls actually fire."""
+        without exceeding the burst budget or the in-flight ceiling. The shared
+        gate for spawn_scouts and parallel worker dispatch (briefing §5.7/§5.8).
+        Advisory sizing only — it does not reserve budget; per-call
+        request_slot()/acquire() provide the hard guarantee as calls fire."""
         if desired <= 0:
             return 0
-        if expected_calls_per_child <= 0:
-            return desired
         with self._lock:
             now = self._clock()
             self._prune(now)
             remaining = max(0, self.effective_burst - self._recent(now))
-        return max(0, min(desired, remaining // expected_calls_per_child))
+            # Leave one in-flight slot free for the parent / other roles so a
+            # full fanout cannot starve the rest of the pipeline.
+            free_slots = max(0, self.max_concurrent - self._in_flight - 1)
+        if expected_calls_per_child <= 0:
+            return min(desired, free_slots)
+        return max(0, min(desired, free_slots,
+                          remaining // expected_calls_per_child))
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -164,6 +205,8 @@ class RateLimiter:
                 "burst_limit": self.burst_limit,
                 "effective_burst": self.effective_burst,
                 "hourly_limit": self.hourly_limit,
+                "in_flight": self._in_flight,
+                "max_concurrent": self.max_concurrent,
                 "total_calls": self.total_calls,
                 "total_wait_s": round(self.total_wait, 1),
             }

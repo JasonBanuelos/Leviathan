@@ -302,6 +302,17 @@ under K2.6 without the changes in this sub-stage.
 
 Items 1-5 SHIPPED (this branch); items 6-8 DEFERRED.
 
+> **UPDATE 2026-06-11 (§52): the latency premise above is stale.** ARC's
+> K2.6 serving got dramatically faster after this sub-stage was written —
+> per Jason, calls now complete in under a minute even with heavy
+> reasoning-token streams. Consequences: the 12-step budget (item 2) and
+> the 105-min walltime buffer (item 3) are tuned against a constraint
+> that no longer exists and can likely relax once post-launch logs
+> confirm the new per-call times; streaming (item 1) stays — it is now
+> load-bearing for the 8K non-streaming token cap (§9), not just
+> timeouts. Item 7 (per-role model selection) SHIPPED in §52: ARC now
+> serves multiple models and pre-configured thinking-budget variants.
+
 1. **Streaming default for live agents.** AgentRunner has a `stream`
    kwarg; brainstormer/worker/reviewer all instantiate with
    `stream=True`. Stream keeps the proxy connection alive even
@@ -712,8 +723,15 @@ These bind every parallel primitive. Non-negotiable.
 | Sustained ceiling | 16.7 req/min = 1,000/hr |
 | Burst ceiling | 30 req/min |
 | 3-hour ceiling | 3,000/3h |
+| Max concurrent requests | 10 (ARC docs, added by 2026-06; enforced by `rate_limiter.request_slot`) |
+| Max tokens per non-streaming request | 8,000 (ARC docs, added by 2026-06; streaming requests exempt — all live roles stream) |
 | Parallel speedup hard cap | 2.9x over serial |
 | Input-output token ratio | ~67:1 |
+
+The two 2026-06 rows make streaming-by-default load-bearing for correctness
+(a long non-streaming response would be truncated at 8K tokens) and put a hard
+ceiling on combined in-flight calls (scout fanout + future 1f workers + the
+brainstormer's own call share the 10 slots). See §52.
 
 
 ---
@@ -1223,6 +1241,12 @@ this pipeline. Until measured, design against the following:
   calls. We're at 5.7/min observed. The 3k/3h cap is not the
   binding constraint for any near-term parallel design; what
   binds is per-agent context quality and memory-layer throughput.
+  *(CORRECTED 2026-06-11, §52: both premises are dead. K2.6 serving is
+  now sub-minute per call, and ARC's docs cap concurrent requests at
+  **10 per user** — in-flight can never exceed 10, enforced by
+  `rate_limiter.request_slot`. The per-minute burst ceiling and the
+  10-slot in-flight cap are the binding constraints for parallel
+  design; size fanouts via `fanout_allowance`, which respects both.)*
 - **The ceilings themselves are negotiable.** The 1000/hr and
   3k/3h numbers are the default ARC tier, not a hard architectural
   limit on the proxy. Worth a 4Help ticket exploring what ARC will
@@ -5286,6 +5310,19 @@ scope question above. Cleaner to land it inside 1f where the query is
 written fresh. See §42 for the project-level priority lever that this
 requirement protects under concurrency.
 
+**Update 2026-06-11 (§52).** Deferral-reason 1 (K2.6 made the
+rate-budget case stale) no longer holds: ARC serving is now sub-minute
+per call, so the throughput math moves back toward the original §5.8
+rationale. Two new bounds for when 1f is designed: ARC caps concurrent
+requests at 10 per user (so N workers + scout fanout + the
+brainstormer's call share 10 in-flight slots — `rate_limiter`'s
+`request_slot`/`fanout_allowance` already enforce/size against this),
+and MiniMax-M2.7 ("optimized for software engineering") is a candidate
+worker model via `MINI_VT_MODEL_WORKER` once 1f's soak exists to
+validate it. Deferral-reasons 2 and 3 stand; the gap stays deferred,
+but post-boot signal should be read against current serving reality,
+not the 5-15 min/call numbers above.
+
 ### 38.5 Response ladder discipline (cross-cutting)
 
 For each deferred gap in the registry, the response ladder is
@@ -6989,3 +7026,150 @@ substrate).
   living draft makes both unnecessary and is the agreed design.
 - Don't treat the four parked specs as launch blockers; they are post-launch by
   explicit decision.
+
+---
+
+## 52. Current state — end of session 2026-06-11 (fresh-eyes design review + ARC model-lineup wiring)
+
+Session started as a fresh-eyes review of the overall system ("am I missing
+something obvious, simple, and critical?"), then pivoted to wiring up ARC's
+updated model lineup after Jason flagged their refreshed docs. Work landed on
+branch `claude/leviathan-design-review-glfs8q`, which **merged
+`claude/leviathan-essentials-brainstorm-09ab9` in** (so it carries §50 + §51
+and everything below).
+
+### The design-review verdict (recorded so it isn't lost)
+
+The architecture is not missing a cognitive organ — the
+brainstormer/worker/reviewer/memory skeleton was right, and everything since
+has been senses and governance layered on it. The genuinely missing things,
+in priority order:
+
+1. **Operating hours.** The deferral registry, response ladders, and
+   "leans to be overridden by data" doctrine all require post-boot data that
+   doesn't exist. ~2 months of design sessions vs. ~2 days of runtime.
+   Launch is the missing input; it remains the top priority and was already
+   relaunch-ready at §51.
+2. **Offsite backup leg** (§32.7 deferred follow-up, elevated). Every
+   backup lives on the same ARC filesystem as the live DB. One rsync/scp of
+   the latest snapshot to a second failure domain on a cron closes the
+   cheapest catastrophic risk in the project. Week-one item.
+3. **Inbound perception / ingestion.** The system's entire knowledge of
+   Jason's life arrives through one channel: text he types into Matrix
+   (`matrix_client.py` can *send* files but has no inbound file handling).
+   "Memory of Jason" currently means "memory of chat with Jason" — a
+   plumbing-class gap in the §51 taxonomy, and the inbound mirror of
+   Locutus. Cheap Phase 1: a drop zone (directory or inbound Matrix files)
+   + a consolidator-shaped ingestion pass into `memory_entries` with
+   provenance; original artifacts stay on disk, readable via
+   `bash_readonly`. K2.6 being multimodal now (see below) extends this to
+   images/screenshots.
+4. **Outcome sense.** The senses family (time, cost, freshness, failure)
+   lacks "did it help?" — Jason's reactions to delivered work are the only
+   ground truth for the argmax-r meta-goal and currently evaporate into
+   message history. Cheap version: consolidator attributes Jason's
+   responses to the goal whose work produced the delivery (substrate
+   exists: `outbound_drafts`, `messages`, goals). Hard dependency for the
+   confidence-sense Locutus Phase 2+ wants.
+
+Meta-observation worth keeping: the highest-functioning Leviathan instance
+right now is the Jason+Claude-session loop itself (briefing = scratchpad,
+sessions = brainstormer cycles, specs = goal DAG, git = durable record).
+That's evidence the architecture is right, and it means the path to the
+vision is transferring that loop into the system — bought only with runtime
+plus the §32 everyday-end self-modification surface.
+
+### What changed at ARC (docs snapshot, 2026-06-11)
+
+- **Serving latency**: K2.6 calls now complete in **under a minute** even
+  with heavy reasoning streams (Jason's report from live use; discussed in
+  a prior chat but never recorded — the §1a.5 5-15 min/call premise was
+  stale). §1a.5, §16.1, §38.4 carry dated corrections.
+- **Model lineup**: `gpt-oss-120b` (fast; reasoning_effort low/med/high
+  variants), `Kimi-K2.6` (now **multimodal** — vision, image
+  creation/analysis; default `thinking_token_budget: 4000`) with
+  pre-configured variants `-non-thinking`, `-thinking-low` (1000),
+  `-thinking-high` (8000), and `MiniMax-M2.7` ("optimized specifically for
+  software engineering tasks").
+- **New hard limits**: **max 10 concurrent requests** per user; **max 8,000
+  tokens per non-streaming request** (per-minute/hour/3h ceilings
+  unchanged). Both now in §9.
+- **Platform surface**: files API + server-side RAG (upload once, query by
+  file id), `server:websearch` tool id, image gen/edit endpoints
+  (Qwen-Image). Not wired up; see Don't-do for the RAG caution.
+
+### Code shipped this session (branch `claude/leviathan-design-review-glfs8q`)
+
+- **Per-role model selection (§1a.5 deferred item 7).** `agents.py`:
+  `get_model_name(role=None)` resolves `MINI_VT_MODEL_<ROLE>` env override >
+  `_ROLE_MODEL_DEFAULTS` (code) > `MINI_VT_MODEL` > base default. Role
+  defaults are deliberate config (like temperature), so they beat the
+  global pin. Defaults: **brainstormer → `Kimi-K2.6-thinking-high`**
+  (decide steps + structural cycles are where marginal deliberation pays;
+  at sub-minute serving the cost is seconds), **classifier →
+  `Kimi-K2.6-non-thinking`** (one-word routing decision; the fast-path is
+  now actually fast). Everything else stays on base K2.6. Scouts **no
+  longer inherit the parent brainstormer's model** (would have silently
+  become thinking-high) — they resolve their own role
+  (`MINI_VT_MODEL_KNOWLEDGE_SCOUT` to override); shared client unchanged.
+  `_summarize_fn` uses the base model instead of `brainstormer.model` for
+  the same reason.
+- **Concurrency cap (the new 10-in-flight limit).** `rate_limiter.py`:
+  `max_concurrent` (env `LEVIATHAN_MAX_CONCURRENT`, default 10) enforced by
+  a new `request_slot(label)` contextmanager — takes an in-flight slot,
+  paces the request start (existing `acquire`), holds the slot for the
+  request's **full duration including stream consumption**, releases on
+  exit/exception. `fanout_allowance` now also bounds by free slots and
+  reserves one slot for the parent/other roles. `snapshot()` gains
+  `in_flight` + `max_concurrent`. `agents.py._call_api` wraps both
+  streaming and non-streaming paths in `request_slot` (non-streaming body
+  extracted to `_call_api_nonstreaming`). The two direct call sites that
+  previously **bypassed the limiter entirely** — `classify_and_route` and
+  `_summarize_fn` in `run_cognitive.py` — now go through `request_slot`.
+- **Briefing corrections**: §9 two new limit rows; §1a.5 stale-latency
+  update; §16.1 in-flight correction; §38.4 registry update (deferral
+  reason 1 dead; 1f still deferred on reasons 2-3).
+
+### Verification
+
+- `test_rate_limiter.py` 10/10 (3 new: max-concurrent enforcement under
+  threads, slot release on exception, fanout bounded by free slots).
+- Full offline suite green: locutus 21/21, nio_log_filter 8/8,
+  prompt_loader 4/4, readonly_validator 8/8, context_section_resolve 13/13,
+  promotion 10/10, restart_watchdog 5/5, promote_confirm e2e 2/2.
+- **Unlike §51, `agents.py` and `run_cognitive.py` were import-tested here**
+  (sandbox now has pydantic/openai/matrix-nio): both import clean.
+  `get_model_name` resolution-order assertions all pass.
+
+### Open items / next session priorities
+
+- **Launch** (unchanged from §51 — sequence in §51 "Open items"). Add to
+  the post-boot watchlist: `[RateLimit]` lines now show `in_flight`;
+  confirm classifier fast-path latency drops; confirm brainstormer cycles
+  under thinking-high stay sub-minute per call.
+- Post-launch experiments per-role selection makes cheap (in order):
+  scouts on `-thinking-low`; `MiniMax-M2.7` on the worker (A/B one role at
+  a time, soak each — prompts/trace capture are tuned to Kimi conventions);
+  relax the 12-step budget + 105-min walltime buffer once logs confirm
+  per-call times.
+- Design-review items 2-4 above (offsite backup leg, ingestion drop zone,
+  outcome attribution) — backup leg first, it's an afternoon.
+- Parked specs in §51's order after that.
+
+### Don't do
+
+- Don't put scouts or workers on `-thinking-high` — the brainstormer
+  default is deliberate and scoped; everything else changes only on
+  post-launch signal.
+- Don't change role models by pinning `MINI_VT_MODEL` globally and
+  expecting role-defaulted roles to follow — role defaults in
+  `_ROLE_MODEL_DEFAULTS` beat the global pin by design. Use
+  `MINI_VT_MODEL_<ROLE>` or edit the table.
+- Don't use ARC's server-side RAG / knowledge collections as a memory
+  store — it would be a second, invisible memory outside the backup and
+  consolidation discipline. Query-tool use only, if ever.
+- Don't add non-streaming call paths: the 8K non-streaming token cap makes
+  `stream=True` load-bearing for correctness, not just timeout hygiene.
+  (The `classify_and_route` non-streaming call is fine: `max_tokens=10`.)
+- §51's don't-do list still applies in full, especially: boot manually
+  before starting the watchdog.

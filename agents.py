@@ -82,10 +82,37 @@ def get_api_client() -> OpenAI:
     )
 
 
-def get_model_name() -> str:
-    # Fall back to the current model if MINI_VT_MODEL is unset, so a missing
-    # env var doesn't silently downgrade to an older build. Prefer pinning
-    # MINI_VT_MODEL explicitly in .env rather than relying on this default.
+# Per-role model defaults (briefing §1a.5 item 7, unblocked by ARC's 2026-06
+# model lineup). These are deliberate role configuration — like temperature —
+# so they take precedence over the global MINI_VT_MODEL pin. ARC's variants
+# are pre-configured thinking budgets on the same K2.6 weights:
+#   Kimi-K2.6                  thinking_token_budget: 4000 (default)
+#   Kimi-K2.6-thinking-high    thinking_token_budget: 8000
+#   Kimi-K2.6-thinking-low     thinking_token_budget: 1000
+#   Kimi-K2.6-non-thinking     {"thinking": false}
+# The brainstormer gets the doubled budget (its decide steps and structural
+# cycles are where marginal deliberation pays; at current sub-minute serving
+# latency the extra cost is seconds). The classifier fast-path is a one-word
+# routing decision and runs on the non-thinking variant. Roles without an
+# entry resolve through MINI_VT_MODEL as before.
+_ROLE_MODEL_DEFAULTS = {
+    "brainstormer": "Kimi-K2.6-thinking-high",
+    "classifier": "Kimi-K2.6-non-thinking",
+}
+
+
+def get_model_name(role: str | None = None) -> str:
+    # Resolution order: MINI_VT_MODEL_<ROLE> env override > role default
+    # (table above) > MINI_VT_MODEL > current base model. The base-model
+    # fallback exists so a missing env var doesn't silently downgrade to an
+    # older build; prefer pinning MINI_VT_MODEL explicitly in .env.
+    if role:
+        explicit = os.environ.get(f"MINI_VT_MODEL_{role.upper()}")
+        if explicit:
+            return explicit
+        role_default = _ROLE_MODEL_DEFAULTS.get(role)
+        if role_default:
+            return role_default
     return os.environ.get("MINI_VT_MODEL", "Kimi-K2.6")
 
 
@@ -622,18 +649,16 @@ class AgentRunner:
         self.tools = tools or {}
         self.client = client or get_api_client()
         # Optional per-role API params. extra_body in the role's YAML is the
-        # natural home for K2.6's thinking toggle (it sits next to
-        # temperature, which is already per-role). K2.6 has no graduated
-        # reasoning_effort — thinking is binary on/off:
-        #   extra_body:
-        #     chat_template_kwargs:
-        #       thinking: false     # "instant" mode: skip the reasoning pass
-        # Some endpoint builds name the key enable_thinking instead of
-        # thinking; use whichever the ARC deployment's chat template expects.
-        # Pair an instant-mode role with a lower temperature (Moonshot
-        # recommends ~0.6 instant / ~1.0 thinking). Default is empty, so
-        # behavior is unchanged (endpoint default = thinking on) until a
-        # YAML opts in. A constructor-passed extra_body overrides the YAML.
+        # natural home for raw chat-template kwargs (it sits next to
+        # temperature, which is already per-role). NOTE: since ARC's 2026-06
+        # lineup, thinking depth is better selected via the pre-configured
+        # model names (Kimi-K2.6-non-thinking / -thinking-low / -thinking-high
+        # — see _ROLE_MODEL_DEFAULTS / get_model_name) than via extra_body;
+        # keep extra_body for params the named variants don't cover. Pair a
+        # non-thinking role with a lower temperature (Moonshot recommends
+        # ~0.6 instant / ~1.0 thinking). Default is empty, so behavior is
+        # unchanged until a YAML opts in. A constructor-passed extra_body
+        # overrides the YAML.
         config_extra_body = self.config.get("extra_body") or {}
         self.extra_body = {**config_extra_body, **(extra_body or {})}
         self.stream = stream
@@ -661,7 +686,7 @@ class AgentRunner:
             "spawn_scouts_count": 0,
             "scout_confidences": [],
         }
-        self.model = model or get_model_name()
+        self.model = model or get_model_name(role)
         # Watchdog heartbeat hook — invoked at the top of every agent step
         # so the watchdog's staleness threshold does not fire during a single
         # long API call. Callback receives (role, step_number); cheap and
@@ -1557,17 +1582,6 @@ class AgentRunner:
     # -----------------------------------------------------------------
 
     def _call_api(self, messages: list[dict], response_format: type[BaseModel]) -> str:
-        import time as _time
-
-        # 1d rate-aware pacing (briefing §5.7 / audit H.5). The binding
-        # constraint in the fast-call K2.6 regime is the per-minute burst
-        # ceiling, tripped by a single agent's sequential step loop — a 30-step
-        # cycle 429'd on its forced-decision call in job 537173 (§45). Every
-        # role pays through one global limiter; acquire() blocks just long
-        # enough to keep the trailing-60s request rate under the ceiling, then
-        # records this call. Pacing waits are logged inside acquire().
-        get_rate_limiter().acquire(label=self.role)
-
         # Prompt-size instrumentation. Tagged [PromptSize] for grep/parse —
         # this is the substrate for the K2.6 quality-vs-context curve we
         # build from live cycles (briefing §16.2). Token estimate is the
@@ -1595,8 +1609,23 @@ class AgentRunner:
         # Reset per-call reasoning capture; will be populated below.
         self.last_reasoning = ""
 
-        if self.stream:
-            return self._call_api_streaming(messages, response_format)
+        # 1d rate-aware pacing (briefing §5.7 / audit H.5) + the ARC
+        # max-concurrent-requests ceiling (10, per the 2026-06 docs). Every
+        # role pays through one global limiter. request_slot() first takes an
+        # in-flight slot, then paces the request start against the per-minute
+        # burst ceiling (the job-537173 429 failure), and holds the slot for
+        # the request's full duration — for streaming calls that includes
+        # consuming the stream, which is why the with-block wraps the whole
+        # call. Pacing/slot waits are logged inside the limiter.
+        with get_rate_limiter().request_slot(label=self.role):
+            if self.stream:
+                return self._call_api_streaming(messages, response_format)
+            return self._call_api_nonstreaming(messages, response_format)
+
+    def _call_api_nonstreaming(
+        self, messages: list[dict], response_format: type[BaseModel]
+    ) -> str:
+        import time as _time
 
         try:
             t0 = _time.time()
