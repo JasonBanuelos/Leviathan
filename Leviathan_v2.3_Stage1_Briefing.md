@@ -7283,6 +7283,50 @@ top gap. Additions to the record:
   conclude; DB re-init idempotency confirmed.
 - brainstormer.yaml parses (29 tools in manifest).
 
+### Same-session addendum — dispatch lane shipped (Part 3)
+
+Answering Jason's "how does a deliberation cycle get triggered?" surfaced
+a gap in the morning's work: the main loop's two idle paths (no-project
+idle at the top of the priority ladder; healthy-quiet-project idle before
+the stuck-increment sleep) fire **zero** brainstormer cycles — structural
+attempt, then sleep. A deliberation therefore only advanced parasitically
+inside cycles firing for other reasons, and "think about it overnight"
+would have parked exactly like the §49 idle-stall. The spec's
+deferred-on-signal stance was the wrong side of the §38.5 ladder — the
+observable would have tripped on day one of the headline use case — so
+the minimal lane shipped same-session:
+
+- `_select_deliberation_to_advance(db, pace_s, now)` — oldest-last-entry
+  wins the slot (creation time anchors a never-journaled one), gated by
+  `LEVIATHAN_DELIBERATION_PACE_S` (default 900s; the §38.3 over-watching
+  guard — an idle day becomes ~2-4 thinking cycles/hr, not a 5s hot loop).
+- `_attempt_deliberation_cycle(...)` — dispatch wrapper, sits BELOW
+  structural (structural debt outranks thinking) and ABOVE sleep at three
+  idle points: no-project idle, healthy-project idle slot, and the
+  `awaiting_human` park (thinking does not need Jason's reply; partially
+  addresses §49 open item 4). Does not touch the stuck counter.
+- `_run_brainstormer_cycle` gains `deliberation_focus`: a "Cycle focus"
+  banner prepended to user content naming the deliberation and the
+  expected loop (journal_read → advance → journal_append; idle_ack is
+  the correct terminal), and `cycle_summary.cycle_type='deliberation'`
+  for the "is this substrate being used" queries.
+
+Memory-integration stance recorded while answering the question: the
+journal is a parallel durable store (journal_read/journal_search +
+database_query forever), NOT auto-distilled into memory_entries and NOT
+surfaced by auto-retrieval. Deliberate: §49 showed the consolidator
+writing false facts; distilling long journals before seeing real ones
+risks polluting memory with bad compressions. What does flow into memory
+today: DAG/scratchpad changes the deliberation produces (their own
+consolidation paths) and the summary matrix_send (message history →
+consolidator). Consolidator distillation of concluded journals is the
+seam to close later (spec §7).
+
+Verification: test_deliberation.py grew to **54/54** (selection/pacing:
+no-active, paced-fresh, never-journaled-after-window, oldest-wins,
+concluded-drops-out). Full offline regression re-run green;
+run_cognitive.py compiles and imports clean.
+
 ### Open items / next session priorities
 
 1. **Launch** (unchanged from §51/§52 — still the top priority; this
@@ -7291,12 +7335,13 @@ top gap. Additions to the record:
    are confirmed stable: Jason asks for a day of goals-thinking via
    Matrix. Watch: does it reorient via journal_read (vs re-deriving),
    are delta_kinds honest, does the no-delta warning ever fire and does
-   it actually pivot, is the concluded report decision-first. This
-   exercises scratchpad, scouts, phases, and Locutus in one shot.
-3. **Deferred spec parts on observed signal** (spec §7): dispatch lane if
-   deliberations stall for lack of idle cycles; morning-review cycle;
-   DAG-diff report visual; consolidator distillation of concluded
-   journals; cycle_summary stamp.
+   it actually pivot, is the concluded report decision-first, and do
+   deliberation-type cycles appear in cycle_summary at roughly the pace
+   window when idle. This exercises scratchpad, scouts, phases, the
+   idle lane, and Locutus in one shot.
+3. **Deferred spec parts on observed signal** (spec §7): morning-review
+   cycle; DAG-diff report visual; consolidator distillation of concluded
+   journals (the memory-integration seam).
 4. §52's items 2–4 (offsite backup leg, ingestion, outcome sense) and
    §51's parked specs — unchanged.
 

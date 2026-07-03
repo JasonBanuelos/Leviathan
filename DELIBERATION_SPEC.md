@@ -137,13 +137,33 @@ no-delta rule, and the conclude+summary path. Continuing an active
 deliberation is named as a valid use of an idle/assessment cycle — that is
 what makes multi-cycle continuation happen without new scheduler machinery.
 
-## 7. Deferred (Parts 3+, post-launch, on observed signal)
+## 7. Dispatch lane (Part 3 — SHIPPED same session) + deferred parts
 
-- **Dedicated dispatch lane** — a deliberation-continuation priority in the
-  main loop's work-selection ladder, so continuation doesn't depend on
-  idle/assessment cycles firing. Build when Phase-1 observation shows
-  deliberations stalling for lack of dispatch (observable: active
-  deliberations with last-entry age ≫ iteration cadence).
+**Dispatch lane (shipped).** Originally deferred-on-signal, promoted
+same-session after tracing the main loop's ladder: the two idle paths
+(no-project/no-messages, and healthy-quiet-project) fire **zero**
+brainstormer cycles — structural attempt, then sleep — so a deliberation
+would only advance parasitically inside cycles that fire for other
+reasons, and "think about it overnight" would park exactly like the §49
+idle-stall. The observable would have tripped on day one of the headline
+use case; waiting for it was the wrong side of the §38.5 ladder.
+
+Shape: `_attempt_deliberation_cycle` sits BELOW structural dispatch
+(structural debt outranks thinking) and ABOVE sleep, in three idle
+points: no-project idle, healthy-project idle slot, and the
+`awaiting_human` park (thinking does not need Jason's reply — this
+partially addresses §49 open item 4). Selection:
+`_select_deliberation_to_advance` picks the active deliberation with the
+oldest last-entry (or creation, if never journaled), and only when that
+age exceeds `LEVIATHAN_DELIBERATION_PACE_S` (default 900s) — the §38.3
+over-watching guard: an idle day is a steady chain of thinking cycles
+(~2-4/hr given cycle length), not a 5s-poll hot loop. A dispatched cycle
+gets a "Cycle focus" banner prepended to user content naming the
+deliberation, and stamps `cycle_type='deliberation'` in `cycle_summary`
+(the observability item below, delivered early). Everything else about
+the cycle is ordinary; `idle_ack` is the expected terminal.
+
+**Still deferred (post-launch, on observed signal):**
 - **Morning review / fresh-eyes cycle** — a cycle whose *only* context is
   the journal + DAG (no message history), tasked with finding tensions in
   its own prior thinking. The sleep-consolidation analog; the one
@@ -152,15 +172,25 @@ what makes multi-cycle continuation happen without new scheduler machinery.
   dump_baseline-style snapshots (Mermaid/graphviz), sent as a Matrix file
   alongside the report summary.
 - **Consolidator integration** — distill concluded deliberations' journals
-  into memory_entries (same shape as scratchpad distillation), so concluded
-  thinking survives into recall.
-- **cycle_summary observability** — a deliberation_id column stamping which
-  cycles advanced which deliberation, for the §38-style "is this substrate
-  being used" queries.
+  into memory_entries (same shape as `_distill_scratchpads`), so concluded
+  thinking flows into recall(). Deliberately deferred: §49 showed the
+  consolidator writing false facts, and distilling long journals before
+  seeing what real ones contain risks polluting memory with bad
+  compressions. Nothing is lost meanwhile — the journal and report are
+  permanent and reachable via journal_search / database_query; the
+  summary sent to Jason enters message history and the normal
+  consolidation path. This is the main memory-integration seam when it
+  lands.
+- **cycle_summary deliberation_id column** — the cycle_type stamp shipped
+  with the dispatch lane; a dedicated id column lands if per-deliberation
+  cycle attribution is ever needed beyond the focus banner in logs.
 
 ## 8. Progress log
 
 - 2026-07-03 — Spec drafted. Part 1 (schema + accessors + tests) and
   Part 2 (tools + dispatch + context section + prompt) implemented in the
   same session, on branch `claude/leviathan-fable5-review-qnbbad`.
-  Deferred parts unstarted.
+- 2026-07-03 (same session, later) — Part 3 dispatch lane shipped after
+  tracing the idle ladder (see §7): selection + pacing helper, three
+  idle-point hooks, focus banner, cycle_type='deliberation' stamp.
+  test_deliberation.py 54/54.

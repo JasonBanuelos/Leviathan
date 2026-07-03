@@ -707,7 +707,7 @@ def main():
             # ⑤ ROUTE BY PRIORITY
             # =============================================================
 
-            # --- No project, no messages: try a structural cycle, else idle ---
+            # --- No project, no messages: structural, else deliberation, else idle ---
             if not active_root and not unread:
                 if _attempt_structural_cycle(
                     db=db, brainstormer=brainstormer,
@@ -716,6 +716,17 @@ def main():
                     worker_runner=worker_runner,
                     reviewer_runner=reviewer_runner,
                     iteration=iteration,
+                ):
+                    continue
+                # Deliberation lane (DELIBERATION_SPEC §7): without this,
+                # the no-project idle path fires zero brainstormer cycles
+                # and an active deliberation would never advance.
+                if _attempt_deliberation_cycle(
+                    db=db, brainstormer=brainstormer,
+                    context_builder=context_builder,
+                    loader=loader, matrix=matrix,
+                    worker_runner=worker_runner,
+                    reviewer_runner=reviewer_runner,
                 ):
                     continue
                 time.sleep(IDLE_POLL_INTERVAL)
@@ -761,8 +772,19 @@ def main():
             # --- Active project, no messages ---
             root_id = active_root["id"]
 
-            # Awaiting human — just poll
+            # Awaiting human — poll, but let an active deliberation use the
+            # slot (thinking does not need Jason's reply; §49's idle-park
+            # was this exact state with nothing to fill it).
             if active_root.get("status") == "awaiting_human":
+                if _attempt_deliberation_cycle(
+                    db=db, brainstormer=brainstormer,
+                    context_builder=context_builder,
+                    loader=loader, matrix=matrix,
+                    worker_runner=worker_runner,
+                    reviewer_runner=reviewer_runner,
+                    root_task=active_root,
+                ):
+                    continue
                 time.sleep(IDLE_POLL_INTERVAL)
                 continue
 
@@ -855,6 +877,19 @@ def main():
                     iteration=iteration,
                 ):
                     continue
+                # Deliberation lane: a healthy-and-quiet project otherwise
+                # sleeps this slot; advancing thinking in the gaps between
+                # focused work is the §38.3 shape. Does not touch the
+                # stuck counter — a deliberation cycle is not project work.
+                if _attempt_deliberation_cycle(
+                    db=db, brainstormer=brainstormer,
+                    context_builder=context_builder,
+                    loader=loader, matrix=matrix,
+                    worker_runner=worker_runner,
+                    reviewer_runner=reviewer_runner,
+                    root_task=active_root,
+                ):
+                    continue
                 time.sleep(IDLE_POLL_INTERVAL)
                 db.increment_stuck_iterations(root_id)
                 stuck_after = db.get_stuck_iterations(root_id)
@@ -911,17 +946,26 @@ def _run_brainstormer_cycle(
     structural_mode=False,
     claim_goal_id=None,
     cycle_id=None,
+    deliberation_focus=None,
 ):
     """
     Run one full brainstormer invocation: build context → explore → decide → handle.
 
     This is the single entry point for all brainstormer calls (P1, P3, P4,
-    no-project, and structural).
+    no-project, structural, and deliberation-continuation).
 
     Args:
         root_task: Active root task dict, or None if no project
         unread_messages: List of unread message dicts, or None
         focus_override: A specific task to focus on (for P3 decomposition)
+        deliberation_focus: An active-deliberation dict (from
+            get_active_deliberations). When set, this cycle was dispatched
+            by the idle-slot deliberation lane (DELIBERATION_SPEC §7) to
+            advance that deliberation; a focus banner is prepended to the
+            user content so the model knows why it woke up. Everything
+            else about the cycle is ordinary — same tools, same decide
+            modes (idle_ack is the expected terminal for a pure
+            thinking cycle).
         structural_mode: When True, (a) the context builder renders the
             full goal DAG instead of the default 3-hop neighborhood
             (§19 item 2 piece 2), (b) run_brainstormer appends the
@@ -1238,6 +1282,8 @@ def _run_brainstormer_cycle(
         _cs_cycle_type = "decomposition"
     elif unread_messages:
         _cs_cycle_type = "message_fallback"
+    elif deliberation_focus is not None:
+        _cs_cycle_type = "deliberation"
     else:
         _cs_cycle_type = "assessment"
     _cs_scratchpad_before = 0
@@ -1257,6 +1303,18 @@ def _run_brainstormer_cycle(
 
     # --- Run brainstormer ---
     user_content = manifest.assemble_user_content()
+    if deliberation_focus is not None:
+        user_content = (
+            f"## Cycle focus\n"
+            f"This cycle was dispatched to advance deliberation "
+            f"{deliberation_focus['id']} ('{deliberation_focus['title']}', "
+            f"phase={deliberation_focus['phase']}, "
+            f"{deliberation_focus.get('entry_count', 0)} entries so far). "
+            f"Reorient with journal_read first; advance the phase; end with "
+            f"a journal_append carrying an honest delta_kind. If there is "
+            f"genuinely nothing to add, a no_delta entry and decide "
+            f"mode='idle_ack' is the correct outcome.\n\n"
+        ) + user_content
     bs_output = None
     trajectory = ""
     cycle_failed = False
@@ -1619,6 +1677,84 @@ def _attempt_structural_cycle(
         reviewer_runner=reviewer_runner,
         claim_goal_id=gid,
         cycle_id=cycle_id,
+    )
+    return True
+
+
+# How long an active deliberation must sit without a new journal entry
+# before the idle-slot lane dispatches a continuation cycle for it. The
+# pace is the §38.3 over-watching guard: a deliberation advances roughly
+# once per window when the system is otherwise idle, not back-to-back
+# every 5s poll. Entries written mid-cycle reset the clock naturally.
+DELIBERATION_PACE_S = int(os.getenv("LEVIATHAN_DELIBERATION_PACE_S", "900"))
+
+
+def _select_deliberation_to_advance(db, pace_s: int = None, now=None):
+    """Pick which active deliberation (if any) should get an idle slot.
+
+    Rule: the deliberation whose last journal entry (or creation, if it
+    has no entries yet) is oldest — and only if that age exceeds the
+    pace window. Returns the deliberation dict or None. Pure selection;
+    dispatch happens in _attempt_deliberation_cycle.
+    """
+    from timeutil import age
+    if pace_s is None:
+        pace_s = DELIBERATION_PACE_S
+    try:
+        active = db.get_active_deliberations()
+    except Exception as e:
+        print(f"⚠️  deliberation selection read failed (non-fatal): {e}")
+        return []  # falsy, same as None for callers
+    if not active:
+        return None
+
+    def _staleness(d):
+        anchor = d.get("last_entry_at") or d.get("created_at")
+        if not anchor:
+            return float("inf")
+        try:
+            return age(anchor, now).total_seconds()
+        except Exception:
+            return 0.0
+
+    candidate = max(active, key=_staleness)
+    if _staleness(candidate) < pace_s:
+        return None
+    return candidate
+
+
+def _attempt_deliberation_cycle(
+    db, brainstormer, context_builder, loader, matrix,
+    worker_runner, reviewer_runner, root_task=None,
+) -> bool:
+    """Idle-slot deliberation lane (DELIBERATION_SPEC §7, minimal form).
+
+    Sits BELOW structural dispatch in both idle paths: structural debt
+    outranks deliberation (§16.6 spirit), and deliberation outranks
+    sleeping. Without this lane a deliberation only advances inside
+    cycles that fire for other reasons — and the two idle paths fire
+    none, so "think about it overnight" would park exactly like the
+    §49 idle-stall. Paced by DELIBERATION_PACE_S so an idle day is a
+    steady chain of thinking cycles, not a 5s-poll hot loop.
+
+    Returns True iff a continuation cycle was dispatched (caller should
+    `continue`); False means no active deliberation wants a slot.
+    """
+    delib = _select_deliberation_to_advance(db)
+    if not delib:
+        return False
+    print(f"\n{'='*50}")
+    print(f"📓 DELIBERATION CYCLE | {delib['id']} ('{delib['title'][:60]}') | "
+          f"phase={delib['phase']} | entries={delib.get('entry_count', 0)}")
+    print(f"{'='*50}")
+    _run_brainstormer_cycle(
+        brainstormer=brainstormer,
+        context_builder=context_builder,
+        db=db, loader=loader, matrix=matrix,
+        worker_runner=worker_runner,
+        reviewer_runner=reviewer_runner,
+        root_task=root_task,
+        deliberation_focus=delib,
     )
     return True
 

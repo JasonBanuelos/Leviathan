@@ -208,6 +208,53 @@ def test_tools_validation_and_warnings():
         os.unlink(path)
 
 
+def test_dispatch_selection():
+    print("Idle-slot dispatch selection (_select_deliberation_to_advance):")
+    from datetime import datetime, timedelta, timezone
+    from run_cognitive import _select_deliberation_to_advance
+
+    db, path = make_db()
+    try:
+        now = datetime.now(timezone.utc)
+        check("no active -> None",
+              _select_deliberation_to_advance(db, pace_s=900, now=now) is None)
+
+        d1 = db.create_deliberation("one", "q1")
+        # Never-journaled deliberation: anchor is created_at (just now),
+        # so it waits out one pace window before its first idle slot.
+        check("fresh never-journaled is paced",
+              _select_deliberation_to_advance(db, pace_s=900, now=now) is None)
+        later = now + timedelta(seconds=1000)
+        sel = _select_deliberation_to_advance(db, pace_s=900, now=later)
+        check("never-journaled eligible after window",
+              sel is not None and sel["id"] == d1)
+
+        # A fresh entry resets the clock (checked at real now — the DB
+        # stamps wall-clock time, so the entry is ~0s old here).
+        db.append_journal_entry(d1, "entry", "new_evidence")
+        check("fresh entry is paced",
+              _select_deliberation_to_advance(db, pace_s=900, now=now) is None)
+
+        # Two deliberations: oldest-last-entry wins the slot.
+        d2 = db.create_deliberation("two", "q2")
+        db.append_journal_entry(d2, "entry", "new_evidence")
+        much_later = now + timedelta(seconds=5000)
+        sel = _select_deliberation_to_advance(db, pace_s=900, now=much_later)
+        check("both stale -> one is picked", sel is not None)
+        # d1's entry and d2's entry were written ~same time; concluding the
+        # picked one must hand the slot to the other, not return None.
+        db.conclude_deliberation(sel["id"], "done")
+        other = d1 if sel["id"] == d2 else d2
+        sel2 = _select_deliberation_to_advance(db, pace_s=900, now=much_later)
+        check("concluded one drops out; other takes the slot",
+              sel2 is not None and sel2["id"] == other)
+        db.conclude_deliberation(other, "done")
+        check("all concluded -> None",
+              _select_deliberation_to_advance(db, pace_s=900, now=much_later) is None)
+    finally:
+        os.unlink(path)
+
+
 def test_active_deliberations_stats():
     print("get_active_deliberations stats for the context surface:")
     db, path = make_db()
@@ -232,6 +279,7 @@ if __name__ == "__main__":
     test_journal_fts()
     test_tools_happy_path()
     test_tools_validation_and_warnings()
+    test_dispatch_selection()
     test_active_deliberations_stats()
     print(f"\n{_passed} passed, {_failed} failed")
     raise SystemExit(1 if _failed else 0)
