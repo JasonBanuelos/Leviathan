@@ -458,6 +458,15 @@ def main():
             parent_brainstormer=brainstormer,
             heartbeat_callback=_agent_heartbeat,
         )
+        # Extended-deliberation tools (DELIBERATION_SPEC Part 2). Installed
+        # after construction so the closures can read the brainstormer's
+        # current_cycle_id for journal provenance (same pattern as
+        # spawn_scouts). Available in every cycle — continuing an active
+        # deliberation is a valid use of an idle/assessment cycle.
+        for _name, _tool in _make_deliberation_tools(
+            db=db, brainstormer=brainstormer,
+        ).items():
+            brainstormer.tools[_name] = _tool
         # Promote-and-confirm self-modification tools (PROMOTE_CONFIRM_MVP_SPEC).
         # Available in every cycle (self-mod isn't structural-only). The ledger
         # is the ephemeral coordination sidecar; the watchdog + git are the
@@ -1846,6 +1855,191 @@ def _make_get_current_time_tool(db):
 
         return json.dumps(out)
     return get_current_time_tool
+
+
+def _make_deliberation_tools(db, brainstormer) -> dict:
+    """Extended-deliberation tools (DELIBERATION_SPEC Part 2).
+
+    Stable closures over db + the brainstormer (for cycle provenance via
+    current_cycle_id, same after-construction pattern as spawn_scouts).
+    Installed on the base tools — available in every cycle, because
+    continuing an active deliberation is a valid use of an idle/assessment
+    cycle and that is what makes multi-cycle continuation happen without
+    new scheduler machinery.
+
+    The journal is append-only and unbounded in total; the per-entry cap
+    keeps a single entry from becoming a raw-evidence dump (the journal
+    holds thinking, scouts/bash hold evidence). The consecutive-no-delta
+    warning is the mechanical progress sense: the model gets told, as an
+    observation, when its last three entries added nothing.
+    """
+    import json
+
+    DELIBERATION_ACTIVE_CAP = 2
+    JOURNAL_ENTRY_CHAR_CAP = 6000
+    NO_DELTA_PIVOT_THRESHOLD = 3
+
+    def _cycle():
+        return getattr(brainstormer, "current_cycle_id", None)
+
+    def start_deliberation(title: str, question: str, goal_id=None) -> str:
+        if not (title or "").strip() or not (question or "").strip():
+            return json.dumps({
+                "error": "start_deliberation requires both a title and the "
+                         "question being deliberated."})
+        active = db.get_active_deliberations()
+        if len(active) >= DELIBERATION_ACTIVE_CAP:
+            return json.dumps({
+                "error": f"active-deliberation cap ({DELIBERATION_ACTIVE_CAP}) "
+                         "reached. Conclude one before starting another.",
+                "active": [
+                    {"id": d["id"], "title": d["title"], "phase": d["phase"]}
+                    for d in active
+                ],
+            })
+        gid = (goal_id or "").strip() or None
+        if gid and db.get_goal(gid) is None:
+            return json.dumps({"error": f"no such goal: {gid}"})
+        try:
+            delib_id = db.create_deliberation(title.strip(), question.strip(), gid)
+        except Exception as e:
+            return json.dumps({"error": f"{type(e).__name__}: {e}"})
+        return json.dumps({
+            "ok": True, "deliberation_id": delib_id, "phase": "diverge",
+            "hint": "Open the journal with a first entry framing the question "
+                    "and at least two genuinely different candidate framings "
+                    "before moving to research.",
+        })
+
+    def journal_append(deliberation_id: str, content: str,
+                       delta_kind: str, delta=None) -> str:
+        if not (content or "").strip():
+            return json.dumps({"error": "journal_append requires content."})
+        if len(content) > JOURNAL_ENTRY_CHAR_CAP:
+            return json.dumps({
+                "error": "journal entry cap exceeded",
+                "chars": len(content), "cap": JOURNAL_ENTRY_CHAR_CAP,
+                "hint": "split into multiple entries; the journal is "
+                        "unbounded in total, but one entry should be one "
+                        "coherent unit of thinking, not a raw dump.",
+            })
+        try:
+            entry_id = db.append_journal_entry(
+                deliberation_id, content, (delta_kind or "").strip(),
+                delta=(delta or "").strip() or None, cycle_id=_cycle(),
+            )
+        except ValueError as e:
+            return json.dumps({
+                "error": str(e),
+                "valid_delta_kinds": ["new_evidence", "new_option",
+                                      "killed_option", "confidence_shift",
+                                      "synthesis", "no_delta"],
+            })
+        except Exception as e:
+            return json.dumps({"error": f"{type(e).__name__}: {e}"})
+        out = {
+            "ok": True, "entry_id": entry_id,
+            "entry_count": db.count_journal_entries(deliberation_id),
+            "consecutive_no_delta": db.count_consecutive_no_delta(deliberation_id),
+        }
+        if out["consecutive_no_delta"] >= NO_DELTA_PIVOT_THRESHOLD:
+            out["warning"] = (
+                f"{out['consecutive_no_delta']} consecutive entries added "
+                "nothing. Stop continuing on the current line: either shift "
+                "vantage (set_deliberation_phase to 'adversarial' and argue "
+                "against your leading option, or scout a framing from a "
+                "different discipline) or converge and conclude."
+            )
+        return json.dumps(out)
+
+    def journal_read(deliberation_id: str, last_n=5) -> str:
+        delib = db.get_deliberation(deliberation_id)
+        if delib is None:
+            return json.dumps({"error": f"no such deliberation: {deliberation_id}"})
+        try:
+            n = int(last_n) if last_n is not None else 5
+        except (TypeError, ValueError):
+            n = 5
+        entries = db.get_journal_entries(deliberation_id, last_n=n)
+        return json.dumps({
+            "deliberation_id": deliberation_id,
+            "title": delib["title"], "question": delib["question"],
+            "status": delib["status"], "phase": delib["phase"],
+            "total_entries": db.count_journal_entries(deliberation_id),
+            "entries": entries,
+        }, default=str)
+
+    def journal_search(query: str, deliberation_id=None) -> str:
+        if not (query or "").strip():
+            return json.dumps({"error": "Empty query."})
+        rows = db.search_journal(
+            query, deliberation_id=(deliberation_id or "").strip() or None
+        )
+        return json.dumps({
+            "results": rows, "count": len(rows),
+            "hint": "Use journal_read(deliberation_id) for entries in full.",
+        }, default=str)
+
+    def set_deliberation_phase(deliberation_id: str, phase: str) -> str:
+        p = (phase or "").strip()
+        try:
+            changed = db.set_deliberation_phase(deliberation_id, p)
+        except ValueError as e:
+            return json.dumps({
+                "error": str(e),
+                "valid_phases": ["diverge", "research", "adversarial",
+                                 "converge"],
+            })
+        except Exception as e:
+            return json.dumps({"error": f"{type(e).__name__}: {e}"})
+        if not changed:
+            return json.dumps({
+                "ok": False, "changed": False,
+                "error": f"no active deliberation with id {deliberation_id} "
+                         "(unknown id, or already concluded).",
+            })
+        return json.dumps({
+            "ok": True, "deliberation_id": deliberation_id, "phase": p,
+            "hint": "Record why the phase moved in a journal_append so the "
+                    "transition is legible later.",
+        })
+
+    def conclude_deliberation(deliberation_id: str, report: str) -> str:
+        if not (report or "").strip():
+            return json.dumps({
+                "error": "conclude_deliberation requires the report. If "
+                         "abandoning, the report should say so and why — "
+                         "abandonment is a concluded deliberation whose "
+                         "report explains it.",
+            })
+        try:
+            changed = db.conclude_deliberation(deliberation_id, report)
+        except Exception as e:
+            return json.dumps({"error": f"{type(e).__name__}: {e}"})
+        if not changed:
+            return json.dumps({
+                "ok": False, "changed": False,
+                "error": f"no active deliberation with id {deliberation_id} "
+                         "(unknown id, or already concluded).",
+            })
+        return json.dumps({
+            "ok": True, "deliberation_id": deliberation_id,
+            "status": "concluded", "report_chars": len(report),
+            "hint": "Send Jason a short summary via matrix_send — lead with "
+                    "the recommendation, name the options you held in "
+                    "competition and why the losers lost, end with the open "
+                    "questions only he can answer. The full report stays "
+                    "readable via database_query on deliberations.",
+        })
+
+    return {
+        "start_deliberation": start_deliberation,
+        "journal_append": journal_append,
+        "journal_read": journal_read,
+        "journal_search": journal_search,
+        "set_deliberation_phase": set_deliberation_phase,
+        "conclude_deliberation": conclude_deliberation,
+    }
 
 
 def _matrix_send_tool(matrix, db, msg: str) -> str:

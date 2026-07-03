@@ -342,6 +342,47 @@ class ContextBuilder:
                     forgettable=False,
                 )
 
+        # --- Active deliberations (DELIBERATION_SPEC §5) ---
+        # Rendered ONLY when at least one active deliberation exists — no
+        # standing advertisement, so starting one stays a deliberate act
+        # (the §38.3 over-watching-attractor warning). Protected: this is
+        # the pointer back into the journal, cheap by construction.
+        try:
+            active_delibs = self.db.get_active_deliberations()
+        except Exception as e:
+            print(f"⚠️  Active-deliberations context read failed (non-fatal): {e}")
+            active_delibs = []
+        if active_delibs:
+            lines = []
+            for d in active_delibs:
+                age_str = ""
+                if d.get("last_entry_at"):
+                    try:
+                        from timeutil import age, humanize_age
+                        age_str = f", last entry {humanize_age(age(d['last_entry_at']))}"
+                    except Exception:
+                        age_str = f", last entry at {d['last_entry_at']}"
+                stall = ""
+                if d.get("consecutive_no_delta", 0) >= 2:
+                    stall = (f" ⚠ {d['consecutive_no_delta']} consecutive "
+                             f"no-delta entries — pivot or converge")
+                last_delta = ""
+                if d.get("last_delta"):
+                    last_delta = f"\n  last delta: {d['last_delta'][:160]}"
+                lines.append(
+                    f"- {d['id']} · {d['title'][:60]} · phase={d['phase']} · "
+                    f"{d.get('entry_count', 0)} entries{age_str}{stall}"
+                    f"{last_delta}"
+                )
+            lines.append(
+                "(Reorient with journal_read before continuing one. End any "
+                "cycle that advanced a deliberation with a journal_append — "
+                "honest delta_kind, no_delta included.)"
+            )
+            manifest.add_section(
+                "Active deliberations", "\n".join(lines), forgettable=False
+            )
+
         # --- Pinned memories (always present) ---
         pinned = self.db.get_pinned_memories()
         if pinned:

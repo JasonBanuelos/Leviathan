@@ -239,6 +239,48 @@ class MiniDatabase:
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
 
+        -- =================================================================
+        -- DELIBERATIONS + JOURNAL (DELIBERATION_SPEC Part 1)
+        -- A deliberation is a named multi-cycle question; its journal is the
+        -- append-only, unbounded record of the thinking (the scratchpad
+        -- keeps holding only the current synthesis — its cap is untouched).
+        -- Entries are never edited or deleted: revision happens by writing
+        -- a new entry, so the record of changing one's mind is preserved.
+        -- delta_kind is the mechanical progress sense — consecutive
+        -- 'no_delta' entries trigger a pivot-or-converge warning at the
+        -- tool layer.
+        -- =================================================================
+        CREATE TABLE IF NOT EXISTS deliberations (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            question TEXT NOT NULL,
+            status TEXT CHECK(status IN ('active', 'concluded'))
+                NOT NULL DEFAULT 'active',
+            phase TEXT CHECK(phase IN
+                ('diverge', 'research', 'adversarial', 'converge'))
+                NOT NULL DEFAULT 'diverge',
+            goal_id TEXT REFERENCES goals(id),
+            report TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            concluded_at TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS journal_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            deliberation_id TEXT NOT NULL REFERENCES deliberations(id),
+            cycle_id TEXT,
+            phase TEXT,
+            delta_kind TEXT CHECK(delta_kind IN
+                ('new_evidence', 'new_option', 'killed_option',
+                 'confidence_shift', 'synthesis', 'no_delta')) NOT NULL,
+            delta TEXT,
+            content TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_journal_entries_deliberation
+            ON journal_entries(deliberation_id);
+
         -- Locutus outbound drafts (LOCUTUS_SPEC §4.8). The single living draft
         -- that accumulates Jason-facing content while the send door is shut
         -- (quiet hours / DND), flushed when the door next opens. Keyed by slot
@@ -486,6 +528,24 @@ class MiniDatabase:
         CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
             INSERT INTO messages_fts(messages_fts, rowid, content)
             VALUES ('delete', old.rowid, old.content);
+        END;
+
+        -- Journal FTS (DELIBERATION_SPEC Part 1). Append-only table, so no
+        -- update trigger by design; the delete trigger exists only for
+        -- hygiene if an operator ever prunes rows by hand.
+        CREATE VIRTUAL TABLE IF NOT EXISTS journal_fts USING fts5(
+            content, delta,
+            content=journal_entries, content_rowid=id
+        );
+
+        CREATE TRIGGER IF NOT EXISTS journal_ai AFTER INSERT ON journal_entries BEGIN
+            INSERT INTO journal_fts(rowid, content, delta)
+            VALUES (new.id, new.content, new.delta);
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS journal_ad AFTER DELETE ON journal_entries BEGIN
+            INSERT INTO journal_fts(journal_fts, rowid, content, delta)
+            VALUES ('delete', old.id, old.content, old.delta);
         END;
         """
         with self._get_connection() as conn:
@@ -2465,6 +2525,245 @@ class MiniDatabase:
                 """,
             )
             return [dict(row) for row in cursor.fetchall()]
+
+    # =====================================================================
+    # DELIBERATION + JOURNAL METHODS (DELIBERATION_SPEC Part 1)
+    # =====================================================================
+
+    def create_deliberation(
+        self,
+        title: str,
+        question: str,
+        goal_id: Optional[str] = None,
+    ) -> str:
+        """Create a new active deliberation and return its id.
+
+        Caller (the tool layer) enforces the active-count cap; this method
+        is a plain insert so seed/repair scripts aren't gated by it.
+        """
+        delib_id = make_id("delib")
+        with self._get_connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO deliberations (id, title, question, goal_id)
+                VALUES (?, ?, ?, ?)
+                """,
+                (delib_id, title, question, goal_id),
+            )
+            conn.commit()
+        print(f"[DB] Created deliberation {delib_id}: {title[:60]}")
+        return delib_id
+
+    def get_deliberation(self, deliberation_id: str) -> Optional[dict]:
+        """Return one deliberation row, or None."""
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "SELECT * FROM deliberations WHERE id = ?", (deliberation_id,)
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_active_deliberations(self) -> list[dict]:
+        """Return active deliberations with journal stats for the context
+        surface: entry_count, last_entry_at, last_delta_kind, last_delta,
+        and consecutive_no_delta.
+        """
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                """
+                SELECT d.*,
+                       (SELECT COUNT(*) FROM journal_entries j
+                        WHERE j.deliberation_id = d.id) AS entry_count,
+                       (SELECT j.created_at FROM journal_entries j
+                        WHERE j.deliberation_id = d.id
+                        ORDER BY j.id DESC LIMIT 1) AS last_entry_at,
+                       (SELECT j.delta_kind FROM journal_entries j
+                        WHERE j.deliberation_id = d.id
+                        ORDER BY j.id DESC LIMIT 1) AS last_delta_kind,
+                       (SELECT j.delta FROM journal_entries j
+                        WHERE j.deliberation_id = d.id
+                        ORDER BY j.id DESC LIMIT 1) AS last_delta
+                FROM deliberations d
+                WHERE d.status = 'active'
+                ORDER BY d.created_at
+                """
+            )
+            rows = [dict(row) for row in cursor.fetchall()]
+        for row in rows:
+            row["consecutive_no_delta"] = self.count_consecutive_no_delta(
+                row["id"]
+            )
+        return rows
+
+    def set_deliberation_phase(self, deliberation_id: str, phase: str) -> bool:
+        """Set the phase on an active deliberation. Returns False when the
+        deliberation doesn't exist or is concluded (rowcount guard, same
+        discipline as update_goal_description)."""
+        if phase not in ("diverge", "research", "adversarial", "converge"):
+            raise ValueError(f"invalid phase: {phase!r}")
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE deliberations
+                SET phase = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND status = 'active'
+                """,
+                (phase, deliberation_id),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def conclude_deliberation(self, deliberation_id: str, report: str) -> bool:
+        """Store the final report and mark the deliberation concluded.
+        Returns False when the deliberation doesn't exist or was already
+        concluded. Abandonment is a concluded deliberation whose report
+        says so — one terminal state by design (spec §3)."""
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE deliberations
+                SET status = 'concluded', report = ?,
+                    updated_at = CURRENT_TIMESTAMP,
+                    concluded_at = CURRENT_TIMESTAMP
+                WHERE id = ? AND status = 'active'
+                """,
+                (report, deliberation_id),
+            )
+            conn.commit()
+            changed = cursor.rowcount > 0
+        if changed:
+            print(f"[DB] Concluded deliberation {deliberation_id} "
+                  f"(report {len(report)} chars)")
+        return changed
+
+    def append_journal_entry(
+        self,
+        deliberation_id: str,
+        content: str,
+        delta_kind: str,
+        delta: Optional[str] = None,
+        cycle_id: Optional[str] = None,
+    ) -> int:
+        """Append one journal entry (append-only; never edited or deleted).
+        Stamps the deliberation's current phase at write time. Returns the
+        new entry id. Raises ValueError on unknown/concluded deliberation
+        or invalid delta_kind — the tool layer turns these into error JSON.
+        """
+        if delta_kind not in ("new_evidence", "new_option", "killed_option",
+                              "confidence_shift", "synthesis", "no_delta"):
+            raise ValueError(f"invalid delta_kind: {delta_kind!r}")
+        delib = self.get_deliberation(deliberation_id)
+        if delib is None:
+            raise ValueError(f"no such deliberation: {deliberation_id}")
+        if delib["status"] != "active":
+            raise ValueError(
+                f"deliberation {deliberation_id} is {delib['status']}"
+            )
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO journal_entries
+                    (deliberation_id, cycle_id, phase, delta_kind, delta, content)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (deliberation_id, cycle_id, delib["phase"], delta_kind,
+                 delta, content),
+            )
+            conn.execute(
+                "UPDATE deliberations SET updated_at = CURRENT_TIMESTAMP "
+                "WHERE id = ?",
+                (deliberation_id,),
+            )
+            conn.commit()
+            entry_id = cursor.lastrowid
+        print(f"[DB] Journal entry {entry_id} on {deliberation_id} "
+              f"({delta_kind}, {len(content)} chars)")
+        return entry_id
+
+    def get_journal_entries(
+        self, deliberation_id: str, last_n: int = 5
+    ) -> list[dict]:
+        """Return the most recent N entries for a deliberation, oldest
+        first (so the caller reads them in written order)."""
+        last_n = max(1, min(int(last_n), 20))
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                """
+                SELECT * FROM (
+                    SELECT * FROM journal_entries
+                    WHERE deliberation_id = ?
+                    ORDER BY id DESC LIMIT ?
+                ) ORDER BY id ASC
+                """,
+                (deliberation_id, last_n),
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def count_journal_entries(self, deliberation_id: str) -> int:
+        """Total entry count for a deliberation."""
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "SELECT COUNT(*) AS n FROM journal_entries "
+                "WHERE deliberation_id = ?",
+                (deliberation_id,),
+            )
+            return cursor.fetchone()["n"]
+
+    def count_consecutive_no_delta(self, deliberation_id: str) -> int:
+        """Number of trailing journal entries whose delta_kind is
+        'no_delta' — the mechanical progress sense (spec §2). Resets to 0
+        the moment any entry declares a real delta."""
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                """
+                SELECT delta_kind FROM journal_entries
+                WHERE deliberation_id = ?
+                ORDER BY id DESC
+                """,
+                (deliberation_id,),
+            )
+            n = 0
+            for row in cursor.fetchall():
+                if row["delta_kind"] == "no_delta":
+                    n += 1
+                else:
+                    break
+            return n
+
+    def search_journal(
+        self,
+        query: str,
+        deliberation_id: Optional[str] = None,
+        limit: int = 10,
+    ) -> list[dict]:
+        """FTS5 search across journal entries ("did I already consider
+        X?"), optionally scoped to one deliberation. Returns id +
+        deliberation_id + phase + delta_kind + created_at + snippet."""
+        clean_query = sanitize_fts_query(query)
+        if not clean_query:
+            return []
+        sql = """
+            SELECT j.id, j.deliberation_id, j.phase, j.delta_kind,
+                   j.created_at,
+                   snippet(journal_fts, 0, '[', ']', ' … ', 12) AS snippet,
+                   rank
+            FROM journal_entries j
+            JOIN journal_fts ON j.id = journal_fts.rowid
+            WHERE journal_fts MATCH ?
+        """
+        params: list = [clean_query]
+        if deliberation_id:
+            sql += " AND j.deliberation_id = ?"
+            params.append(deliberation_id)
+        sql += " ORDER BY rank LIMIT ?"
+        params.append(limit)
+        try:
+            with self._get_connection() as conn:
+                cursor = conn.execute(sql, params)
+                return [dict(row) for row in cursor.fetchall()]
+        except Exception as e:
+            print(f"⚠️  Journal search failed for '{clean_query}': {e}")
+            return []
 
     # =====================================================================
     # MEMORY ENTRY METHODS (new in v2.3)

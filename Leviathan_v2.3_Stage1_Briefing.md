@@ -7173,3 +7173,143 @@ plus the §32 everyday-end self-modification surface.
   (The `classify_and_route` non-streaming call is fine: `max_tokens=10`.)
 - §51's don't-do list still applies in full, especially: boot manually
   before starting the watchdog.
+
+---
+
+## 53. Current state — end of session 2026-07-03 (extended-deliberation substrate: journal + delta discipline)
+
+Session started as a Fable-5 fresh-eyes read of the whole system (verdict
+recorded below), then built the extended-deliberation substrate — the
+answer to Jason's "could it think about what our goals should be for a day
+and come back with a short report?" question. New spec
+`DELIBERATION_SPEC.md`; Parts 1–2 implemented on branch
+`claude/leviathan-fable5-review-qnbbad` (branched off
+`claude/leviathan-design-review-glfs8q`, so it carries §50–§52 and
+everything before). **Rides the next deploy; live ARC checkout untouched;
+pipeline state unchanged this session.**
+
+### The fresh-eyes verdict (Fable 5, recorded so it isn't lost)
+
+Agrees with §52's: not missing a cognitive organ; launch hours remain the
+top gap. Additions to the record:
+
+- **The report half of "think for a day, report back" is nearly free; the
+  sustained-thinking half was the missing substrate.** The scratchpad's 8K
+  cap is right for decisions and wrong for deliberation — hour six needs
+  hour one's considered-and-rejected paths, which repeated distillation
+  throws away. §52's meta-observation ("the highest-functioning Leviathan
+  is the Jason+Claude loop") names the fix: the loop's thinking substrate
+  is the *briefing itself* — append-only, unbounded, distillations layered
+  on top, re-read cold each session. This session gave Leviathan its own
+  briefing (the journal).
+- **Self-regulation calibration.** Every place the design trusted pure
+  model self-regulation, the live runs voted for adding a mechanical bound
+  (wind-down never fired; mark_goal_done spree §45; step thrash §49). The
+  deliberation substrate therefore ships its progress sense mechanical
+  from day one (the no-delta rule) instead of waiting for the failure.
+- **Silent-degradation detection is the month-scale risk** (canonical
+  example: retrieval running 100% global_fallback for a full run, §46,
+  caught only by human log-reading). Detection currently doesn't scale
+  with self-mod volume; outcome-sense + drift-flag machinery is the
+  intended answer and is nascent. After uptime, point effort there before
+  more autonomy features.
+
+### Code shipped this session (branch `claude/leviathan-fable5-review-qnbbad`)
+
+- **`DELIBERATION_SPEC.md` (new)** — full design: gap statement, data
+  model, tools, context surface, prompt, deferred parts (dedicated
+  dispatch lane, morning-review fresh-eyes cycle, report visuals /
+  DAG-diff render, consolidator distillation of concluded journals,
+  cycle_summary deliberation_id stamp).
+- **`db.py`** — `deliberations` table (id/title/question/status/phase/
+  goal_id/report; status ∈ active|concluded, phase ∈ diverge|research|
+  adversarial|converge) + `journal_entries` (append-only; delta_kind ∈
+  new_evidence|new_option|killed_option|confidence_shift|synthesis|
+  no_delta; cycle_id provenance; phase stamped at write time) +
+  `journal_fts` (external-content FTS5, AI/AD triggers — no update
+  trigger by design, the table is append-only). Accessors:
+  `create_deliberation`, `get_deliberation`, `get_active_deliberations`
+  (with entry stats for the context surface), `set_deliberation_phase`,
+  `conclude_deliberation` (rowcount-guarded, terminal),
+  `append_journal_entry`, `get_journal_entries`, `count_journal_entries`,
+  `count_consecutive_no_delta` (the mechanical progress sense),
+  `search_journal`. New tables land via `initialize_schema`'s
+  CREATE-IF-NOT-EXISTS on next boot; no migration needed.
+- **`run_cognitive.py`** — `_make_deliberation_tools(db, brainstormer)`:
+  six closures installed on the brainstormer's base tools after
+  construction (spawn_scouts pattern, for current_cycle_id provenance),
+  available every cycle. Caps: 2 active deliberations, 6000 chars/entry
+  (journal unbounded in total). `journal_append` returns
+  consecutive-no-delta count and, at ≥3, a pivot-or-converge warning —
+  the model is told, as an observation, when its last three entries added
+  nothing. Abandonment = a concluded deliberation whose report says so
+  (one terminal state).
+- **`agents.py`** — six actions on `BrainstormerAction`
+  (`start_deliberation`, `journal_append`, `journal_read`,
+  `journal_search`, `set_deliberation_phase`, `conclude_deliberation`) +
+  eight fields + dispatch branches. delta_kind/phase validation lives at
+  the tool layer (correctable observation, not a pydantic literal_error —
+  the §49 lesson).
+- **`context.py`** — "Active deliberations" manifest section, rendered
+  ONLY when one exists (no standing advertisement; §38.3
+  over-watching-attractor discipline), protected. Shows id/title/phase/
+  entry count/last-entry age/last delta line, and flags ≥2 consecutive
+  no-delta entries inline.
+- **`prompts/brainstormer.yaml`** — "SUSTAINED DELIBERATION" section:
+  when to start (Jason asks, or the question demonstrably exceeds one
+  cycle — conservative), the per-cycle loop (reorient via journal_read →
+  advance → journal_append with honest delta_kind), phase obligations
+  (diverge must hold ≥2 genuinely different framings — hard gate against
+  frame-deepening; adversarial must steelman a loser), the no-delta rule,
+  conclude-then-short-matrix_send (the send door makes "overnight
+  deliberation → morning report" the native shape). Tool manifest updated.
+  Hot-reloads; the code files need the restart they were already getting.
+
+### Verification
+
+- `test_deliberation.py` (new): **47/47** — DB lifecycle, validation,
+  no-delta counting, FTS (incl. scope filter + delta-column search), tool
+  happy paths + cycle provenance, cap/warning/validation paths,
+  active-stats for the context surface.
+- Full offline regression green: context_section_resolve 13/13, locutus
+  21/21, nio_log_filter 8/8, prompt_loader 4/4, promotion 10/10,
+  rate_limiter 10/10, readonly_validator 8/8, restart_watchdog 5/5,
+  promote_confirm e2e 2/2. All touched files `py_compile`-clean;
+  `run_cognitive`/`agents`/`context` import-tested (sandbox has
+  pydantic/openai/matrix-nio).
+- End-to-end smoke through the real dispatcher (`AgentRunner.
+  _dispatch_brainstormer_action`) with a stub API env: all six actions
+  round-trip; context section appears while active and disappears on
+  conclude; DB re-init idempotency confirmed.
+- brainstormer.yaml parses (29 tools in manifest).
+
+### Open items / next session priorities
+
+1. **Launch** (unchanged from §51/§52 — still the top priority; this
+   session's work rides that deploy).
+2. **First live deliberation as a validation workload** once §49 fixes
+   are confirmed stable: Jason asks for a day of goals-thinking via
+   Matrix. Watch: does it reorient via journal_read (vs re-deriving),
+   are delta_kinds honest, does the no-delta warning ever fire and does
+   it actually pivot, is the concluded report decision-first. This
+   exercises scratchpad, scouts, phases, and Locutus in one shot.
+3. **Deferred spec parts on observed signal** (spec §7): dispatch lane if
+   deliberations stall for lack of idle cycles; morning-review cycle;
+   DAG-diff report visual; consolidator distillation of concluded
+   journals; cycle_summary stamp.
+4. §52's items 2–4 (offsite backup leg, ingestion, outcome sense) and
+   §51's parked specs — unchanged.
+
+### Don't do
+
+- §15–§52 "Don't do" lists apply in full.
+- Don't let deliberations become the default posture — start one only on
+  Jason's ask or a demonstrably cycle-exceeding question; the 2-active
+  cap is deliberate (§38.3 over-watching-attractor).
+- Don't soften the no-delta rule or the per-entry cap without re-deriving
+  the substitute pressure — they are the §16.4-style forcing functions of
+  this substrate.
+- Don't add journal edit/delete. Append-only is the design: revision is a
+  new entry; the record of changing one's mind is the valuable part.
+- Don't touch the scratchpad cap as part of deliberation work — the
+  journal exists precisely so the pad doesn't have to grow.

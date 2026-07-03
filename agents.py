@@ -181,6 +181,12 @@ class BrainstormerAction(BaseModel):
         "set_jason_timezone",
         "get_current_time",
         "set_availability",
+        "start_deliberation",
+        "journal_append",
+        "journal_read",
+        "journal_search",
+        "set_deliberation_phase",
+        "conclude_deliberation",
         "set_goal",
         "add_goal_edge",
         "set_decomposition_status",
@@ -256,6 +262,71 @@ class BrainstormerAction(BaseModel):
         "Jason actually signals it — never inferred silently."
     )
 
+    # --- Extended-deliberation fields (DELIBERATION_SPEC Part 2) ---
+    deliberation_id: Optional[str] = Field(
+        default=None,
+        description="The deliberation being operated on (actions "
+        "'journal_append', 'journal_read', 'set_deliberation_phase', "
+        "'conclude_deliberation'; optional scope filter for "
+        "'journal_search'). Returned by start_deliberation and shown in "
+        "the Active deliberations context section."
+    )
+    deliberation_title: Optional[str] = Field(
+        default=None,
+        description="Short handle for a new deliberation "
+        "(action='start_deliberation')."
+    )
+    deliberation_question: Optional[str] = Field(
+        default=None,
+        description="The full question being deliberated "
+        "(action='start_deliberation'). Start one only when Jason asks for "
+        "sustained thinking or a question demonstrably exceeds one cycle — "
+        "not as a default posture."
+    )
+    journal_content: Optional[str] = Field(
+        default=None,
+        description="Entry body for action='journal_append'. One coherent "
+        "unit of thinking (cap ~6000 chars/entry; the journal is unbounded "
+        "in total and append-only — revise by writing a new entry, never "
+        "by rewriting). The journal holds thinking; scouts and bash hold "
+        "evidence."
+    )
+    journal_delta_kind: Optional[str] = Field(
+        default=None,
+        description="What this entry added (action='journal_append'; "
+        "required): 'new_evidence', 'new_option', 'killed_option', "
+        "'confidence_shift', 'synthesis', or 'no_delta'. Be honest — "
+        "no_delta is a respectable answer, and three consecutive no_delta "
+        "entries trigger a pivot-or-converge warning."
+    )
+    journal_delta: Optional[str] = Field(
+        default=None,
+        description="One-line statement of what changed since the last "
+        "entry (action='journal_append'). Shown in the Active "
+        "deliberations context section."
+    )
+    journal_last_n: Optional[int] = Field(
+        default=None,
+        description="How many recent entries to fetch for "
+        "action='journal_read' (default 5, capped at 20)."
+    )
+    deliberation_phase: Optional[str] = Field(
+        default=None,
+        description="Target phase for action='set_deliberation_phase': "
+        "'diverge' (hold >=2 genuinely different framings), 'research' "
+        "(evidence per framing, scouts first), 'adversarial' (argue "
+        "against the current leader), or 'converge' (commit and write the "
+        "report)."
+    )
+    deliberation_report: Optional[str] = Field(
+        default=None,
+        description="Final report for action='conclude_deliberation'. "
+        "Decision-first: recommendation, the framings held in competition "
+        "and why the losers lost, open questions only Jason can answer. "
+        "If abandoning, say so and why — abandonment is a concluded "
+        "deliberation whose report explains it."
+    )
+
     # --- Structural-mode mutation fields (§19 item 2 piece 2) ---
     # Only meaningful in structural cycles; the dispatcher returns a 'no
     # tool available' observation in non-structural cycles so partial wiring
@@ -286,7 +357,8 @@ class BrainstormerAction(BaseModel):
         description="The goal being operated on. For action='add_goal_edge' "
         "this is the from_goal (the child). For action='set_decomposition_status', "
         "action='mark_goal_done', and action='update_goal_priority', the goal "
-        "whose state is being changed."
+        "whose state is being changed. For action='start_deliberation', the "
+        "optional goal anchoring a DAG-scoped question."
     )
     to_goal: Optional[str] = Field(
         default=None,
@@ -1204,6 +1276,71 @@ class AgentRunner:
             if "set_availability" in tools:
                 return tools["set_availability"](state)
             return '{"error": "No set_availability tool available"}'
+
+        # --- Extended-deliberation tools (DELIBERATION_SPEC Part 2) ---
+        # Base tools (installed every cycle); validation of ids, phases,
+        # and delta kinds lives in the tool layer so the model gets a
+        # correctable observation instead of a pydantic literal_error.
+
+        elif action == "start_deliberation":
+            title = parsed.deliberation_title or ""
+            question = parsed.deliberation_question or ""
+            print(f"      [StartDeliberation]: {title[:80]}")
+            if "start_deliberation" in tools:
+                return tools["start_deliberation"](title, question, parsed.goal_id)
+            return '{"error": "No start_deliberation tool available"}'
+
+        elif action == "journal_append":
+            did = parsed.deliberation_id or ""
+            content = parsed.journal_content or ""
+            kind = parsed.journal_delta_kind or ""
+            print(f"      [JournalAppend]: {did} kind={kind} "
+                  f"{len(content)} chars")
+            if not did:
+                return '{"error": "journal_append requires deliberation_id"}'
+            if "journal_append" in tools:
+                return tools["journal_append"](
+                    did, content, kind, parsed.journal_delta
+                )
+            return '{"error": "No journal_append tool available"}'
+
+        elif action == "journal_read":
+            did = parsed.deliberation_id or ""
+            n = parsed.journal_last_n if parsed.journal_last_n is not None else 5
+            print(f"      [JournalRead]: {did} last_n={n}")
+            if not did:
+                return '{"error": "journal_read requires deliberation_id"}'
+            if "journal_read" in tools:
+                return tools["journal_read"](did, n)
+            return '{"error": "No journal_read tool available"}'
+
+        elif action == "journal_search":
+            q = parsed.query or ""
+            print(f"      [JournalSearch]: {q[:120]}")
+            if "journal_search" in tools:
+                return tools["journal_search"](q, parsed.deliberation_id)
+            return '{"error": "No journal_search tool available"}'
+
+        elif action == "set_deliberation_phase":
+            did = parsed.deliberation_id or ""
+            phase = parsed.deliberation_phase or ""
+            print(f"      [DeliberationPhase]: {did} -> {phase}")
+            if not did:
+                return '{"error": "set_deliberation_phase requires deliberation_id"}'
+            if "set_deliberation_phase" in tools:
+                return tools["set_deliberation_phase"](did, phase)
+            return '{"error": "No set_deliberation_phase tool available"}'
+
+        elif action == "conclude_deliberation":
+            did = parsed.deliberation_id or ""
+            report = parsed.deliberation_report or ""
+            print(f"      [ConcludeDeliberation]: {did} "
+                  f"report={len(report)} chars")
+            if not did:
+                return '{"error": "conclude_deliberation requires deliberation_id"}'
+            if "conclude_deliberation" in tools:
+                return tools["conclude_deliberation"](did, report)
+            return '{"error": "No conclude_deliberation tool available"}'
 
         # --- Structural-mode mutation tools (§19 item 2 piece 2) ---
         # Each requires the tool to be installed by the runner; absent-tool
