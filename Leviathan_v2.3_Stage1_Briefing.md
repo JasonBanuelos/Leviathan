@@ -7327,6 +7327,54 @@ no-active, paced-fresh, never-journaled-after-window, oldest-wins,
 concluded-drops-out). Full offline regression re-run green;
 run_cognitive.py compiles and imports clean.
 
+### Same-session addendum 2 — two forward specs drafted + offsite-backup destination decided
+
+Per Jason's direction, the remaining Fable-session budget went to specs
+(zero deploy risk; the frozen branch stays the freeze point):
+
+- **`OUTCOME_SENSE_SPEC.md` (new)** — the "did it help?" sense; closes
+  §52 item 4. Delivery provenance (goal_id/cycle_id stamped on outbound
+  messages at the Locutus chokepoints; `outbound_drafts.refs` carries it
+  through held drafts) → consolidator reaction-extraction into an
+  append-once `outcome_events` table (valence positive/negative/mixed/
+  unclear/silent; reaction message ids MANDATORY for non-silent claims —
+  the §49 false-fact defense made structural; 48h *door-open* reaction
+  window so silence means something) → "Recent outcomes" render in goal
+  context + repeated-pattern promotion to goal-tagged memories. Core
+  stances: reactions are evidence about r, not reward to maximize
+  (inverse-problem framing from the meta-goal drafts); attribution is
+  conservative-or-absent; silence is low-information; outcome evidence
+  does NOT auto-adjust goal priority in v1 (the Goodhart shortcut,
+  explicitly declined). Part 4 reserves calibration hooks for the
+  future confidence sense (Locutus Phase 2 dependency).
+- **`VITALS_SPEC.md` (new)** — the silent-degradation answer; ~16
+  counters (most derivable from cycle_summary / drift_flag_flux /
+  journal / ledger today; four need one-line capture counters:
+  retrieval path share — the §46 flagship gap — per-tool error share,
+  consolidation validation errors, retrieval empties). Narrow `vitals`
+  table written by a consolidator-rider pass; two render surfaces (a
+  compact context section so the system is the first reader of its own
+  vitals, and a weekly one-paragraph digest to Jason through the door).
+  v1 is trends only, zero thresholds (§38.5). Part 4 (post-baseline
+  v2): `vital_assertions` — per-feature aliveness predicates whose
+  trips emit drift-flag-shaped signals into the existing §1g plumbing.
+  The scaling discipline: **every feature ships with its vital
+  declared**, eventually including self-mods via request_promotion.
+
+**Offsite backup decision (settled with Jason, 2026-07-03):** destination
+is **Google Drive via rclone**, token scoped to `drive.file` (can only
+see files it created — a token on ARC can't read the rest of Drive; Drive
+30-day trash absorbs worst-case deletion). Push piggybacks the existing
+`backup_db.py` hourly loop (no cron, runs exactly when the DB changes),
+env-gated via `LEVIATHAN_OFFSITE_REMOTE` so it deploys inert until Jason
+does the one-time `rclone config` on ARC. Threat model recorded: the
+offsite leg defends against shared-*account* failure (ARC access ending
+with the PhD or without warning, quota purges, admin action, anything
+inside the account deleting files — workers have full bash on the same
+filesystem; §32.7's scope boundary is policy, not mechanism), not against
+ARC hardware. Implementation is Opus-session-sized; `backup.offsite_age`
+is already in VITALS_SPEC's v1 metric set to keep the leg honest.
+
 ### Open items / next session priorities
 
 1. **Launch** (unchanged from §51/§52 — still the top priority; this
@@ -7339,9 +7387,13 @@ run_cognitive.py compiles and imports clean.
    deliberation-type cycles appear in cycle_summary at roughly the pace
    window when idle. This exercises scratchpad, scouts, phases, the
    idle lane, and Locutus in one shot.
-3. **Deferred spec parts on observed signal** (spec §7): morning-review
-   cycle; DAG-diff report visual; consolidator distillation of concluded
-   journals (the memory-integration seam).
+3. **Offsite backup leg** (destination decided above) — first
+   Opus-session-sized code item; week one post-launch.
+4. **VITALS Parts 1-3** (one session) then **OUTCOME_SENSE Parts 1-3**
+   (a session each), post-launch, against live data.
+5. **Deferred spec parts on observed signal** (DELIBERATION_SPEC §7):
+   morning-review cycle; DAG-diff report visual; consolidator
+   distillation of concluded journals (the memory-integration seam).
 4. §52's items 2–4 (offsite backup leg, ingestion, outcome sense) and
    §51's parked specs — unchanged.
 
