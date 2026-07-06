@@ -7375,10 +7375,44 @@ filesystem; §32.7's scope boundary is policy, not mechanism), not against
 ARC hardware. Implementation is Opus-session-sized; `backup.offsite_age`
 is already in VITALS_SPEC's v1 metric set to keep the leg honest.
 
+### Same-session addendum 3 — self-knowledge seed wave 2
+
+`seed_self_knowledge_v2.py` (new; sibling of the §39 wave-1 script,
+additive, idempotent, dry-run default). Four entries, chosen by the
+filter *seed only what no prompt carries* — prompts are always in
+context and hot-reload, so duplicating their content into memory adds
+retrieval noise and goes stale:
+
+1. **Senses & governance layer** (fact) — what was added §47-§53 and
+   which specs are intent-not-behavior.
+2. **Deliberation/journal memory seam** (pattern) — **the load-bearing
+   one**: recall() does not and will not index journals/reports while
+   consolidator distillation stays deferred, so this entry is what lets
+   a future recall-first cycle rediscover its own past deliberations
+   (journal_search / database_query paths spelled out).
+3. **Operational self-model** (pattern) — the §45-§49 empirical
+   lessons as self-knowledge: failures are substrate-not-cognition,
+   features fail silent, mechanical bounds are calibration to work
+   with, frame-deepening is the default failure mode on open questions.
+4. **Spec-file map** (pattern) — repo-root design docs one-lined with
+   built/unbuilt status; complements wave 1's briefing index (which
+   predates §38+ and every spec file).
+
+Verified on a temp DB: 4 inserted; re-run 0 inserted / 4 weight-bumped;
+all four surface as the top recall hit for their natural query shapes
+("past deliberation report", "quiet hours send door", "silent failure
+debugging", "spec roadmap unbuilt").
+
+**Launch-step addition:** run `python3 seed_self_knowledge_v2.py`
+(dry-run, eyeball) then `--apply` on ARC at deploy, alongside the §44
+seed pattern. Any time after `git pull` works; it is additive and safe
+against the live DB.
+
 ### Open items / next session priorities
 
 1. **Launch** (unchanged from §51/§52 — still the top priority; this
-   session's work rides that deploy).
+   session's work rides that deploy). Now includes the
+   `seed_self_knowledge_v2.py --apply` step above.
 2. **First live deliberation as a validation workload** once §49 fixes
    are confirmed stable: Jason asks for a day of goals-thinking via
    Matrix. Watch: does it reorient via journal_read (vs re-deriving),
