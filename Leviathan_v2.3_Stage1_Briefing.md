@@ -7444,3 +7444,79 @@ against the live DB.
   new entry; the record of changing one's mind is the valuable part.
 - Don't touch the scratchpad cap as part of deliberation work — the
   journal exists precisely so the pad doesn't have to grow.
+
+---
+
+## 54. INCIDENT — 2026-07-06 launch day: stale-task DB overwrite + restart into a held job
+
+**What happened.** First relaunch on the §53 branch (job 617775, healthy
+after dodging broken node owl074). Boot was clean — quiet Matrix connect,
+pacer green, prompt sizes 15-20% of cap, sane backlog triage closing
+stale May projects. At iteration ~14, the P2 leaf dispatcher pulled
+`task_b9770e46` — "Copy database from leviathan_stable to leviathan_v2.3
+and trigger restart," a **five-week-old migration leaf** under the May-30
+project `task_6ca4083a` ("Implement Claude's performance audit
+recommendations"). The worker executed it faithfully: at 16:03 it copied
+`~/leviathan_stable`'s ancient DB (25.6MB, pre-Stage-1 schema) over the
+live `data/cognitive_run.db` (36.2MB) **mid-run**, then triggered
+`restart_system`. Every subsequent "no such table:
+system_heartbeats/system_state/scratchpads/agent_context_logs" and "no
+column named goal_id" was the running process reading the old schema —
+the heartbeat warnings were the overwrite's first symptom, not a
+separate bug. The restart itself worked exactly as fixed in §46
+(submitted 617783, notified Jason, exited) — but the self-resubmit
+landed on owl074 and went "(user env retrieval failed, requeued held)":
+a silent outage the §46 fix cannot prevent, because the restart path
+carried no node exclusion.
+
+**Recovery.** scancel 617783 (it must never boot — migrations would run
+on the wrong DB). The §32.7 hourly backup loop had snapshotted at
+~15:57, six minutes before the overwrite — quarantine the overwritten
+file (kept, per DP), restore the snapshot, verify tables, neutralize
+`task_b9770e46` (failed_resolved + explanatory result_summary), pause
+`task_6ca4083a`, sweep remaining pending leaves for other stale
+pipeline-mutating tasks, `git status` the checkout for worker code
+edits, relaunch. Net state loss: ~6 minutes. **The backup loop paid for
+itself on day one** — and the offsite leg's priority is now
+empirically argued, not theoretical.
+
+**Root cause, precisely.** Not the worker (it did its job), not the
+task's author (it made sense in May). The hole is **mechanical dispatch
+of stale leaves**: P2 executes pending leaves FIFO with no freshness
+gate and no brainstormer re-look. The §50 time sense renders ages in
+the *brainstormer's* context — but P2 dispatch never consults the
+brainstormer. A five-week-old instruction to overwrite the substrate
+sailed through with zero deliberation. Secondary gap: §32.4 classes
+DB-file replacement as a substrate-destructive op requiring
+authorization — but that policy lives in goal descriptions and
+brainstormer prompts; the worker tier (full bash) has no mechanical
+guard on state-bearing artifacts.
+
+**Response candidates (Opus sessions, cheapest first per §38.5):**
+1. **Stale-leaf gate on P2 dispatch** — leaves older than N days (lean:
+   7) route to a brainstormer confirmation cycle instead of direct
+   execution; the brainstormer sees the age stamp and decides
+   dispatch/rewrite/kill. Closes the actual hole; one session.
+2. **Worker-tier write guard on state-bearing paths** — env_adapter
+   blocks writes targeting `data/cognitive_run.db*` and
+   `data/backups/` at the worker bash layer (narrow denylist, §32.2
+   boundary-artifact discipline). Mechanical backstop for (1).
+3. **Restart path inherits node exclusions** — done same-day as TEMP:
+   `#SBATCH --exclude=owl074` baked into run_cognitive.sh so
+   self-resubmits dodge the broken node; remove when ARC fixes it.
+   The durable shape (env-driven exclude list) can land with (1).
+
+**Also validated this run before the incident:** noise fixes (quiet
+Matrix connect, capped device list), rate pacer (411/1000 hourly peak,
+zero 429s), per-role models live, message pruning holding at 13 msgs,
+[PromptSize] 15-30%, backlog triage closing stale message-roots
+cleanly. [RetrievalPath] still 100% global_fallback — with the note
+that lineage may be empty of *data* (few memories carry goal_id), not
+broken; first Opus item stands.
+
+**Don't do:** don't release/boot any job against a DB whose schema
+vintage you haven't confirmed; don't delete the quarantined overwritten
+DB (it holds ~5 min of post-copy writes incl. 4 memories); don't start
+the watchdog until a post-restore boot runs clean (stale heartbeats +
+watchdog = kill loop); don't remove the owl074 exclude until ARC
+confirms the node is fixed.

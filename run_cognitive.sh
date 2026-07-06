@@ -10,6 +10,13 @@
 #SBATCH --output=logs/cognitive-%j.log
 #SBATCH --error=logs/cognitive-%j.err
 #SBATCH --open-mode=append
+# TEMP (2026-07-06): owl074 cannot build user envs or write to /home —
+# every launch there dies "(user env retrieval failed, requeued held)".
+# Baked in (not just CLI) so SELF-RESUBMITS inherit it: the 617775
+# restart_system relaunch landed on owl074 and went held — a silent
+# outage the §46 fix can't prevent. Remove when ARC drains/fixes owl074
+# (4Help ticket filed).
+#SBATCH --exclude=owl074
 
 # =====================================================================
 # Cognitive Pipeline v2 — Slurm Job Script
