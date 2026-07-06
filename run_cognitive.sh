@@ -9,6 +9,7 @@
 #SBATCH --time=48:00:00
 #SBATCH --output=logs/cognitive-%j.log
 #SBATCH --error=logs/cognitive-%j.err
+#SBATCH --open-mode=append
 
 # =====================================================================
 # Cognitive Pipeline v2 — Slurm Job Script
