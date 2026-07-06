@@ -7520,3 +7520,17 @@ DB (it holds ~5 min of post-copy writes incl. 4 memories); don't start
 the watchdog until a post-restore boot runs clean (stale heartbeats +
 watchdog = kill loop); don't remove the owl074 exclude until ARC
 confirms the node is fixed.
+
+**§54 addendum (same day):** two more landmines of the same class found
+by the pending-leaf sweep and neutralized: `task_e67ac45a` ("fix
+corrupted messages table and restart the system") and `task_d446a162`
+(patch run_cognitive.py) — both April-24 relics under still-active
+roots. Operational gotcha discovered during recovery: **ARC's `sqlite3`
+CLI lacks the FTS5 module, so any manual WRITE to tasks / messages /
+memory_entries / journal_entries fails at prepare** (their AFTER
+UPDATE/INSERT triggers touch FTS5 tables). Reads are fine. All manual
+DB surgery must go through `python3` (bundled sqlite has FTS5). The
+neutralization judgment rule applied: no task predating June auto-runs;
+stale pipeline-mutating leaves get failed_resolved with an explanatory
+result_summary, their roots paused for the system to re-triage
+deliberately post-recovery.
