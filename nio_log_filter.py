@@ -43,6 +43,19 @@ _PATTERNS = (
     "missing megolm session",
     "no inbound session",
     "missing inbound session",
+    # Two adjacent patterns observed on the 2026-07 relaunch smoke (the
+    # original six were confirmed working live in the same run). Both fire
+    # per-device/per-event against ~300 lurker devices in the room:
+    #   - group-session establishment logs one line per device without an
+    #     olm session (sessions are claimed on demand; expected, harmless)
+    #   - historical-event replay logs one line per undecryptable event
+    #     from unknown devices (§45 noted these as cosmetic at boot)
+    # The undecryptable pattern is deliberately the FULL nio wording
+    # (including "from a unknown device") so undecryptable events from
+    # KNOWN devices — e.g. a live Jason message failing to decrypt —
+    # stay visible for triage.
+    "missing session for device",
+    "undecryptable megolm event from a unknown device",
 )
 
 

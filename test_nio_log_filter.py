@@ -36,6 +36,14 @@ def test_filter_logic():
     check("drops 'No Megolm session'", f.filter(_make_record("nio.crypto", "No Megolm session")) is False)
     check("keeps 'Olm account loaded from store'", f.filter(_make_record("nio", "Olm account loaded from store")) is True)
     check("keeps 'Decryption failed: malformed payload'", f.filter(_make_record("nio", "Decryption failed: malformed payload")) is True)
+    # 2026-07 relaunch-smoke patterns:
+    check("drops 'Missing session for device ...'", f.filter(_make_record("nio.crypto", "Missing session for device CebMqftHHF")) is False)
+    check("drops undecryptable-from-UNKNOWN-device", f.filter(_make_record("nio.crypto", "Received a undecryptable Megolm event from a unknown device HHF...")) is False)
+    # The narrow-wording guarantee: undecryptable events NOT attributed to
+    # an unknown device (e.g. a live message from a known device failing
+    # to decrypt) must stay visible for triage.
+    check("keeps undecryptable from KNOWN device", f.filter(_make_record("nio.crypto", "Received a undecryptable Megolm event from device CebMqftHHF")) is True)
+    check("keeps generic undecryptable wording", f.filter(_make_record("nio.crypto", "Received an undecryptable event")) is True)
 
 
 def test_lazy_child_logger_suppressed():

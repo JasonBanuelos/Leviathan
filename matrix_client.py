@@ -354,10 +354,18 @@ The bot tried to enable encryption automatically but doesn't have sufficient per
                         device_count = sum(len(devices) for devices in query_response.device_keys.values())
                         print(f"✅ Keys queried: {len(query_response.device_keys)} users, {device_count} devices")
                         
-                        # Log device info for debugging
+                        # Log a device sample for debugging. Rooms with
+                        # long-lived matrix.org accounts carry hundreds of
+                        # stale devices; enumerating all of them printed
+                        # 300+ lines at boot (2026-07 relaunch smoke).
+                        _shown = 0
                         for user_id, devices in query_response.device_keys.items():
                             for device_id, device_info in devices.items():
-                                print(f"   - {user_id}:{device_id}")
+                                if _shown < 10:
+                                    print(f"   - {user_id}:{device_id}")
+                                _shown += 1
+                        if _shown > 10:
+                            print(f"   … and {_shown - 10} more devices (list capped at 10)")
                     else:
                         print(f"⚠️  Keys query response: {query_response}")
                     
