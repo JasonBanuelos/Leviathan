@@ -55,6 +55,13 @@ SLURM_WALLTIME = int(os.environ.get("MINI_SLURM_WALLTIME", "172800"))
 SLURM_SCRIPT = os.environ.get("MINI_SLURM_SCRIPT", None)
 IDLE_POLL_INTERVAL = 5
 RESUBMIT_BUFFER = 1800
+# P4 re-strategize damper: once a full re-strategize has run for a given
+# failed/stuck-task set, don't run another for the SAME set within this
+# window — give the slot to structural/deliberation lanes instead. Run
+# 617798 burned most of its iterations re-litigating the same 2-3 stale
+# May failures in full 40-step cycles every ~6 minutes.
+RESTRATEGIZE_COOLDOWN_S = int(
+    os.environ.get("LEVIATHAN_RESTRATEGIZE_COOLDOWN_S", "7200"))
 # K2.6 brainstormer cycles can run 60-90 min. Don't start a new cycle
 # unless this much walltime remains, otherwise the cycle dies mid-
 # thought when Slurm kills the job. Set conservatively higher than
@@ -439,7 +446,7 @@ def main():
                 "read_jason_message": _make_read_jason_tool(db),
                 "set_jason_timezone": _make_set_timezone_tool(db),
                 "get_current_time": _make_get_current_time_tool(db),
-                "set_availability": locutus.make_set_availability_tool(db),
+                "set_availability": locutus.make_set_availability_tool(db, matrix),
             },
             stream=True,
             heartbeat_callback=_agent_heartbeat,
@@ -855,6 +862,39 @@ def main():
             failed_tasks = [t for t in project_state if t["status"] in ("failed", "stuck")]
 
             if failed_tasks:
+                # Damper: the same unchanged failed set gets ONE full
+                # re-strategize per cooldown window, not one per iteration
+                # (617798: 40-step cycles every ~6 min over the same 2-3
+                # stale May failures). The freed slot goes to structural /
+                # deliberation lanes, mirroring the healthy-idle branch.
+                # Does not touch the stuck counter — damped coasting is
+                # deliberate, not stuckness.
+                if _should_damp_restrategize(db, failed_tasks):
+                    print(f"🧠 Re-strategize damped: same "
+                          f"{len(failed_tasks)} failed/stuck task(s) "
+                          f"already re-strategized within "
+                          f"{RESTRATEGIZE_COOLDOWN_S // 60}m — slot goes "
+                          f"to structural/deliberation lanes.")
+                    if _attempt_structural_cycle(
+                        db=db, brainstormer=brainstormer,
+                        context_builder=context_builder,
+                        loader=loader, matrix=matrix,
+                        worker_runner=worker_runner,
+                        reviewer_runner=reviewer_runner,
+                        iteration=iteration,
+                    ):
+                        continue
+                    if _attempt_deliberation_cycle(
+                        db=db, brainstormer=brainstormer,
+                        context_builder=context_builder,
+                        loader=loader, matrix=matrix,
+                        worker_runner=worker_runner,
+                        reviewer_runner=reviewer_runner,
+                        root_task=active_root,
+                    ):
+                        continue
+                    time.sleep(IDLE_POLL_INTERVAL)
+                    continue
                 print(f"🧠 Re-strategizing ({len(failed_tasks)} failed/stuck)...")
             else:
                 print("🧠 Assessing project status (no pending tasks)...")
@@ -896,6 +936,19 @@ def main():
                 print(f"[DEBUG] stuck_iterations after increment: {stuck_after}")
                 continue
 
+            if failed_tasks:
+                _p4_reason = (
+                    f"the active project has {len(failed_tasks)} failed/"
+                    f"stuck task(s) to re-strategize: "
+                    + ", ".join(t["id"] for t in failed_tasks[:6])
+                    + ("…" if len(failed_tasks) > 6 else "") + "."
+                )
+            else:
+                _p4_reason = (
+                    "the active project has no pending tasks and "
+                    f"stuck_iterations={stuck_before} — assess status and "
+                    "decide what happens next."
+                )
             result = _run_brainstormer_cycle(
                 brainstormer=brainstormer,
                 context_builder=context_builder,
@@ -903,6 +956,7 @@ def main():
                 worker_runner=worker_runner,
                 reviewer_runner=reviewer_runner,
                 root_task=active_root,
+                cycle_reason=_p4_reason,
             )
             _handle_cycle_result(result, active_root, db)
 
@@ -931,6 +985,31 @@ def main():
             time.sleep(10)
 
 
+def _should_damp_restrategize(db, failed_tasks, now=None) -> bool:
+    """P4 damper decision. True when a full re-strategize already ran for
+    this EXACT failed/stuck-task set within RESTRATEGIZE_COOLDOWN_S — the
+    caller should give the slot to structural/deliberation lanes instead
+    of re-litigating the same failures. When not damped, records this run
+    (side effect) so the next identical set inside the window is damped.
+    Any change in the failed set — a new failure, one resolved — changes
+    the signature and re-strategy runs immediately."""
+    if not failed_tasks:
+        return False
+    now = time.time() if now is None else now
+    sig = ",".join(sorted(t["id"] for t in failed_tasks))
+    try:
+        last = db.last_restrategize()
+        if last is not None:
+            last_ts, last_sig = last
+            if last_sig == sig and (now - last_ts) < RESTRATEGIZE_COOLDOWN_S:
+                return True
+        db.note_restrategize(sig, epoch=int(now))
+    except Exception as e:
+        print(f"⚠️  Re-strategize damper error (non-fatal, not damping): {e}")
+        return False
+    return False
+
+
 # =====================================================================
 # Brainstormer Cycle — unified invocation
 # =====================================================================
@@ -947,6 +1026,7 @@ def _run_brainstormer_cycle(
     claim_goal_id=None,
     cycle_id=None,
     deliberation_focus=None,
+    cycle_reason=None,
 ):
     """
     Run one full brainstormer invocation: build context → explore → decide → handle.
@@ -986,6 +1066,14 @@ def _run_brainstormer_cycle(
             (per §25, `f"cyc_{pid}_{iteration}_{unix_ts}"`). Required
             iff claim_goal_id is set; threaded into the per-step
             heartbeat callback.
+        cycle_reason: One-line statement of why this cycle was dispatched,
+            rendered as a "Cycle dispatch" banner at the top of the user
+            content. When None, a generic reason is derived from the other
+            arguments. Anti-confabulation measure: two 617798 cycles
+            invented Jason messages to explain their own dispatch; the
+            deliberation lane's focus banner empirically prevented this,
+            so every dispatch path now states its cause — including an
+            explicit "there is NO new message" when there isn't.
 
     Returns:
         HandlerResult or None if brainstormer failed (non-structural).
@@ -1303,6 +1391,41 @@ def _run_brainstormer_cycle(
 
     # --- Run brainstormer ---
     user_content = manifest.assemble_user_content()
+
+    # --- Dispatch-cause banner (anti-confabulation; 617798 fix) ---
+    # State why the cycle fired on EVERY path. The deliberation lane's
+    # focus banner already does this and was empirically obeyed; the
+    # unbannered paths produced invented Jason messages instead.
+    if cycle_reason is None and deliberation_focus is None:
+        if claim_goal_id is not None:
+            cycle_reason = (f"structural maintenance claim on goal "
+                            f"{claim_goal_id}.")
+        elif focus_override is not None:
+            cycle_reason = (f"decompose pending task {focus_override['id']}: "
+                            f"'{str(focus_override.get('goal', ''))[:80]}'.")
+        elif unread_messages:
+            cycle_reason = (f"{len(unread_messages)} new message(s) from "
+                            f"Jason — shown in 'New messages from Jason'.")
+        elif root_task is not None:
+            cycle_reason = ("scheduled assessment of the active project — "
+                            "no new message, no pending tasks to run.")
+        else:
+            cycle_reason = ("periodic triage with no active project and no "
+                            "new message.")
+    if cycle_reason is not None and deliberation_focus is None:
+        no_msg_note = ""
+        if not unread_messages:
+            no_msg_note = (
+                " There is NO new message from Jason in this cycle — do not "
+                "infer or remember one. If a decision needs his words, "
+                "retrieve them with search_jason_messages / "
+                "read_jason_message."
+            )
+        user_content = (
+            f"## Cycle dispatch\n"
+            f"This cycle fired because: {cycle_reason}{no_msg_note}\n\n"
+        ) + user_content
+
     if deliberation_focus is not None:
         user_content = (
             f"## Cycle focus\n"
@@ -2014,6 +2137,38 @@ def _make_deliberation_tools(db, brainstormer) -> dict:
     DELIBERATION_ACTIVE_CAP = 2
     JOURNAL_ENTRY_CHAR_CAP = 6000
     NO_DELTA_PIVOT_THRESHOLD = 3
+    DEDUP_WINDOW_H = int(os.environ.get("LEVIATHAN_DELIB_DEDUP_WINDOW_H", "72"))
+
+    # Words too common to carry topic identity for the dedup similarity
+    # check. Deliberation titles/questions are short; without this, "what
+    # should our goals be" matches everything phrased as a question.
+    _DEDUP_STOPWORDS = frozenset(
+        "the and for our what should are was were with that this from have "
+        "has had you your they them will would could can may might been "
+        "being how when where which who whom why not all any into over "
+        "about rest next few more most some".split()
+    )
+
+    def _dedup_tokens(s: str) -> set:
+        s = re.sub(r"[^a-z0-9 ]", " ", (s or "").lower().replace("_", " "))
+        return {w.rstrip("s") for w in s.split()
+                if len(w) >= 3 and w not in _DEDUP_STOPWORDS}
+
+    def _dedup_similar(a: str, b: str, threshold: float) -> bool:
+        ta, tb = _dedup_tokens(a), _dedup_tokens(b)
+        if not ta or not tb:
+            return False
+        return len(ta & tb) / len(ta | tb) >= threshold
+
+    def _find_duplicate(title: str, question: str, candidates: list) -> dict:
+        # Titles need the higher bar: they are 3-4 tokens and often share a
+        # year token, so 0.5 would collide e.g. "Fall 2026 goals" with
+        # "Summer 2026 goals". Questions are longer and topic-specific.
+        for d in candidates:
+            if (_dedup_similar(title, d["title"], 0.6)
+                    or _dedup_similar(question, d["question"], 0.5)):
+                return d
+        return None
 
     def _cycle():
         return getattr(brainstormer, "current_cycle_id", None)
@@ -2023,7 +2178,37 @@ def _make_deliberation_tools(db, brainstormer) -> dict:
             return json.dumps({
                 "error": "start_deliberation requires both a title and the "
                          "question being deliberated."})
+        # Dedup gates run BEFORE the cap check: when the actives ARE the
+        # duplicates, a cap error ("conclude one before starting another")
+        # invites conclude-then-restart churn on the same question.
         active = db.get_active_deliberations()
+        dup = _find_duplicate(title, question, active)
+        if dup is not None:
+            return json.dumps({
+                "error": "duplicate of an ACTIVE deliberation — not created.",
+                "existing": {"id": dup["id"], "title": dup["title"],
+                             "phase": dup["phase"],
+                             "entry_count": dup.get("entry_count")},
+                "hint": "This question is already being deliberated. Reorient "
+                        f"with journal_read('{dup['id']}') and advance it; "
+                        "conclude it when the question is answered.",
+            })
+        concluded = db.get_recently_concluded_deliberations(DEDUP_WINDOW_H)
+        dup = _find_duplicate(title, question, concluded)
+        if dup is not None:
+            report = dup.get("report") or ""
+            return json.dumps({
+                "error": "this question was already deliberated and concluded "
+                         "— not created.",
+                "existing": {"id": dup["id"], "title": dup["title"],
+                             "concluded_at": dup["concluded_at"]},
+                "report_snippet": report[:400],
+                "hint": "The report already exists — do not redo the thinking. "
+                        "Read the full report/journal via journal_read or "
+                        "database_query. Start a new deliberation only for a "
+                        "genuinely different question, and make the title say "
+                        "how it differs.",
+            })
         if len(active) >= DELIBERATION_ACTIVE_CAP:
             return json.dumps({
                 "error": f"active-deliberation cap ({DELIBERATION_ACTIVE_CAP}) "

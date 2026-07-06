@@ -121,13 +121,20 @@ def commit_pending(db, matrix, force: bool = False) -> bool:
     return False
 
 
-def make_set_availability_tool(db):
+def make_set_availability_tool(db, matrix=None):
     """Brainstormer/Locutus tool: set Jason's availability by voice.
 
     "going to bed" → hold routine sends until next 9am local. "I'm back" / "up
     late" → force the door open through quiet hours until next 9am. Both
     auto-expire so the state never gets stuck. Mirrors the set_jason_timezone
     tool surface.
+
+    When ``matrix`` is provided, going 'unavailable' sends Jason a one-line
+    hold notice at fire urgency BEFORE the door shuts. Mechanical on purpose:
+    the old hint asked the model to confirm the change itself, but a
+    confirmation composed after the flip is held behind the very door it
+    announces — in run 617798 the system went silent for hours with Jason
+    given no signal that it had.
     """
     _UNAVAILABLE = {"unavailable", "dnd", "sleeping", "asleep", "bed",
                     "going to bed", "away", "busy", "do_not_disturb", "offline"}
@@ -146,12 +153,33 @@ def make_set_availability_tool(db):
             f"{local.strftime('%Z') or tz}"
         )
         if s in _UNAVAILABLE:
+            notice_sent = False
+            if matrix is not None:
+                # _raw_send, not deliver(urgency='fire'): a fire deliver
+                # flushes the living draft with it, and a "going quiet"
+                # notice at 2am must not dump held routine content into
+                # the quiet hours it is announcing.
+                notice = (f"⏸️ Holding routine messages until {until_local}. "
+                          "Anything you send reopens the door immediately.")
+                try:
+                    notice_sent = _raw_send(matrix, notice)
+                    if notice_sent:
+                        try:
+                            db.save_message("system", notice)
+                        except Exception:
+                            pass
+                except Exception:
+                    notice_sent = False
             db.set_dnd_until(until_str)
+            hint = ("Routine messages are now held until then. "
+                    + ("A hold notice was already sent to Jason — do not "
+                       "send another confirmation." if notice_sent else
+                       "Confirm back briefly (e.g. 'Night — I'll hold "
+                       "anything non-urgent till morning')."))
             return json.dumps({
                 "ok": True, "state": "unavailable", "until_local": until_local,
-                "hint": ("Routine messages are now held until then. Confirm "
-                         "back briefly (e.g. 'Night — I'll hold anything "
-                         "non-urgent till morning')."),
+                "notice_sent": notice_sent,
+                "hint": hint,
             })
         if s in _AVAILABLE:
             db.set_available_until(until_str)

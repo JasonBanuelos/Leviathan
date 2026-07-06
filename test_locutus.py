@@ -137,10 +137,92 @@ def test_set_availability_tool():
         os.remove(path)
 
 
+def test_unavailable_hold_notice():
+    print("set_availability('unavailable') fire notice (617798 silence fix):")
+    db, path = make_db()
+    try:
+        mx = MockMatrix()
+        tool = locutus.make_set_availability_tool(db, mx)
+
+        # Pre-hold some draft content: the notice must NOT drag it out.
+        db.append_pending_draft("held routine content")
+
+        r = json.loads(tool("unavailable"))
+        check("unavailable → ok", r.get("ok") and r.get("state") == "unavailable")
+        check("notice sent", r.get("notice_sent") is True and len(mx.sent) == 1)
+        check("notice says holding", "Holding routine messages" in mx.sent[0])
+        check("notice names the reopen lever", "reopens the door" in mx.sent[0])
+        check("held draft NOT flushed by the notice",
+              db.get_pending_draft() == "held routine content")
+        check("notice recorded in messages",
+              any("Holding routine messages" in m["content"]
+                  for m in db.get_recent_messages(5)))
+        check("hint says don't re-confirm",
+              "do not send another" in (r.get("hint") or ""))
+
+        # Without a matrix handle the old self-confirm hint remains.
+        tool_nomx = locutus.make_set_availability_tool(db)
+        r = json.loads(tool_nomx("unavailable"))
+        check("no matrix → notice_sent False",
+              r.get("notice_sent") is False)
+        check("no matrix → self-confirm hint kept",
+              "Confirm back briefly" in (r.get("hint") or ""))
+    finally:
+        os.remove(path)
+
+
+def test_draft_meta_and_context_surface():
+    print("held-draft metadata + context section (617798 visibility fix):")
+    db, path = make_db()
+    try:
+        from context import ContextBuilder
+
+        check("no draft → meta is None", db.get_pending_draft_meta() is None)
+        m = ContextBuilder(db).build()
+        check("no draft → no context section",
+              m.resolve_section_name("Held outbound draft") is None)
+
+        db.append_pending_draft("Summer goals report: pause the SWE-Bench "
+                                "grind, explore for two weeks.")
+        db.append_pending_draft("Second held item.")
+        meta = db.get_pending_draft_meta()
+        check("meta present after append", meta is not None)
+        check("meta counts both items",
+              meta["chars"] > len("Second held item."))
+        check("meta head is the draft start",
+              meta["head"].startswith("Summer goals report"))
+
+        m = ContextBuilder(db).build()
+        key = m.resolve_section_name("Held outbound draft")
+        check("section renders while held", key is not None)
+        body = m.sections[key]["content"] if key else ""
+        check("section shows the head", "Summer goals report" in body)
+        check("section warns against re-sending", "re-send" in body)
+        check("section is protected",
+              key is not None and not m.sections[key]["forgettable"])
+
+        db.set_dnd_until("2026-07-07 16:00:00")
+        m = ContextBuilder(db).build()
+        key = m.resolve_section_name("Held outbound draft")
+        body = m.sections[key]["content"] if key else ""
+        check("override named while DND set", "availability override" in body)
+
+        db.clear_pending_draft()
+        check("cleared → meta is None again",
+              db.get_pending_draft_meta() is None)
+        m = ContextBuilder(db).build()
+        check("cleared → section gone",
+              m.resolve_section_name("Held outbound draft") is None)
+    finally:
+        os.remove(path)
+
+
 if __name__ == "__main__":
     test_quiet_hours()
     test_door()
     test_deliver_and_commit()
     test_set_availability_tool()
+    test_unavailable_hold_notice()
+    test_draft_meta_and_context_surface()
     print(f"\n{_passed} passed, {_failed} failed")
     raise SystemExit(1 if _failed else 0)

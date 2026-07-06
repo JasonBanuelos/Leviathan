@@ -22,6 +22,7 @@ import contextlib
 import os
 import sqlite3
 import json
+import time
 import uuid
 from datetime import datetime
 from typing import Optional, List, Tuple
@@ -2003,6 +2004,26 @@ class MiniDatabase:
             row = cur.fetchone()
         return row["value"] if row else None
 
+    def note_restrategize(self, signature: str, epoch: int = None) -> None:
+        """Record that a full re-strategize cycle ran for this failed-task
+        signature (sorted task ids). Feeds the P4 damper: run 617798 spent
+        most of its iterations re-litigating the same 2-3 stale failures
+        in full 40-step cycles every ~6 minutes."""
+        ts = int(epoch if epoch is not None else time.time())
+        self._set_system_state("restrategize_last", f"{ts}:{signature}")
+
+    def last_restrategize(self):
+        """(epoch_seconds, signature) of the last recorded re-strategize,
+        or None if none recorded."""
+        raw = self._get_system_state("restrategize_last")
+        if not raw or ":" not in raw:
+            return None
+        ts, sig = raw.split(":", 1)
+        try:
+            return int(ts), sig
+        except ValueError:
+            return None
+
     def set_dnd_until(self, ts) -> None:
         """Suppress routine sends until ``ts`` (UTC timestamp string). Clears
         any opposing 'available' override so the two never both apply."""
@@ -2036,6 +2057,28 @@ class MiniDatabase:
             return None
         content = row["content"]
         return content if content and content.strip() else None
+
+    def get_pending_draft_meta(self, slot: str = "routine"):
+        """Metadata about the held draft for the context surface: char count,
+        held-since / last-append timestamps, and a short head excerpt. Returns
+        None when no draft is held. Run 617798 showed why this must be
+        visible: with the draft invisible, later cycles found no evidence
+        their reports were ever produced and redid the work."""
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                "SELECT content, created_at, updated_at FROM outbound_drafts "
+                "WHERE slot = ?", (slot,)
+            )
+            row = cur.fetchone()
+        if not row or not row["content"] or not row["content"].strip():
+            return None
+        content = row["content"]
+        return {
+            "chars": len(content),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "head": content[:200],
+        }
 
     def append_pending_draft(self, text: str, slot: str = "routine",
                              separator: str = "\n\n") -> None:
@@ -2594,6 +2637,28 @@ class MiniDatabase:
                 row["id"]
             )
         return rows
+
+    def get_recently_concluded_deliberations(
+        self, within_hours: int = 72
+    ) -> list[dict]:
+        """Concluded deliberations whose concluded_at falls within the last
+        ``within_hours``. Feeds the start_deliberation dedup gate: a question
+        that was answered days ago should surface its existing report, not
+        get re-deliberated from scratch (observed 7x on the same question in
+        run 617798)."""
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                """
+                SELECT id, title, question, goal_id, report,
+                       created_at, concluded_at
+                FROM deliberations
+                WHERE status = 'concluded'
+                  AND concluded_at >= datetime('now', ?)
+                ORDER BY concluded_at DESC
+                """,
+                (f"-{int(within_hours)} hours",),
+            )
+            return [dict(row) for row in cursor.fetchall()]
 
     def set_deliberation_phase(self, deliberation_id: str, phase: str) -> bool:
         """Set the phase on an active deliberation. Returns False when the

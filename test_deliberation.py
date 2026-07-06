@@ -272,6 +272,66 @@ def test_active_deliberations_stats():
         os.unlink(path)
 
 
+def test_start_dedup():
+    print("start_deliberation dedup gate (the 617798 duplicate churn):")
+    db, path = make_db()
+    try:
+        tools = make_tools(db)
+        start = tools["start_deliberation"]
+
+        q = ("What should our goals for the rest of the summer be, "
+             "and how should we prioritize them?")
+        r1 = json.loads(start("Summer 2026 Goals", q))
+        check("first start ok", r1.get("ok") is True)
+
+        # The exact title variants run 617798 created for the same question.
+        for variant in ("summer_goals_2026", "summer_2026_goals",
+                        "Summer 2026 goals and priorities",
+                        "Summer 2026 Goal Planning",
+                        "Summer 2026 Strategic Goals",
+                        "Summer goals and priorities"):
+            r = json.loads(start(variant, q))
+            check(f"active dup blocked: {variant!r}",
+                  "duplicate" in (r.get("error") or "")
+                  and r.get("existing", {}).get("id") == r1["deliberation_id"])
+
+        # Dup error must win over the cap error: fill the cap with the dup
+        # plus one unrelated active, then retry the duplicate.
+        r2 = json.loads(start("GLM 5.2 scout eval",
+                              "Should scouts move to the GLM 5.2 model?"))
+        check("unrelated second start ok", r2.get("ok") is True)
+        r = json.loads(start("Summer 2026 Goals", q))
+        check("dup error beats cap error",
+              "duplicate" in (r.get("error") or ""))
+
+        # Concluded-recently: same question re-surfaces the report.
+        db.conclude_deliberation(r1["deliberation_id"],
+                                 "Recommendation: pause SWE-Bench grind.")
+        r = json.loads(start("Summer goal planning", q))
+        check("recently-concluded dup blocked",
+              "already deliberated" in (r.get("error") or ""))
+        check("report snippet surfaced",
+              "pause SWE-Bench" in (r.get("report_snippet") or ""))
+
+        # Outside the dedup window the same question is allowed again.
+        with db._get_connection() as conn:
+            conn.execute(
+                "UPDATE deliberations SET concluded_at = "
+                "datetime('now', '-100 hours') WHERE id = ?",
+                (r1["deliberation_id"],))
+            conn.commit()
+        r = json.loads(start("Summer goal planning", q))
+        check("old conclusion does not block", r.get("ok") is True)
+
+        # Genuinely different topics never trip the gate.
+        db.conclude_deliberation(r["deliberation_id"], "done")
+        r = json.loads(start("Fall 2026 goals",
+                             "What should our goals be for the fall?"))
+        check("different season allowed", r.get("ok") is True)
+    finally:
+        os.unlink(path)
+
+
 if __name__ == "__main__":
     test_db_lifecycle()
     test_db_validation()
@@ -281,5 +341,6 @@ if __name__ == "__main__":
     test_tools_validation_and_warnings()
     test_dispatch_selection()
     test_active_deliberations_stats()
+    test_start_dedup()
     print(f"\n{_passed} passed, {_failed} failed")
     raise SystemExit(1 if _failed else 0)

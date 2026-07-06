@@ -7534,3 +7534,145 @@ neutralization judgment rule applied: no task predating June auto-runs;
 stale pipeline-mutating leaves get failed_resolved with an explanatory
 result_summary, their roots paused for the system to re-triage
 deliberately post-recovery.
+
+---
+
+## 55. Current state — end of session 2026-07-06 (evening): run-617798 review + churn/silence fix package
+
+Same-day follow-up to §54. Jason supplied the live 617798 log (~18
+iterations, ~2h) plus a later excerpt with the first dedicated
+deliberation-lane cycles. Fixes shipped on branch
+`claude/leviathan-v2-3-stage1-jz6s9e`; live ARC checkout untouched, run
+617798 left running (soak data; nothing destructive observed).
+
+### What 617798 showed
+
+**Working:** clean boot; K2.6 serving now FAST (1-7s/call — §52 note
+confirmed, 1a.5 latency accommodations officially stale); pacer holding
+(28/min bursts paced, ~550/1000 hourly, zero 429s); prompt sizes 15-24%;
+pruning at 13 msgs; reasoning-trace capture everywhere; scouts fan out
+with verified heartbeats; worker+reviewer round-trip clean
+(audit_findings.md, 18 findings); context-management tools finally used
+(v2.2 audit had counted ZERO uses ever); deliberation substrate
+mechanically correct end-to-end, and the dedicated lane's "Cycle focus"
+banner was quoted and obeyed — reorient-first, honest deltas, idle_ack
+terminal.
+
+**Broken, ranked:**
+1. **Self-silencing.** Cycle 4 read "I'll mostly be unavailable" and set
+   availability 'unavailable' (re-affirmed 3x later). Every report Jason
+   explicitly asked for — plus a reply to a question he never asked —
+   piled into the held living draft. Jason saw silence all day.
+2. **Duplicate-deliberation churn.** SEVEN deliberations created for the
+   one summer-goals question (5 concluded, 2 of those as duplicate
+   cleanups; 2 still active; more starts cap-rejected). Root causes:
+   held drafts invisible (nothing lands in `messages` until flush, so
+   later cycles find no evidence the report exists and redo the work),
+   no start_deliberation dedup, concluded deliberations vanish from
+   context entirely.
+3. **Re-strategize flywheel.** Full 40-step re-strategize every ~6 min
+   over the same 2-3 stale May failures; bypasses the deliberation
+   lane's 900s pace gate; caused the switch_project ping-pong.
+4. **Confabulated dispatch causes.** Two cycles INVENTED Jason messages
+   to explain their own dispatch: a greeting ("hey :)") and a full
+   work instruction ("get back to work on the performance audit…") —
+   the latter drove project selection, a held reply, and a worker
+   dispatch. Pattern: unbannered cycles rationalize why they woke up;
+   the banner-carrying deliberation lane never did this.
+5. Cycles starting over token budget (−722, −2318 tok observed), burning
+   first steps on forget/summarize housekeeping. NOT yet fixed —
+   context-builder diagnosis needed.
+6. Scout hygiene: `find /` scans on shared HPC storage; groping for
+   search_web/fetch_doc as bash (prompt's old "Research tools:" line
+   also caused action='search_web' literal_errors). Whether the CLI
+   wrappers actually exist on ARC is UNVERIFIED — check
+   `which search_web` there (May task about it failed).
+
+### Shipped this session (all offline-verified)
+
+**Prompt tier (hot-reloads on `git pull`, no restart):**
+- brainstormer.yaml: provenance discipline ("no visible message = no
+  message"; quote only via search/read tools; names both observed
+  confabulations); availability three-state semantics ("mostly
+  unavailable / here for reports" = DEFAULT, never 'unavailable' when
+  asked to send something); send-door section documents the held draft
+  and the new context surfaces; search_web/fetch_doc correctly framed
+  as bash commands at all five mentions.
+- knowledge_scout.yaml: no root-anchored find; unavailable commands →
+  finish confidence='low', don't retry variants; removed the "web
+  search" self-contradiction.
+
+**Code tier (rides next deploy):**
+- `db.get_pending_draft_meta` + context.py "Held outbound draft"
+  section (protected, renders only while a draft is held: size, age,
+  head excerpt, door cause, do-not-resend instruction). Kills the
+  redo-the-work loop at its root.
+- `start_deliberation` dedup gate (run_cognitive.py): token-Jaccard
+  match (title ≥0.6, question ≥0.5, stemmed, stopworded) against
+  active AND recently-concluded (72h, `LEVIATHAN_DELIB_DEDUP_WINDOW_H`)
+  deliberations. Duplicate → error observation carrying the existing
+  id / report snippet. Dedup checked BEFORE the cap so the error never
+  invites conclude-and-restart. All seven observed title variants
+  blocked in tests; "Fall 2026 goals" vs "Summer 2026 goals" allowed.
+- "Cycle dispatch" banner on EVERY brainstormer dispatch path
+  (`cycle_reason` param, auto-derived default), including an explicit
+  "there is NO new message from Jason" line on message-less cycles.
+  Generalizes the deliberation lane's empirically-obeyed focus banner.
+- P4 re-strategize damper: one full re-strategize per unchanged
+  failed-set signature per `LEVIATHAN_RESTRATEGIZE_COOLDOWN_S`
+  (default 7200s); damped slots go to structural → deliberation →
+  sleep; stuck counter untouched; any change in the failed set runs
+  immediately. (`db.note_restrategize` / `db.last_restrategize`.)
+- set_availability('unavailable') now auto-sends a one-line hold
+  notice ("⏸️ Holding routine messages until …; anything you send
+  reopens the door") via `_raw_send` — NOT deliver(fire), which would
+  wrongly flush the held draft into the quiet hours being announced.
+  Tool factory takes optional `matrix`; hint tells the model not to
+  double-confirm.
+
+**Verification:** full offline suite green — context_section_resolve
+13/13, locutus 42/42 (+21 new), nio_log_filter 12/12, prompt_loader 4/4,
+promotion 10/10, rate_limiter 10/10, readonly_validator 8/8,
+restart_watchdog 5/5, promote_confirm e2e 2/2, deliberation 67/67
+(+13 new), restrategize_damper 14/14 (new file). All touched files
+py_compile + import clean.
+
+### Ops notes for the live run
+
+- Any Jason message force-flushes the held draft
+  (`commit_pending(force=True)`, run_cognitive main loop) — the blob
+  arrives as ONE concatenated message: multiple summer-goals reports,
+  duplicate-cleanup stubs, an audit overview answering an un-asked
+  question, possibly a reply to the imagined "hey :)". The self-set
+  DND auto-expires at next 9am PDT regardless.
+- The flush message should: narrate the mechanics (don't presuppose
+  receipt — timestamps would contradict it), instruct 'default'
+  availability, conclude both active summer-goals deliberations, mark
+  the summer-goals task done, and name the two hallucinated messages
+  as never-sent.
+
+### Deliberately NOT done (open design questions)
+
+- **Report-class door semantics** — should a deliberation-conclusion
+  report pass a daytime 'unavailable' hold? Judgment call for Jason;
+  the draft-visibility fix + prompt guidance may be enough.
+- **Over-budget cycle starts** (item 5 above) — needs context-builder
+  diagnosis against live manifests before changing budget math.
+- **Task↔deliberation linkage** (conclude → originating task done) —
+  wants a look at how the fast-path task carries intent first.
+- **Draft read/rewrite tools** (Locutus Phase 2) — "refine the held
+  report before morning" is currently impossible; append-only.
+- GLM 5.2 per-role experiments (ARC now serves it): hold until churn
+  fixes soak; most interesting as cross-family adversarial/fresh-eyes
+  pressure, not a brainstormer swap.
+
+### Don't do
+
+- §15-§54 "Don't do" lists apply in full.
+- Don't ship the code tier to ARC mid-run without the usual §44-style
+  relaunch pass; prompt tier alone is safe to pull live (hot-reload).
+- Don't treat the damper/dedup as license to ignore the stale May
+  failures — they still need real triage; the damper only stops
+  re-litigating them every 6 minutes.
+- Don't remove the 2-active deliberation cap because dedup exists now;
+  they defend different edges (topic duplication vs. attention split).

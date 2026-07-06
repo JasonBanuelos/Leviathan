@@ -383,6 +383,49 @@ class ContextBuilder:
                 "Active deliberations", "\n".join(lines), forgettable=False
             )
 
+        # --- Held outbound draft (Locutus living draft) ---
+        # Rendered ONLY when a draft is held. Without this the held report
+        # is invisible to later cycles: nothing lands in messages until the
+        # flush, so a fresh cycle finds no evidence the report was ever
+        # produced and redoes the work (observed in run 617798 — the same
+        # question re-deliberated 7x behind a shut door). Protected: it is
+        # tiny, and forgetting it recreates the blindness it exists to fix.
+        try:
+            draft = self.db.get_pending_draft_meta()
+        except Exception as e:
+            print(f"⚠️  Held-draft context read failed (non-fatal): {e}")
+            draft = None
+        if draft:
+            try:
+                from timeutil import age, humanize_age
+                held_for = humanize_age(age(draft["created_at"]))
+            except Exception:
+                held_for = f"since {draft['created_at']} UTC"
+            dnd_until = None
+            try:
+                dnd_until = self.db.get_dnd_until()
+            except Exception:
+                pass
+            if dnd_until:
+                door = (f"shut by an availability override "
+                        f"(expires {dnd_until} UTC)")
+            else:
+                door = "shut for quiet hours"
+            draft_lines = [
+                f"A held outbound draft EXISTS: {draft['chars']} chars, "
+                f"accumulating for {held_for}. The send door is {door}.",
+                f"It begins: \"{draft['head']}…\"",
+                "Everything already held delivers automatically as ONE "
+                "message the moment the door opens — next morning, or "
+                "immediately if Jason sends anything. Do NOT re-send, "
+                "re-summarize, or re-derive content that is already in the "
+                "draft; work it reports is DONE and its report is queued.",
+            ]
+            manifest.add_section(
+                "Held outbound draft", "\n".join(draft_lines),
+                forgettable=False,
+            )
+
         # --- Pinned memories (always present) ---
         pinned = self.db.get_pinned_memories()
         if pinned:
