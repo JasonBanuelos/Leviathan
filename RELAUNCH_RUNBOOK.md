@@ -26,7 +26,12 @@ deploy, this file supersedes §51's sequence. ~1 hour active, then glances.*
 
 ## Phase 2 — Boot
 
-7. Foreground smoke: `python3 run_cognitive.py`. Watch for: migration
+7. Foreground smoke — export .env into the shell first (run_cognitive.py
+   does NOT read .env itself; only the run_cognitive.sh wrapper sources
+   it, and the foreground smoke bypasses the wrapper):
+       set -a; source .env; set +a
+       python3 run_cognitive.py
+   Watch for: migration
    lines (deliberations/journal tables), Matrix connect WITHOUT olm noise,
    startup ping on phone, boot structural drain starting. Clean -> Ctrl-C
    (an interrupted claim times out and recovers).
