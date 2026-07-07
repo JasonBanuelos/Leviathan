@@ -50,6 +50,14 @@ set -a
 source "$SLURM_SUBMIT_DIR/.env"
 set +a
 
+# ~/bin holds the search_web / fetch_doc CLI wrappers the agents' bash
+# allowlist advertises. Login shells get it from .bashrc; the job's
+# non-interactive subprocesses do not — pin it so agent bash sees the
+# same tools Jason's shell does (2026-07-07: tools verified working on
+# the login node; the May "broken tools" belief was an investigation
+# task failing, not the tools).
+export PATH="$HOME/bin:$PATH"
+
 # --- Pipeline config (non-secret, safe to keep in-repo) ---
 export MINI_DB_PATH="${MINI_DB_PATH:-$SLURM_SUBMIT_DIR/data/cognitive_run.db}"
 export MINI_PROMPTS_DIR="${MINI_PROMPTS_DIR:-$SLURM_SUBMIT_DIR/prompts}"
