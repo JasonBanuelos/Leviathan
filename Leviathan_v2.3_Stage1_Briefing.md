@@ -7757,3 +7757,29 @@ availability override cleared (self-expires 9am); `which search_web`;
 worker source write-guard moves UP the priority list (env_adapter
 denylist on writes to tracked source paths + repo-root .py files, not
 just data/).
+
+**§55 late-night log sweep (full 617798 log through ~9pm PDT).** Verdict:
+safe until morning. Zero reactivations, zero worker dispatches, zero new
+summer-goals deliberations post-steering; all directives (incl. Jason's
+follow-up "pause it until Wednesday" after the system's own Part-3
+finding) complied with; burn decayed 537→~100/hr. Two additions:
+
+1. **Drift-flag structural flywheel.** stalled_subtree on
+   goal_argmax_jason_r re-fires every consolidator pass and dispatches a
+   short structural cycle EVERY iteration (~90-140s apart, iters 43-139+,
+   ending structural_done/idle_ack). Same class as the P4 re-strategize
+   flywheel; the shipped damper does not cover this path. Fix shape: flag
+   cooldown / acknowledged state after a structural cycle inspects a flag
+   and finds nothing actionable, plus the meta-goal exemption already
+   noted. ~100 no-op calls/hr until then.
+2. **decomposition_status='satisfied' read as "built".** Post-steering
+   structural cycles decomposed FAILURE_MEMORY_SPEC into 5 Part-goals
+   (good — enacts the blob ensemble's consensus), then a later cycle
+   found Parts 1-2 marked 'satisfied' with NO infrastructure existing
+   (no traps table, no code) and correctly alerted Jason + needs_human —
+   §46-class silent-gap detection working through the front door.
+   Root cause candidates: structural claim-release defaults to
+   'satisfied' on clean exit (§1g item 3), and 'decomposition satisfied'
+   collides semantically with 'goal built'. Morning: correct the Part
+   goal statuses; consider renaming/splitting the enum
+   (decomposed vs delivered) before 1g maintenance ops land.
