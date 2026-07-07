@@ -50,6 +50,17 @@ MIGRATION_DEFAULT_GOAL_ID = "goal_migration_default"
 JASON_TIMEZONE_DEFAULT = "America/Los_Angeles"
 
 
+# Hard cap on how many times a 'done' root with incomplete children may be
+# auto-reactivated before get_active_root_task gives up on it for good
+# (Stage 0 "infinite reactivation loop" fix; briefing §6 keeps it at 5,
+# provisional). Module-level because the cap now has consumers beyond the
+# give-up itself: the consolidator's reactivation-cap awareness layer
+# (stalled-subtree suppression + capped-root surfacing, added after the
+# 618459 idle-livelock) must agree with the scheduler about what "capped"
+# means.
+MAX_REACTIVATIONS = int(os.environ.get("LEVIATHAN_MAX_REACTIVATIONS", "5"))
+
+
 def sanitize_fts_query(query: str) -> str:
     """Sanitize a query string for FTS5 MATCH.
     
@@ -884,7 +895,7 @@ class MiniDatabase:
             return candidates[0]
 
         # Second pass: find 'done' roots with incomplete descendants
-        MAX_REACTIVATIONS = 5  # gives up and leaves the root 'done' forever
+        # (MAX_REACTIVATIONS is module-level — the cap has other consumers)
         for root in roots:
             if root["status"] == "done":
                 state = self.get_scoped_project_state(root["id"])
@@ -2024,6 +2035,29 @@ class MiniDatabase:
         except ValueError:
             return None
 
+    def note_flag_structural(self, goal_id: str, signature: str,
+                             epoch: int = None) -> None:
+        """Record that a flag-driven structural cycle was dispatched for
+        this goal with this flag-type signature. Feeds the §55 drift-flag
+        flywheel damper: runs 617798/618459 dispatched a structural cycle
+        for the same chronically-flagged goal every idle iteration, each
+        ending structural_done/idle_ack with nothing to do."""
+        ts = int(epoch if epoch is not None else time.time())
+        self._set_system_state(
+            f"flag_structural_last:{goal_id}", f"{ts}:{signature}")
+
+    def last_flag_structural(self, goal_id: str):
+        """(epoch_seconds, flag_types_signature) of the last recorded
+        flag-driven structural dispatch for this goal, or None."""
+        raw = self._get_system_state(f"flag_structural_last:{goal_id}")
+        if not raw or ":" not in raw:
+            return None
+        ts, sig = raw.split(":", 1)
+        try:
+            return int(ts), sig
+        except ValueError:
+            return None
+
     def set_dnd_until(self, ts) -> None:
         """Suppress routine sends until ``ts`` (UTC timestamp string). Clears
         any opposing 'available' override so the two never both apply."""
@@ -2294,6 +2328,97 @@ class MiniDatabase:
                 """
             )
             return [dict(row) for row in cur.fetchall()]
+
+    def get_goal_subtree_incomplete_breakdown(self, goal_id: str) -> dict:
+        """Count incomplete tasks in a goal's contributes_to subtree, split
+        by whether they sit under a reactivation-capped root.
+
+        Returns {'incomplete_total': n, 'incomplete_capped': m} where
+        'incomplete' matches get_active_root_task's has_incomplete statuses
+        and 'capped' means the task's parent_id chain reaches a root that is
+        'done' with reactivation_count >= MAX_REACTIVATIONS — i.e. work the
+        scheduler has permanently given up on. When m == n (and n > 0), the
+        subtree's inactivity is frozen-by-design, not stalled: no amount of
+        structural attention will move it, so the consolidator suppresses
+        the stalled_subtree flag (618459 idle-livelock fix) and the capped
+        roots are surfaced through the post-mortem deliberation lane
+        instead (see get_capped_roots_with_incomplete).
+        """
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                """
+                WITH RECURSIVE goal_subtree(id, depth) AS (
+                    SELECT ?, 0
+                    UNION
+                    SELECT e.from_goal, s.depth + 1
+                    FROM goal_edges e JOIN goal_subtree s ON e.to_goal = s.id
+                    WHERE e.relation = 'contributes_to' AND s.depth < 10
+                ),
+                capped_tree(id) AS (
+                    SELECT id FROM tasks
+                    WHERE parent_id IS NULL
+                      AND status = 'done'
+                      AND COALESCE(reactivation_count, 0) >= ?
+                    UNION
+                    SELECT t.id FROM tasks t
+                    JOIN capped_tree c ON t.parent_id = c.id
+                )
+                SELECT
+                    COUNT(*) AS incomplete_total,
+                    SUM(CASE WHEN t.id IN (SELECT id FROM capped_tree)
+                             THEN 1 ELSE 0 END) AS incomplete_capped
+                FROM tasks t
+                WHERE t.goal_id IN (SELECT id FROM goal_subtree)
+                  AND t.status IN ('pending', 'active', 'failed', 'stuck')
+                """,
+                (goal_id, MAX_REACTIVATIONS),
+            )
+            row = cur.fetchone()
+            return {
+                "incomplete_total": (row["incomplete_total"] or 0) if row else 0,
+                "incomplete_capped": (row["incomplete_capped"] or 0) if row else 0,
+            }
+
+    def get_capped_roots_with_incomplete(self) -> list[dict]:
+        """Root tasks the scheduler has permanently given up on: status
+        'done', reactivation_count >= MAX_REACTIVATIONS, and at least one
+        incomplete descendant. These are invisible to normal dispatch (the
+        second pass of get_active_root_task skips them forever), so the
+        consolidator surfaces each one once — a [REACTIVATION_CAP] system
+        message plus a post-mortem deliberation (STAGE_1_FAILURE_AUDIT D2).
+        Per row: id, goal, goal_id, reactivation_count, incomplete_count.
+        """
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                """
+                WITH RECURSIVE capped_roots AS (
+                    SELECT id, goal, goal_id, reactivation_count
+                    FROM tasks
+                    WHERE parent_id IS NULL
+                      AND status = 'done'
+                      AND COALESCE(reactivation_count, 0) >= ?
+                ),
+                tree(root_id, id) AS (
+                    SELECT id, id FROM capped_roots
+                    UNION
+                    SELECT tr.root_id, t.id
+                    FROM tasks t JOIN tree tr ON t.parent_id = tr.id
+                )
+                SELECT r.id, r.goal, r.goal_id, r.reactivation_count,
+                       (SELECT COUNT(*) FROM tree tr
+                          JOIN tasks t ON t.id = tr.id
+                         WHERE tr.root_id = r.id
+                           AND t.id != r.id
+                           AND t.status IN ('pending', 'active',
+                                            'failed', 'stuck')
+                       ) AS incomplete_count
+                FROM capped_roots r
+                ORDER BY r.id
+                """,
+                (MAX_REACTIVATIONS,),
+            )
+            rows = [dict(row) for row in cur.fetchall()]
+        return [r for r in rows if (r["incomplete_count"] or 0) > 0]
 
     # =====================================================================
     # PRE-BOOT OBSERVABLES (Stage 1, ahead of smoke-test boot)
@@ -2596,6 +2721,21 @@ class MiniDatabase:
             conn.commit()
         print(f"[DB] Created deliberation {delib_id}: {title[:60]}")
         return delib_id
+
+    def deliberation_exists_with_title(self, title: str) -> bool:
+        """True when ANY deliberation — active or concluded — carries this
+        exact title. Dedup anchor for infrastructure-opened deliberations
+        (the reactivation-cap post-mortems use deterministic titles): a
+        capped root gets surfaced once ever, even after its post-mortem
+        concludes, so the surfacing pass can never churn out duplicates
+        (the failure shape §55 observed ~9x on one summer-goals question).
+        """
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                "SELECT 1 FROM deliberations WHERE title = ? LIMIT 1",
+                (title,),
+            )
+            return cur.fetchone() is not None
 
     def get_deliberation(self, deliberation_id: str) -> Optional[dict]:
         """Return one deliberation row, or None."""

@@ -7783,3 +7783,45 @@ finding) complied with; burn decayed 537→~100/hr. Two additions:
    collides semantically with 'goal built'. Morning: correct the Part
    goal statuses; consider renaming/splitting the enum
    (decomposed vs delivered) before 1g maintenance ops land.
+
+**§56 — 618459 idle-livelock: reactivation caps × drift flags (fix
+shipped).** Job 618459 (owl020, July 7) confirmed §55 item 1 and showed
+its worst case. All three roots with incomplete children hit
+MAX_REACTIVATIONS, so `get_active_root_task` returns None and every
+iteration takes the no-project idle path — whose structural dispatch is
+NOT budget-gated. Meanwhile the capped subtrees never move, so
+`stalled_subtree` on goal_argmax_jason_r holds forever and re-fires
+every consolidator pass. Net: one ~32K-token structural cycle per
+iteration from iter ~11 onward, each correctly concluding
+structural_done/idle_ack — the give-up mechanism (task tier, db.py) and
+the stalled detector (goal tier, consolidation.py) each working as
+designed and jointly livelocked. Three-piece fix on this branch (tests:
+`test_reactivation_cap_drift.py`, 26 checks):
+
+1. **Cap-aware stalled suppression.** `_emit_drift_flags` now suppresses
+   (and clears) `stalled_subtree` when every incomplete task in the
+   goal's subtree sits under a reactivation-capped root
+   (`db.get_goal_subtree_incomplete_breakdown`). Frozen-by-design ≠
+   stalled. MAX_REACTIVATIONS lifted to a module constant in db.py
+   (env-overridable) so scheduler and consolidator share one definition.
+2. **Capped-root surfacing (audit D2, shipped).** Consolidator pass
+   opens, once ever per capped root (dedup on deterministic title, any
+   status — §55's 9x-duplicate lesson), a post-mortem deliberation
+   (retire / re-scope / escalate to Jason) plus a `[REACTIVATION_CAP]`
+   system message. The idle-slot deliberation lane then advances it at
+   the 900s pace: the system THINKS about the frozen remainder instead
+   of spinning on it or going silent. Jason's requested behavior.
+3. **Flag-dispatch damper (§55 item 1's cooldown, generalized).**
+   `_attempt_structural_cycle` source-2 skips goals whose unchanged
+   flag set was already inspected within
+   `LEVIATHAN_STRUCTURAL_FLAG_COOLDOWN_S` (default 3600s); when all
+   flagged goals are damped the slot falls through to deliberation.
+   Bounds ANY chronic flag — capped or not — to ~1 look/goal/hr; a
+   changed flag set dispatches immediately. Mirrors the P4 re-strategize
+   damper (same system_state marker discipline).
+
+Still open from §55: the meta-goal exemption proper (goals have no
+meta/kind marker yet; the damper bounds the attention tax in the
+meantime), and the 'satisfied'-vs-'built' enum split (§55 item 2,
+untouched here). The per-iteration ⏹️ console lines stay — operator
+signal, now backed by the one-time message + deliberation.

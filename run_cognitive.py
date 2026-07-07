@@ -79,6 +79,16 @@ MAX_CONSECUTIVE_ERRORS = 10
 STRUCTURAL_MAX_PER_WINDOW = int(os.environ.get("LEVIATHAN_STRUCTURAL_MAX_PER_WINDOW", "3"))
 STRUCTURAL_WINDOW_ITERS = int(os.environ.get("LEVIATHAN_STRUCTURAL_WINDOW_ITERS", "10"))
 BOOT_STRUCTURAL_MAX_CYCLES = int(os.environ.get("LEVIATHAN_BOOT_STRUCTURAL_MAX_CYCLES", "8"))
+# §55 "drift-flag structural flywheel" damper: one flag-driven structural
+# inspection per goal per cooldown while its flag set is unchanged. Chronic
+# flags (a stalled meta-root, a never-decomposed orphan the brainstormer
+# declines to act on) otherwise dispatch a no-op structural cycle EVERY
+# idle iteration — 617798 burned ~100 calls/hr this way, and 618459
+# livelocked on it once the reactivation caps froze all three projects.
+# The window bounds the attention tax to ~1 look/goal/hr; any change in
+# the goal's flag set re-dispatches immediately.
+STRUCTURAL_FLAG_COOLDOWN_S = int(
+    os.environ.get("LEVIATHAN_STRUCTURAL_FLAG_COOLDOWN_S", "3600"))
 
 # Set in main(); referenced by walltime helpers in cycle helpers.
 _PROCESS_START_TIME: Optional[float] = None
@@ -1010,6 +1020,40 @@ def _should_damp_restrategize(db, failed_tasks, now=None) -> bool:
     return False
 
 
+def _should_damp_flag_structural(db, goal, now=None) -> bool:
+    """Flag-driven structural dispatch damper (§55 drift-flag flywheel).
+
+    True when THIS goal, with an unchanged flag-type set, already got a
+    flag-driven structural cycle within STRUCTURAL_FLAG_COOLDOWN_S — the
+    caller should try the next flagged goal (or give the slot to the
+    deliberation lane). When not damped, records this dispatch (side
+    effect, same discipline as _should_damp_restrategize) so the next
+    identical sighting inside the window is damped. A changed flag set —
+    a second flag type appearing, one clearing — changes the signature
+    and dispatches immediately.
+
+    Recording happens at selection time, before the claim CAS; a lost
+    claim therefore waits out the cooldown like a completed cycle would.
+    Acceptable: Stage 1 is serial, claim races are near-nonexistent, and
+    the failure mode is a delayed re-look, not a lost flag (flags persist
+    until their condition clears).
+    """
+    now = time.time() if now is None else now
+    sig = ",".join(
+        sorted(p for p in (goal.get("flag_types") or "").split(",") if p))
+    try:
+        last = db.last_flag_structural(goal["id"])
+        if last is not None:
+            last_ts, last_sig = last
+            if last_sig == sig and (now - last_ts) < STRUCTURAL_FLAG_COOLDOWN_S:
+                return True
+        db.note_flag_structural(goal["id"], sig, epoch=int(now))
+    except Exception as e:
+        print(f"⚠️  Flag-structural damper error (non-fatal, not damping): {e}")
+        return False
+    return False
+
+
 # =====================================================================
 # Brainstormer Cycle — unified invocation
 # =====================================================================
@@ -1764,7 +1808,19 @@ def _attempt_structural_cycle(
     if not flagged:
         return False
 
-    goal = flagged[0]
+    # Flywheel damper (§55): skip goals whose unchanged flag set already
+    # got a flag-driven inspection inside the cooldown. When every flagged
+    # goal is damped, report "no structural debt" so the caller's
+    # fallthrough — the deliberation lane, then idle — gets the slot
+    # instead of the same no-op cycle re-running every iteration.
+    goal = None
+    for cand in flagged:
+        if not _should_damp_flag_structural(db, cand):
+            goal = cand
+            break
+    if goal is None:
+        return False
+
     gid = goal["id"]
     # Mark 'needed' so the existing claim CAS fires. The consolidator
     # leaves drift flags in place across the marking — they auto-clear

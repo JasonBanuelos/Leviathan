@@ -160,6 +160,7 @@ for these items**. They are not in live code.
 | Current response | Stops reactivating; root stays `done` forever; iteration loop sees no active root, idles. |
 | Jason intervention today | Eventually 2-hour silence alert surfaces; Jason inspects the root and decides whether to reset reactivation counter, recreate, or abandon. |
 | Proposed handling | When MAX_REACTIVATIONS is hit for a root, write a `messages` row tagged `[REACTIVATION_CAP]` with the root id and incomplete-children count. The watchdog or a brainstormer prompt-level check could surface this to Matrix on first occurrence rather than waiting for silence. |
+| Status | **SHIPPED (briefing §56)** as a consolidator pass rather than a watchdog check: one-time `[REACTIVATION_CAP]` message + a post-mortem deliberation per capped root, and `stalled_subtree` suppression for cap-frozen subtrees. Run 618459 showed the un-surfaced state was worse than silence — it livelocked the idle loop through the drift-flag lane. Tests: `test_reactivation_cap_drift.py`. |
 | 1a.5 mitigation | n/a |
 
 ### D3 — Plan-not-changing detection (no current implementation)

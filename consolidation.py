@@ -22,7 +22,7 @@ from typing import Optional
 
 from pydantic import BaseModel
 
-from db import MiniDatabase
+from db import MiniDatabase, MAX_REACTIVATIONS
 from prompt_loader import PromptLoader
 
 
@@ -124,6 +124,17 @@ class ConsolidationEngine:
                       f"{type(e).__name__}: {e}")
         except Exception as e:
             print(f"⚠️  Drift-flag emission error (non-fatal): {type(e).__name__}: {e}")
+            traceback.print_exc()
+
+        # Reactivation-cap surfacing (STAGE_1_FAILURE_AUDIT D2 + the
+        # visibility half of the 618459 idle-livelock fix). Pure-SQL
+        # detection + at most a few cheap inserts; no LLM calls.
+        try:
+            if self._surface_capped_roots() > 0:
+                did_work = True
+        except Exception as e:
+            print(f"⚠️  Reactivation-cap surfacing error (non-fatal): "
+                  f"{type(e).__name__}: {e}")
             traceback.print_exc()
 
         # Quick check: anything to process?
@@ -342,6 +353,38 @@ class ConsolidationEngine:
             )
             stalled_key = (gid, "stalled_subtree")
             if is_stalled:
+                # Reactivation-cap awareness (618459 idle-livelock). A
+                # subtree whose ONLY incomplete tasks sit under roots the
+                # scheduler gave up on (MAX_REACTIVATIONS) is frozen by
+                # design, not stalled: the condition holds forever, the
+                # flag re-fires every pass, and every idle slot burns a
+                # structural cycle that correctly concludes there is
+                # nothing structural to do. Suppress the flag — the capped
+                # roots surface through _surface_capped_roots' post-mortem
+                # deliberations instead, which is a lane that terminates.
+                try:
+                    bd = self.db.get_goal_subtree_incomplete_breakdown(gid)
+                except Exception as e:
+                    print(f"⚠️  cap-awareness check failed for {gid} "
+                          f"(non-fatal, flag stands): {e}")
+                    bd = None
+                if (
+                    bd
+                    and bd["incomplete_total"] > 0
+                    and bd["incomplete_capped"] == bd["incomplete_total"]
+                ):
+                    is_stalled = False
+                    if stalled_key in existing:
+                        # Print only on the clearing transition, not on
+                        # every pass the suppression holds.
+                        print(
+                            f"🧊 stalled_subtree on {gid} suppressed: all "
+                            f"{bd['incomplete_total']} incomplete descendant "
+                            f"task(s) are frozen under reactivation-capped "
+                            f"root(s). Clearing — the remainder's fate is "
+                            f"the post-mortem deliberation's to decide."
+                        )
+            if is_stalled:
                 if last_activity_iter is None:
                     activity_clause = (
                         f"never observed (baseline = iteration_at_creation)"
@@ -376,6 +419,63 @@ class ConsolidationEngine:
                     cleared += 1
 
         return emitted_new, cleared, re_emitted
+
+    def _surface_capped_roots(self) -> int:
+        """Surface roots the scheduler permanently gave up on (D2).
+
+        A root that hits MAX_REACTIVATIONS with incomplete children prints
+        one ⏹️ console line per iteration and is otherwise invisible: no
+        message, no flag (stalled_subtree is suppressed for exactly these
+        subtrees), no dispatch. This pass gives each such root, once ever:
+
+          1. a post-mortem deliberation — the idle-slot deliberation lane
+             picks it up, so the system THINKS about the frozen remainder
+             (retire / re-scope / escalate to Jason) instead of either
+             spinning structural cycles on it or going silent;
+          2. a [REACTIVATION_CAP] system message — lands in the chronicle,
+             gets consolidated into memory, and shows in recent-messages
+             context.
+
+        Dedup anchors on the deliberation's deterministic title (any
+        status), so a concluded post-mortem is never reopened. Returns the
+        number of roots newly surfaced.
+        """
+        roots = self.db.get_capped_roots_with_incomplete()
+        surfaced = 0
+        for root in roots:
+            title = f"Reactivation-cap post-mortem: {root['id']}"
+            if self.db.deliberation_exists_with_title(title):
+                continue
+            question = (
+                f"Root task {root['id']} ('{(root['goal'] or '')[:200]}') is "
+                f"marked done but still has {root['incomplete_count']} "
+                f"incomplete descendant task(s), and it has hit the "
+                f"reactivation cap (MAX_REACTIVATIONS={MAX_REACTIVATIONS}) — "
+                f"the scheduler will never auto-reactivate it, and its "
+                f"stalled-subtree drift flag is suppressed for the same "
+                f"reason. This deliberation is the only lane where the "
+                f"frozen remainder gets thought about. Decide its fate: "
+                f"(a) retire the remainder explicitly and record why as a "
+                f"memory entry, (b) re-scope what is still worth doing into "
+                f"a fresh root task or project, or (c) surface it to Jason "
+                f"with a recommendation. Conclude with a report."
+            )
+            delib_id = self.db.create_deliberation(
+                title=title, question=question, goal_id=root.get("goal_id"),
+            )
+            self.db.save_message(
+                "system",
+                f"[REACTIVATION_CAP] Root {root['id']} hit MAX_REACTIVATIONS "
+                f"({MAX_REACTIVATIONS}) with {root['incomplete_count']} "
+                f"incomplete descendant task(s). It stays 'done' and will "
+                f"not be auto-reactivated. Post-mortem deliberation "
+                f"{delib_id} opened to decide the remainder's fate.",
+                root["id"],
+            )
+            surfaced += 1
+            print(f"🧭 Surfaced reactivation-capped root {root['id']} "
+                  f"({root['incomplete_count']} incomplete) → {delib_id}")
+        return surfaced
 
     def _build_scratchpad_distillation_prompt(
         self, goal_id: str, description: str, content: str
