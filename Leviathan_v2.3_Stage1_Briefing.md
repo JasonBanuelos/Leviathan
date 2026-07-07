@@ -7676,3 +7676,84 @@ py_compile + import clean.
   re-litigating them every 6 minutes.
 - Don't remove the 2-active deliberation cap because dedup exists now;
   they defend different edges (topic duplication vs. attention split).
+
+### §55 addendum (same night) — blob analysis, steering report card, worker-drift triage
+
+**The flushed blob = an accidental ensemble.** ~10 distinct concluded
+summer-goals reports, individually decision-first and well-formed,
+collectively contradictory on the central axis (push SWE-Bench now /
+pause it / fix foundation first) and factually inconsistent (13 vs 61
+vs 146 failed-task counts; "system is stable" vs "tools silently
+failing"). Finding for the record: **a single deliberation run is a
+sample from a distribution, not a conclusion.** The dedup gate stops
+the accidental version; if robustness on big questions is wanted,
+multi-sample + explicit aggregation should become a deliberate
+mechanism (strongest argument yet for the deferred fresh-eyes /
+morning-review cycle, and for a cross-family second-opinion model).
+Ensemble consensus (bankable): the SWE-Bench decomposition is broken
+(10/10 agreement); recurring foundation items = failure-memory,
+outcome-sense, tool restoration, agent-context analysis; sharpest
+diagnosis = eval infrastructure exists but the core solver loop was
+never built (zero problems executed against 146 tasks of scaffolding).
+Also: ≥4 reports ended "I'll proceed with X unless you object" with
+four different X's — contradictory armed defaults are a governance
+smell to design against.
+
+**Steering-message report card (Jason's force-flush message, ~5:21pm
+PDT).** Fast-path → COMPLEX → 18-step cycle. Executed: availability →
+'available' (called 3x, idempotent; note 'available' forces the door
+OPEN through tonight's quiet hours until 9am — 'default' would have
+been the better state); concluded BOTH active duplicates (delib_9753172f,
+delib_7c9606b4 — new ids, i.e. two MORE duplicates had spawned after
+the §55 log grab; total ≈9); verified summer-goals tasks done; May
+failed tasks acknowledged hands-off. **Gap: "pause the performance-audit
+project" became a no-op** — the model found root task_248d82f4 already
+'done' and concluded nothing to pause, but F9-F13 children remain
+pending, which is exactly the §54 reactivation-resurrection shape
+(done-root + incomplete children + P2 FIFO dispatch). Deploy checklist
+addition below. Post-steering the system settled into idle_acks +
+structural cycles — the intended §38.3 quiet shape. Consolidator stored
+the availability lesson verbatim into memory ("'mostly unavailable'
+does not excuse withholding reports; only quiet hours/DND should hold
+them") — the memory layer learning the right lesson through the
+intended channel. Minor calibration note: a stalled_subtree drift flag
+fired on goal_argmax_jason_r itself; abstract meta-roots will
+chronically trip stalled-subtree detection (no leaf tasks flow directly
+under them) — §1g item 5 thresholds probably want a meta-goal
+exemption before the flag becomes a standing attention tax.
+
+**Worker-drift triage (diff reviewed).** Three tracked files modified
+on the live checkout by April/May-era worker tasks (F4/F5/F8-adjacent):
+- context.py: adds `log_worker_context()` — additive, well-guarded,
+  and DEAD (no call site anywhere). Harmless.
+- handler.py: adds `check_context_blob_gate()` — additive, dead, harmless.
+- **db.py: mass print→logger.info conversion (~60 sites) with NO logging
+  handler configured — every `[DB]`/migration/crash-recovery/reactivation
+  line silently dropped (unconfigured logger.info is below the lastResort
+  WARNING threshold). Also downgrades "[DB ERROR] Failed to create task"
+  to invisible info-level.** Confirmed LIVE in the running 617798
+  process: zero `[DB]` lines in either captured log despite ~9
+  deliberation creations that each print one. The DB observability
+  layer has been dark the entire run — the strongest VITALS_SPEC
+  exhibit yet (a worker "cleanup" silenced 60 log-line classes and no
+  one noticed for weeks), and the concrete case for the worker-tier
+  SOURCE write-guard (§54 candidate 2 covered only the DB file).
+
+Disposition: all three restored to branch state on disk (copies +
+diff preserved in ~/worker_edits_20260706/). Safe in every scenario —
+the diff is logging-only, no behavior change; the running process keeps
+its in-memory version until restart; the next boot (tomorrow's deploy)
+gets observability back via the branch's print versions. If the
+print→logging migration is wanted, it lands through this loop with a
+configured stdout handler and preserved severities. The two dead
+functions can be re-landed properly wired if worker-context logging /
+blob gates are still wanted.
+
+**Deploy checklist additions (tomorrow):** verify/neutralize BOTH audit
+roots (task_6ca4083a, task_248d82f4): F9-F13 pending children under a
+done root + reactivation logic = §54-shaped resurrection risk — pause
+roots or failed_resolve stale leaves per the §54 judgment rule; confirm
+availability override cleared (self-expires 9am); `which search_web`;
+worker source write-guard moves UP the priority list (env_adapter
+denylist on writes to tracked source paths + repo-root .py files, not
+just data/).
