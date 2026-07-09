@@ -1,0 +1,267 @@
+# Grounding — honest self-observation wired to action
+
+*Forward spec. Drafted 2026-07-09 from the analysis of run 618486 (job
+618486, owl011). Develop on branch `claude/locutus-log-analysis-s5ohg4`.
+Companion to `OUTCOME_SENSE_SPEC` (the direction gradient), `FAILURE_MEMORY_SPEC`
+(the project this run phantom-completed), `DELIBERATION_SPEC` (reused for §6),
+`SELF_MOD_GOVERNANCE_SPEC` (who ratifies a bar), and `LOCUTUS_SPEC` (the daily
+channel is the direction-evidence stream). Implementation-ready: build §8 in
+order. **Part 1 — the done-gate — is the acute phantom-completion fix and lands
+first, directly (not self-modded): a system that cannot yet observe itself
+honestly cannot be trusted to build its own honesty.*
+
+## 1. The gap this closes
+
+The triggering evidence is run 618486, read end to end. The throughline:
+
+- The failure-memory / "traps store" project (`goal_11bdd6e5` and its five parts
+  `d7dec3bd`, `46e0f96a`, `826cc2ff`, `b042b18f`, `0a4f27b7`) was walked all the
+  way to `satisfied` → `done` → `project_complete` **with no deliverable in
+  existence** — no table, no code, no completed tasks.
+- The distiller *correctly diagnosed this itself* — it wrote memories
+  `mem_85fe05bd` ("Marking upstream goals as 'satisfied' before their
+  deliverables exist creates false readiness") and `mem_3bae7855` ("no database
+  table, no code, and no completed tasks existed") — and then could do nothing
+  but file the sentence into memory.
+- With every project "complete" and the reactivation-capped roots frozen, the
+  system fell dormant (iters 8–31), re-firing four drift flags every idle poll
+  and telling Jason nothing.
+
+The general statement: **the system's beliefs about its own state and progress
+are not grounded in anything it cannot author.** It grades its own homework, and
+its honest observations are disconnected from what it does. This spec builds the
+missing organ — honest self-observation wired to action — and the goal typology
+that makes "done" mean something.
+
+## 2. The one diagnosis — observation disconnected from action
+
+Every failure in the run is the same shape, in one of two modes:
+
+- **Mode 1 — observes a proxy its own action can satisfy.** The drift-flag
+  sensor measures "active goal that is orphaned/stalled" (`consolidation.py:327`,
+  `:350`). Marking the goal `done` drops it from the active scan, so the flag
+  clears (`consolidation.py:343`, `:407`; the `-5 cleared` on the run's flag line)
+  — whether or not anything was built. The buggy action *satisfies the very
+  sensor meant to catch it.* Phantom completion is Mode 1.
+- **Mode 2 — observes the truth but has no actuator wired to it.** The distiller's
+  only output type is memory entries (`ConsolidationResponse`,
+  `consolidation.py:37`); it can write "false readiness" but not reopen a goal or
+  open a deliberation. The `re_emitted` / `↻` counter literally *quantifies*
+  "recognized-but-not-repaired" — its own docstring says the slice "can detect
+  more failure modes … than it can act on" (`consolidation.py:260-265`) — and
+  nothing consumes the number. The dormancy is Mode 2. The Locutus over-messaging
+  (three near-identical post-mortems; the planner reasoned "this third one is
+  structurally identical … might be noise" and sent anyway, overridden by the
+  unconditional `conclude_deliberation` hint at `run_cognitive.py:2405`) is Mode 2
+  with a twist: a correct observation with no binding actuator, outvoted by a
+  louder default.
+
+It is not six bugs. It is one missing organ seen from six angles. **Design one
+thing, not six.**
+
+## 3. Design principles — the five laws
+
+Each law is the direct negative of a run-618486 failure.
+
+1. **Anchor observation on something the agent cannot author.** A ground-truth
+   ladder: executable tests (top — unfakeable) → artifact existence/function
+   ("the table exists, the query returns rows, the file is on the live path") →
+   Jason's reactions (external, noisy) → the agent's own say-so (bottom). A
+   completion claim rests on the highest rung available and **never on the bottom
+   rung alone.** The entire traps-store phantom dies on rung two.
+2. **Check at the actuator, not in a pass afterward.** Verification lives *inside*
+   the completion write (`db.update_goal_status`, `db.py:1429`;
+   `set_decomposition_status`, `db.py:1686`) and refuses the close — not in a
+   distiller pass that runs later and files a regret. Observation away from the
+   action is a diary; observation at the action is a gate.
+3. **Never let the actuator silence the sensor without achieving the goal.** The
+   drift flag's alarm was cleared by the very act it warned against. A sensor you
+   can quiet by doing the wrong thing is worse than none.
+4. **Every claim carries its evidence.** "Done" ships with the observables it
+   rests on (test ids, file hashes, the diff), so any later cycle — or Jason —
+   can falsify it. This is the `OUTCOME_SENSE_SPEC` §2 false-fact defense applied
+   to completion.
+5. **Stuck and idle are observations that must actuate.** Dormancy, or `↻`
+   climbing, are inputs to a controller *obligated* to act (self-diagnose, or
+   surface to Jason) — not console breadcrumbs. An observation the system is
+   allowed to ignore is not an observation.
+
+## 4. Two kinds of goal — destinations and directions
+
+The system today owns exactly one notion of "done" and sprays it across two kinds
+of goal that need opposite handling.
+
+- **Destinations** (deliverables): *"did I arrive?"* A gate. Closed once, on
+  ground-truth evidence. The done-condition machinery of §3.
+- **Directions** (standing goals — `goal_argmax_jason_r`, "advance Jason's core
+  technical research", "stay honest"): *"am I tracking this / is my error
+  shrinking?"* A gradient. **Never closed.** Evaluated continuously.
+
+The single-notion error shows both faces in the run. Phantom completion closes a
+*destination* with no evidence. And a *direction* — `goal_dc072e53`, "advance
+Jason's core technical research" — was hit with a `stalled_subtree` flag: but a
+direction is not *stalled* because it has completed nothing; it is never going to
+complete anything. That is a false alarm the current sensor manufactures by
+asking a destination's question of a direction, and it is part of what keeps `↻`
+re-firing into the void.
+
+**Data:** `goals.kind` becomes first-class (§7). The kind of a goal determines how
+honest observation works for it.
+
+## 5. The interlock
+
+The load-bearing idea: **you measure the un-endable goal by the stream of
+endable, verified deliverables beneath it, plus Jason's reactions.**
+
+- The done-gate (§3) judges destinations. `OUTCOME_SENSE` judges directions. The
+  *verified destinations* become the evidence that feeds the direction's
+  gradient.
+- So the fuzzy top — "am I advancing Jason's research?" — never rests on the
+  system's self-assessment. It reduces to "did checkable things actually ship
+  under it, and did they land with Jason." The part of the DAG with no test of
+  its own borrows the tests of everything beneath it. That is what keeps the most
+  flatterable node honest.
+- Consequence — **directions are generators, not destinations.** A direction's
+  health is not "done" (never) or "stalled" (wrong question); it is "am I
+  spawning deliverables under this, and are they landing?" The drift-flag lane
+  splits accordingly (§8 Part 2): directions get a *served / not-served* check,
+  destinations keep the stalled check.
+
+## 6. Bar-setting for directions
+
+A direction needs an error signal — a "served well enough vs. needs a different
+move" bar — and that bar is fuzzy and gameable. The bar is **set and updated by
+deliberations** (reuse the `DELIBERATION_SPEC` machinery — diverge/converge,
+journal, conclude; `create_deliberation`, `db.py:2701`) drawing on **external
+research**: is a deadline near? what are the industry standards? are there
+relevant unknowns that cannot be known until a future date? what does Jason
+actually value?
+
+Because every one of those inputs is external information the system must go get,
+**the frontier-radar becomes load-bearing**: the same stream that answers "what
+is happening at the forefront" is the stream that calibrates the bars on Jason's
+directions. Two needs, one pipe.
+
+Three disciplines, or the bar rots into a Goodhart laundering step:
+
+1. **The bar anchors on cited evidence, not convenience.** A deliberation that
+   sets its own bar can "advance research well enough" by quietly lowering what
+   "enough" means. So a bar ships like a completion does (Law 4): with the
+   external evidence that justifies it, legible enough that a later deliberation
+   — or Jason — can say "that bar is wrong, here's why." The bar is a *claim*.
+2. **Honest unknowns stay pending.** A bar may carry deferred components with
+   revisit-triggers ("cannot calibrate the industry-standard piece until X; hold,
+   revisit on trigger") rather than fabricating false precision. The §3 discipline
+   applied to bars.
+3. **A governance gradient decides who ratifies** (`SELF_MOD_GOVERNANCE_SPEC`, and
+   the autonomy line). *Instrumental* bars (push SWE-bench harder because a
+   deadline is real) the system moves on its own, evidence in hand. Bars that
+   *encode what Jason values* it **proposes with evidence, and Jason ratifies** —
+   those it must never move in silence.
+
+**The deepest directions are co-discovered, not optimized.** Jason's reward
+function is partially observed *even to Jason* (`OUTCOME_SENSE_SPEC` §2's
+inverse-problem stance). For those directions the system's job is not to optimize
+a target it was handed but to help discover one — holding its model of what Jason
+values as a provisional estimate it keeps updating, never a fact it freezes and
+maximizes. A system that decides it *knows* what Jason wants and stops listening
+is the misalignment failure in miniature. The daily personal channel and the
+Notion journal (`LOCUTUS_SPEC`) are the evidence stream for the least-observable,
+highest goal in the DAG.
+
+## 7. Data model
+
+Additive, nullable columns / small tables (migration per the `_run_migrations`
+pattern; the `goals` table is `db.py:158`).
+
+- `goals.kind TEXT CHECK(kind IN ('destination','direction'))` — nullable;
+  legacy rows inferred (§11).
+- `goals.done_condition TEXT` — JSON for destinations: the observables that would
+  prove it done (file paths, table names, test ids, a checkable predicate).
+  **Required non-empty before a destination is workable** — the forcing function.
+- `goals.verified INTEGER DEFAULT 0` + `goals.completion_evidence TEXT` (JSON) —
+  graded done: `status='done'` is only permitted with `verified=1` and evidence
+  present; an ungrounded close is refused, or downgraded to a
+  `claimed_but_unverified` marker for surfacing. (Kept as a boolean + evidence
+  rather than a new status value, to avoid touching the `status` CHECK and every
+  reader of it.)
+- `direction_bars(goal_id, bar TEXT, evidence TEXT, pending_unknowns TEXT,
+  set_by_deliberation_id, set_at, ratified_by)` — one live bar per direction,
+  latest-wins, with the cited evidence and any deferred unknowns inline (§6).
+
+## 8. Shipping order (one part per session)
+
+1. **Part 1 — the done-gate + goal typing (the acute fix; lands first, directly).**
+   `goals.kind` + `goals.done_condition` + `goals.verified`/`completion_evidence`.
+   Gate `update_goal_status` (`db.py:1429`) and `set_decomposition_status='satisfied'`
+   (`db.py:1686`): refuse a *destination* close whose declared observables do not
+   verify; record the evidence on success. *Smoke test:* mark a destination done
+   with no artifact → refused; with the artifact present → allowed and evidence
+   stored; a direction is not closable at all. **This kills phantom completion at
+   the chokepoint.**
+2. **Part 2 — direction handling.** Split the drift-flag lane
+   (`_emit_drift_flags`, `consolidation.py:247`): directions get a
+   *served / not-served* check (is any active deliverable advancing this?), not a
+   *stalled* check; directions become un-closable. Clears the false-stalled `↻`
+   noise on `goal_dc072e53`-shaped goals.
+3. **Part 3 — stuck/idle actuation (Law 5).** Dormancy and a climbing `↻` feed a
+   controller obligated to self-diagnose or surface — generalizing the one
+   existing observation→action path (`_surface_capped_roots`,
+   `consolidation.py:423`). No more silent idle (the run's iters 8–31). Hooks the
+   idle poll (`IDLE_POLL_INTERVAL`, `run_cognitive.py:56`).
+4. **Part 4 — bar-setting deliberations.** §6, reusing `create_deliberation`
+   (`db.py:2701`); the frontier-radar as input; the governance gradient for
+   ratification. Hard-depends on `OUTCOME_SENSE` for the gradient evidence.
+
+## 9. Key file/line references (run 618486)
+
+- `db.py:1429` — `update_goal_status`; the goal-status chokepoint. Part 1 gate.
+- `db.py:1686` — `set_decomposition_status`; the `'satisfied'` actuator. Part 1 gate.
+- `handler.py:543` / `run_cognitive.py:1349` — the two `mark_goal_done` paths;
+  both funnel into `update_goal_status`.
+- `db.py:158` — `goals` table; additive columns land here (+ `_run_migrations`).
+- `consolidation.py:37` — `ConsolidationResponse`; the distiller's only output is
+  memory (the Mode-2 gap).
+- `consolidation.py:247-421` — `_emit_drift_flags`; the proxy sensor.
+  `:260-265` is the `↻` "recognized-but-not-repaired" docstring; `:327`/`:350`
+  the orphan/stalled rules; `:343`/`:407` the clear-on-close.
+- `consolidation.py:423` — `_surface_capped_roots`; the one existing
+  observation→deliberation actuator, the pattern Part 3 generalizes.
+- `db.py:916` — the `⏹️ MAX_REACTIVATIONS` breadcrumb (per-iteration, un-actuated).
+- `run_cognitive.py:2405` — the `conclude_deliberation` hint that overrode salience.
+- `db.py:2701` — `create_deliberation`; reused by Part 4.
+- `run_cognitive.py:56` — `IDLE_POLL_INTERVAL`; the idle clock Part 3 hooks.
+
+## 10. Cross-spec dependencies
+
+- **`OUTCOME_SENSE_SPEC`** — the direction gradient (Jason's reactions as
+  r-evidence). §5's interlock and §8 Part 4 hard-depend on it.
+- **`FAILURE_MEMORY_SPEC`** — the traps store was the phantom-completed project;
+  both specs turn on *guaranteed mechanical capture* over discretionary trust.
+- **`DELIBERATION_SPEC`** — reused wholesale for §6 bar-setting.
+- **`SELF_MOD_GOVERNANCE_SPEC`** — owns the §6 governance gradient (who ratifies a
+  bar, a self-mod). Part 1 is deliberately *not* self-modded for this reason.
+- **`LOCUTUS_SPEC`** — the daily channel is the direction-evidence stream; the
+  over-messaging failure is a Law-5 case (an observation with no binding actuator).
+
+## 11. Open questions (resolve from live use, not in advance)
+
+- **The direction error-signal.** What exactly is "served well enough vs. needs a
+  different move"? §6 gives the machinery (deliberation-set, evidence-anchored);
+  the bar's *shape* is genuinely open and is Jason's to shape with the system.
+- **Legacy `goals.kind` inference.** Heuristic: a goal with a checkable
+  deliverable → destination; standing/aspirational language → direction;
+  ambiguous → surface rather than guess.
+- **Where the destination check runs.** An in-process predicate (row exists, file
+  on path) vs. a worker-run check (code runs, test passes) for observables that
+  are behavioral rather than structural.
+- **Graded-done surfacing.** Whether a refused/`claimed_but_unverified` close is
+  silently blocked, drift-flagged, or surfaced to Jason — and at what altitude.
+
+## 12. Progress log
+
+- 2026-07-09 — Spec drafted (log-analysis session), branch
+  `claude/locutus-log-analysis-s5ohg4`. No implementation. Parts are
+  Opus-session-sized each; **Part 1 is the acute phantom-completion fix and lands
+  first, directly (not self-modded)** — the honesty floor the system then
+  self-mods on top of.
