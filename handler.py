@@ -548,7 +548,23 @@ def _handle_mark_goal_done(output, db, matrix, worker_runner, reviewer_runner, l
         return HandlerResult.NO_ACTION
     
     try:
-        db.update_goal_status(goal_id, "done")
+        result = db.update_goal_status(goal_id, "done")
+        # GROUNDING_SPEC Part 1: the done-gate can refuse an ungrounded close.
+        # Don't report success on a refusal — record why for the chronicle so
+        # the next cycle sees it, and take no action.
+        if result and result.get("blocked"):
+            reason = result.get("reason", "no deliverable evidence")
+            print(f"⛔ mark_goal_done refused for {goal_id}: {reason}")
+            try:
+                db.save_message(
+                    "system",
+                    f"[DONE_GATE] Refused to mark goal {goal_id} done: {reason}. "
+                    f"A destination needs a real deliverable (a done task, a built "
+                    f"artifact) or a satisfied done_condition before it can close.",
+                )
+            except Exception:
+                pass
+            return HandlerResult.NO_ACTION
         msg = f"✅ Marked goal as done: {goal_id}"
         # Use deduplication
         if _send_system_notification(matrix, db, msg):

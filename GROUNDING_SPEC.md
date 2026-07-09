@@ -261,7 +261,58 @@ pattern; the `goals` table is `db.py:158`).
 ## 12. Progress log
 
 - 2026-07-09 — Spec drafted (log-analysis session), branch
-  `claude/locutus-log-analysis-s5ohg4`. No implementation. Parts are
-  Opus-session-sized each; **Part 1 is the acute phantom-completion fix and lands
-  first, directly (not self-modded)** — the honesty floor the system then
-  self-mods on top of.
+  `claude/locutus-log-analysis-s5ohg4`. Parts are Opus-session-sized each;
+  **Part 1 is the acute phantom-completion fix and lands first, directly (not
+  self-modded)** — the honesty floor the system then self-mods on top of.
+
+### Part 1 — the done-gate + goal typing ✅ (shipped 2026-07-09, branch `claude/locutus-log-analysis-s5ohg4`)
+
+Kills the run-618486 phantom completion at the goal-status chokepoint: a goal's
+`'done'` transition is now grounded in evidence the agent can't author.
+
+**What landed:**
+- **`db.py`** — four additive columns on `goals` (`kind` destination|direction,
+  `done_condition` JSON, `verified`, `completion_evidence`), in both the
+  `CREATE TABLE` (fresh DBs) and the `_run_migrations` `ALTER TABLE` path
+  (the live `cognitive_run.db`). New `verify_goal_completion` (pure verdict on
+  the ground-truth ladder — directions never close; destinations verify a
+  declared `done_condition` of files/tables/`min_done_tasks`, else fall back to a
+  baseline deliverable signal of ≥1 done descendant task / done child goal) plus
+  helpers `_goal_deliverable_signal` and `_table_exists`. `update_goal_status`
+  gates only the `'done'` transition (every other transition byte-identical to
+  before) and returns a verdict dict with `blocked=True` on refusal.
+- **`run_cognitive.py`** / **`handler.py`** — the two `mark_goal_done` call
+  sites (the only two that pass `'done'`) surface a refusal instead of reporting
+  success: the explore-tool returns `blocked` + a re-scope hint to the
+  brainstormer; the decide-handler logs a `[DONE_GATE]` chronicle message and
+  takes no action.
+- **Governance knob** `LEVIATHAN_DONE_GATE` ∈ `enforce` (default) | `warn`
+  (allow but log what would be refused — watch it bite on a live run with no
+  blast radius) | `off` (legacy). `force=True` at the db layer is the recorded
+  ungrounded-override escape hatch; forced/warn/off closes always store
+  `verified=0` and an `ungrounded` note, so a let-through is never mistaken for a
+  verified one.
+
+**Design notes / accepted tradeoffs:**
+- **Directions are inert until Part 2** — no goal carries `kind='direction'` yet,
+  so that branch is correct-but-dormant; the active behaviour today is the
+  destination deliverable-gate.
+- **Baseline over declared, for now.** No goal declares a `done_condition` yet
+  (the creation-side forcing function is Part 1's sibling, not built here), so
+  the live gate is the baseline deliverable check — which is exactly what would
+  have caught 618486 (goals closed over empty/all-failed task trees). The
+  `done_condition` verifier is wired and tested, waiting for goals to declare
+  conditions.
+- **Gate at the intent path, not every writer.** Only the agent's
+  `mark_goal_done` paths reach `update_goal_status('…','done')`; mechanical
+  status writes never pass `'done'`, so no internal flow is disturbed.
+
+**Verification:** `test_done_gate.py` 27/27 (destination-needs-deliverable;
+done-task and done-child-goal grounding; direction un-closable; `done_condition`
+tables/files structural pass+fail; force/warn/off let-through recorded as
+ungrounded; non-`'done'` transitions untouched). Legacy-DB `ALTER TABLE`
+migration verified end-to-end (columns added, gate fires, status preserved on
+block). `py_compile` clean on `db.py`/`handler.py`/`run_cognitive.py`. **Not
+import-tested here:** `run_cognitive.py`/`handler.py` need `pydantic`/`nio`
+(absent in this sandbox) — validated by `py_compile` + the db-level test; confirm
+on the deployment host.

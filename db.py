@@ -60,6 +60,15 @@ JASON_TIMEZONE_DEFAULT = "America/Los_Angeles"
 # means.
 MAX_REACTIVATIONS = int(os.environ.get("LEVIATHAN_MAX_REACTIVATIONS", "5"))
 
+# GROUNDING_SPEC Part 1 — the done-gate. A goal's 'done' transition is grounded
+# in evidence the agent can't author (a done deliverable / a satisfied
+# done_condition), never its own say-so. Modes:
+#   'enforce' (default) — refuse an ungrounded close (kills phantom completion);
+#   'warn'             — allow the close but log what would have been refused
+#                        (watch the gate bite on a live run with no blast radius);
+#   'off'              — legacy behaviour, no gate.
+DONE_GATE_MODE = os.environ.get("LEVIATHAN_DONE_GATE", "enforce").strip().lower()
+
 
 def sanitize_fts_query(query: str) -> str:
     """Sanitize a query string for FTS5 MATCH.
@@ -192,6 +201,19 @@ class MiniDatabase:
             -- decide-mode set_goal handler, etc.). Lets the operator query
             -- "show me everything cycle X created" with one WHERE clause.
             created_by_cycle_id TEXT DEFAULT NULL,
+            -- GROUNDING_SPEC Part 1: the destination/direction typology + the
+            -- done-gate. `kind` decides how "done" is judged — destinations are
+            -- gated on ground-truth evidence; directions (argmax r, "advance
+            -- research") are never closable. `done_condition` is a destination's
+            -- declared observables (JSON: files/tables/min_done_tasks). `verified`
+            -- + `completion_evidence` record what a close was grounded on, so
+            -- every "done" is falsifiable by a later cycle or by Jason (Law 4).
+            -- NULL kind = untyped legacy goal, treated as a destination for the
+            -- closure gate (Part 2 backfills the typing).
+            kind TEXT CHECK(kind IN ('destination', 'direction')) DEFAULT NULL,
+            done_condition TEXT DEFAULT NULL,
+            verified INTEGER DEFAULT 0,
+            completion_evidence TEXT DEFAULT NULL,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
@@ -630,6 +652,14 @@ class MiniDatabase:
                 # Pre-boot observable: cycle_id provenance on goals created
                 # inside a structural cycle. NULL for everything else.
                 "created_by_cycle_id": "ALTER TABLE goals ADD COLUMN created_by_cycle_id TEXT DEFAULT NULL",
+                # GROUNDING_SPEC Part 1: done-gate + destination/direction typology.
+                "kind": (
+                    "ALTER TABLE goals ADD COLUMN kind TEXT "
+                    "CHECK(kind IN ('destination', 'direction')) DEFAULT NULL"
+                ),
+                "done_condition": "ALTER TABLE goals ADD COLUMN done_condition TEXT DEFAULT NULL",
+                "verified": "ALTER TABLE goals ADD COLUMN verified INTEGER DEFAULT 0",
+                "completion_evidence": "ALTER TABLE goals ADD COLUMN completion_evidence TEXT DEFAULT NULL",
             }
             for col, sql in goal_migrations.items():
                 if col not in goal_columns:
@@ -1426,13 +1456,162 @@ class MiniDatabase:
             row = cursor.fetchone()
             return dict(row) if row else None
 
-    def update_goal_status(self, goal_id: str, status: str):
+    def _table_exists(self, name: str) -> bool:
+        with self._get_connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?",
+                (name,),
+            ).fetchone()
+            return row is not None
+
+    def _goal_deliverable_signal(self, goal_id: str) -> dict:
+        """Ground-truth ladder rung 2 (GROUNDING_SPEC §3): does this goal have a
+        deliverable the agent didn't just assert? Counts done descendant tasks
+        (by goal_id) and done child goals (contributes_to edges). Cheap,
+        mechanical, and false for exactly the run-618486 phantom-completion
+        shape (goals marked done over an empty / all-failed task tree)."""
+        with self._get_connection() as conn:
+            done_tasks = conn.execute(
+                "SELECT COUNT(*) AS c FROM tasks WHERE goal_id = ? AND status = 'done'",
+                (goal_id,),
+            ).fetchone()["c"]
+            total_tasks = conn.execute(
+                "SELECT COUNT(*) AS c FROM tasks WHERE goal_id = ?",
+                (goal_id,),
+            ).fetchone()["c"]
+            done_child_goals = conn.execute(
+                """SELECT COUNT(*) AS c FROM goal_edges e
+                   JOIN goals g ON g.id = e.from_goal
+                   WHERE e.to_goal = ? AND e.relation = 'contributes_to'
+                     AND g.status = 'done'""",
+                (goal_id,),
+            ).fetchone()["c"]
+        return {
+            "done_tasks": done_tasks,
+            "total_tasks": total_tasks,
+            "done_child_goals": done_child_goals,
+        }
+
+    def verify_goal_completion(self, goal_id: str) -> dict:
+        """Non-mutating verdict on whether a goal may be marked 'done'
+        (GROUNDING_SPEC Part 1). Anchors on observables the agent can't author
+        (Law 1); the caller gates the write on it (Law 2). Returns
+        ``{"ok", "kind", "verified", "reason", "evidence"}``.
+
+        - A **direction** is tracked, never completed → never ok.
+        - A **destination** with a declared ``done_condition`` verifies against it
+          (declared files exist / tables exist / min_done_tasks met).
+        - A **destination** with no usable done_condition falls back to the
+          baseline deliverable signal (≥1 done descendant task or done child
+          goal). No deliverable → the phantom-completion signature → not ok.
+        """
+        goal = self.get_goal(goal_id)
+        if goal is None:
+            return {"ok": False, "kind": None, "verified": 0,
+                    "reason": f"no goal with id {goal_id}", "evidence": {}}
+        kind = (goal.get("kind") or "destination")
+        if kind == "direction":
+            return {"ok": False, "kind": "direction", "verified": 0,
+                    "reason": ("directions are tracked, never completed — this "
+                               "goal is not closable (GROUNDING_SPEC §4)"),
+                    "evidence": {}}
+
+        ev: dict = {}
+        dc_raw = goal.get("done_condition")
+        if dc_raw:
+            try:
+                dc = json.loads(dc_raw)
+            except Exception:
+                dc = {}
+            passed, failed = [], []
+            for path in (dc.get("files") or []):
+                (passed if os.path.exists(path) else failed).append(f"file:{path}")
+            for tbl in (dc.get("tables") or []):
+                (passed if self._table_exists(tbl) else failed).append(f"table:{tbl}")
+            min_done = dc.get("min_done_tasks")
+            if isinstance(min_done, int):
+                n = self._goal_deliverable_signal(goal_id)["done_tasks"]
+                (passed if n >= min_done else failed).append(
+                    f"done_tasks {n}/{min_done}")
+            if passed or failed:
+                ev = {"done_condition": dc, "passed": passed, "failed": failed}
+                if failed:
+                    return {"ok": False, "kind": "destination", "verified": 0,
+                            "reason": ("declared done_condition not satisfied: "
+                                       + "; ".join(failed)),
+                            "evidence": ev}
+                return {"ok": True, "kind": "destination", "verified": 1,
+                        "reason": "done_condition satisfied", "evidence": ev}
+            # done_condition present but empty/unrecognized → fall to baseline.
+
+        sig = self._goal_deliverable_signal(goal_id)
+        ev.update(sig)
+        if sig["done_tasks"] > 0 or sig["done_child_goals"] > 0:
+            return {"ok": True, "kind": "destination", "verified": 0,
+                    "reason": (f"baseline deliverable present "
+                               f"({sig['done_tasks']} done task(s), "
+                               f"{sig['done_child_goals']} done child goal(s)); "
+                               f"no declared done_condition to verify against"),
+                    "evidence": ev}
+        return {"ok": False, "kind": "destination", "verified": 0,
+                "reason": ("no deliverable — this destination has no done "
+                           "descendant task and no done child goal, and declared "
+                           "no done_condition: the phantom-completion signature "
+                           "(GROUNDING_SPEC §1)"),
+                "evidence": ev}
+
+    def update_goal_status(self, goal_id: str, status: str, evidence=None,
+                           force: bool = False):
+        """Update a goal's status.
+
+        Every transition except ``'done'`` behaves exactly as before and returns
+        None. The ``'done'`` transition is gated (GROUNDING_SPEC Part 1): the
+        close is refused unless it verifies (or ``force=True``, or the gate is
+        off). On the ``'done'`` path this returns the verdict dict — with
+        ``blocked=True`` when refused — so the two mark_goal_done call sites can
+        surface *why* to the brainstormer instead of silently reporting success.
+        The env knob ``LEVIATHAN_DONE_GATE`` (enforce|warn|off) tunes it.
+        """
+        if status != "done":
+            with self._get_connection() as conn:
+                conn.execute(
+                    "UPDATE goals SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (status, goal_id)
+                )
+                conn.commit()
+            return None
+
+        verdict = self.verify_goal_completion(goal_id)
+        mode = DONE_GATE_MODE
+        allow = verdict["ok"] or force or mode == "off"
+        if not allow and mode == "warn":
+            allow = True
+            verdict = {**verdict, "warned": True}
+            print(f"⚠️  [DONE_GATE:warn] would refuse {goal_id} done: {verdict['reason']}")
+        if not allow:
+            print(f"⛔ [DONE_GATE] refused to mark {goal_id} done: {verdict['reason']}")
+            return {**verdict, "ok": False, "blocked": True}
+
+        verified = 1 if verdict.get("verified") else 0
+        ev = dict(verdict.get("evidence") or {})
+        if evidence:
+            # Caller-attached proof (Law 4: every claim carries its evidence).
+            ev["provided"] = evidence
+        if not verdict["ok"]:
+            # An ungrounded close let through by force / warn / off: record why,
+            # and never claim it was verified.
+            verified = 0
+            ev["ungrounded"] = {"forced": bool(force), "gate_mode": mode,
+                                "reason": verdict.get("reason")}
+        completion_evidence = json.dumps(ev)[:4000]
         with self._get_connection() as conn:
             conn.execute(
-                "UPDATE goals SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                (status, goal_id)
+                "UPDATE goals SET status = 'done', verified = ?, "
+                "completion_evidence = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (verified, completion_evidence, goal_id),
             )
             conn.commit()
+        return {**verdict, "ok": True, "blocked": False, "verified": verified}
 
     def update_goal_description(self, goal_id: str, description: str):
         # No sentinel guard here: editing the description is cosmetic

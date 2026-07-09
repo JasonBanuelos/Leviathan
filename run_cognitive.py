@@ -1371,11 +1371,25 @@ def _run_brainstormer_cycle(
                     "note": "Goal was already done; no change made.",
                 })
             try:
-                db.update_goal_status(gid, "done")
+                result = db.update_goal_status(gid, "done")
             except Exception as e:
                 return json.dumps({"error": f"{type(e).__name__}: {e}"})
+            # GROUNDING_SPEC Part 1: the done-gate refuses an ungrounded close.
+            # Surface the reason so the cycle fixes the work (or re-scopes)
+            # rather than treating a phantom completion as success.
+            if result and result.get("blocked"):
+                return json.dumps({
+                    "ok": False, "goal_id": gid, "changed": False, "blocked": True,
+                    "reason": result.get("reason"),
+                    "hint": ("A goal can't be closed without a deliverable. Point "
+                             "to real evidence — a done task under this goal, a "
+                             "built file/table (declare it in the goal's "
+                             "done_condition) — or, if the work truly lives "
+                             "elsewhere, re-scope instead of marking done."),
+                })
             return json.dumps({
                 "ok": True, "goal_id": gid, "status": "done", "changed": True,
+                "verified": bool(result.get("verified")) if result else False,
             })
 
         def _update_goal_priority_tool(gid: str, priority: int) -> str:
