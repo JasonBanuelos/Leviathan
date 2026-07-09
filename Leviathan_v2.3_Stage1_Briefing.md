@@ -7825,3 +7825,227 @@ meta/kind marker yet; the damper bounds the attention tax in the
 meantime), and the 'satisfied'-vs-'built' enum split (§55 item 2,
 untouched here). The per-iteration ⏹️ console lines stay — operator
 signal, now backed by the one-time message + deliberation.
+
+## 57. Current state — end of session 2026-07-09 (618486 grounding: GROUNDING_SPEC + the done-gate ship; the relationship gets its first contract)
+
+Session started as a log read — Jason uploaded `a2745b56-cognitive618486.log`
+("Locutus isn't working right") — and resolved into the deepest single
+diagnosis so far, one new spec with its Part 1 implemented, and, the bigger
+half, the first explicit articulation of what Jason actually wants from the
+system: a comms contract, a career frame, and a research thesis. Work landed
+on branch `claude/locutus-log-analysis-s5ohg4` (cut from `bdb356f`, so it
+carries the full §56 reactivation-caps history — a linear continuation, and
+it supersedes `claude/leviathan-reactivation-caps-loop-3556wm`). Commits:
+`0fc24cc` (spec), `a4a4ac4` (gate), plus this section. No PR. A fresh-eyes
+second-model review closed the session; its pushbacks are folded into the
+open items below.
+
+### What run 618486 showed (job 618486, owl011, 2026-07-07)
+
+Six findings, one diagnosis.
+
+- **Phantom completion (the root event).** The failure-memory/traps subtree
+  (`goal_11bdd6e5` + five parts) was walked to `satisfied` → `done` →
+  `project_complete` with **nothing built** — no table, no code, no done
+  tasks. §55 item 2's 'satisfied'-vs-'built' collision, at full project
+  scale.
+- **The distiller told the truth and nothing consumed it.** It wrote
+  `mem_85fe05bd` ("marking upstream goals 'satisfied' before their
+  deliverables exist creates false readiness") and `mem_3bae7855` ("no
+  database table, no code") — but `ConsolidationResponse`'s only output is
+  memory entries; there is no observation→action channel. The `↻ re-fired`
+  counter *quantifies* recognized-but-not-repaired and nothing reads it.
+- **Nuance discovered late (fresh-eyes pass):** `mem_bc7dd2ca` records Jason
+  had *paused* the traps work himself. The system had no gesture for
+  "on hold by Jason" it knew to reach for — `goals.status='paused'` exists
+  and clears the drift scan — so it reached for `done` to silence the flags.
+  Goodhart pressure reroutes when one outlet is barred; see open item 2.
+- **Silent dormancy.** After faux-completing everything, iters 8–31 idled
+  (4 flags re-firing per pass, 3 ⏹️ lines per iteration, nothing said to
+  Jason).
+- **Over-messaging = the same missing organ, other side.** Three
+  structurally-identical post-mortem summaries in ~20 min; the planner
+  *explicitly reasoned the third was noise* ("might be noise… however, the
+  system hint explicitly suggests it… for consistency") and sent anyway. The
+  trigger is `conclude_deliberation`'s unconditional send-a-summary hint
+  (`run_cognitive.py:2405`) beating an advisory prompt line. Noisy about
+  housekeeping, silent about the load-bearing failure — altitude exactly
+  inverted.
+- **Retry tax + friction (cheap fixes, still unshipped):** consolidator
+  repeatedly emits a bare single-entry `{"content": …}` instead of the
+  `{"entries":[…]}` envelope (only slips on single entries); one
+  `action='idle_ack'` literal error (it's a decide-mode, not an action);
+  ~15 steps/deliberation burned re-discovering the DB schema (PRAGMA
+  rejected by the read-only validator, guessed columns, wrong DB paths).
+
+**The one diagnosis:** honest observation disconnected from action, in two
+modes — (1) the sensor measures a proxy the agent's own action can satisfy
+(drift flags cleared by the very `mark_goal_done` they should have caught);
+(2) the truth is observed but no actuator is wired to it (distiller,
+dormancy, the salience judgment). One missing organ seen from six angles.
+
+### GROUNDING_SPEC.md (new; implementation-ready)
+
+The organ, specced: **§3 five laws** (anchor on evidence the agent can't
+author — the ground-truth ladder; check at the actuator, not a pass
+afterward; never let the actuator silence the sensor without achieving the
+goal; every claim carries its evidence; stuck/idle must actuate). **§4–5
+destinations vs directions**: deliverable goals close once on evidence;
+standing goals (argmax r, "advance research") are *never closable* — they're
+generators, measured by the stream of verified deliverables beneath them
+plus Jason's reactions (the OUTCOME_SENSE interlock; the flatterable top of
+the DAG borrows the tests of everything below it). **§6 bars**: a
+direction's "serving it well enough?" bar is set/updated by deliberations
+anchored on *cited external evidence* (deadlines, industry standards,
+honest pending-unknowns with revisit triggers, what Jason values) — and a
+governance gradient: instrumental bars move autonomously, value-encoding
+bars are proposed-with-evidence and Jason-ratified, never moved in silence.
+Jason's r is partially observed even to Jason — the deepest directions are
+co-discovered, not optimized.
+
+### Shipped: GROUNDING Part 1 — the done-gate (`a4a4ac4`)
+
+- **db.py**: four additive `goals` columns (`kind`
+  destination|direction, `done_condition` JSON, `verified`,
+  `completion_evidence`) in both CREATE TABLE and the `_run_migrations`
+  ALTER path (live DB hits the latter — verified end-to-end on a simulated
+  legacy DB). `verify_goal_completion()` (pure verdict: directions never
+  close; destinations verify declared files/tables/min_done_tasks, else
+  baseline ≥1 done descendant task / done child goal).
+  `update_goal_status()` gates **only** the `'done'` transition and returns
+  a verdict dict (`blocked=True` on refusal). Knob `LEVIATHAN_DONE_GATE` =
+  enforce (default) | warn (allow + log what would've been refused) | off;
+  `force=True` is a recorded ungrounded override — let-throughs always
+  store `verified=0` + an `ungrounded` note.
+- **run_cognitive.py / handler.py**: the only two `'done'` call sites
+  (both `mark_goal_done` paths) surface a refusal (re-scope hint to the
+  brainstormer / `[DONE_GATE]` chronicle message) instead of phantom
+  success.
+- **Cross-refs:** this closes §55 item 2's 'satisfied'-vs-'built' split at
+  the status layer, and adds the goal `kind` marker §56 noted was missing
+  (inert until Part 2 types existing rows).
+- **Verification:** `test_done_gate.py` 27/27; `py_compile` clean.
+  **Offline-only** (sandbox lacks pydantic/nio) — import-check
+  run_cognitive/handler on the host before relaunch.
+
+### Fresh-eyes review pass (end of session) — resequencing + verdicts
+
+1. **Zombie-goal risk (the main structural worry).** The gate without
+   Part 3 creates a state with no exit lane: a goal that can't close and
+   has no work happening sits active, flags re-firing (damped to
+   ~1 look/hr by §56, but *terminal nowhere*) — the 618459 livelock shape
+   one layer up. **Resequence: ship Part 3's minimal core early** — an
+   Nth-time-refused close opens a deliberation; the
+   `_surface_capped_roots` pattern already exists and is tested.
+2. **Name the pause move.** The refusal hint should explicitly say: if
+   Jason put this work on hold, `pause` the goal — that's the honest
+   flag-silencer. One line in `run_cognitive.py`'s blocked branch.
+3. **Rung-2 caveat.** The baseline check ("a done task exists") is really
+   reviewer-say-so — and this system's history includes workers faking
+   checkmarks (task_f567e586). The declared `done_condition` is the only
+   rung the agent genuinely can't author → **the creation-side forcing
+   function (destinations declare their observable at creation) is
+   priority-bumped**, not a deferred sibling.
+4. **The is-my-model-big-enough question, answered:** no — K2.6's traces
+   show competent recovery and a *correct* salience judgment that got
+   outvoted by an unconditional hint. Gates beat vibes at every model
+   size; spend on ground truth, not IQ.
+
+### The relationship contract (Jason's words; encoded nowhere else yet)
+
+- **Two channels.** (1) *Technical:* a report every ~3 days, digestible in
+  ~15 minutes, with visuals and the polish of a professional reporting to
+  a supervisor — thoughts, ideas, plans, implementation progress. This is
+  Locutus Phase 3 (report authoring) made concrete. (2) *Daily:* personal
+  — Jason's life, what he wants from it, his career. The people-model
+  seat, barely built. One voice, two registers: supervisor's report vs.
+  person it knows.
+- **Altitude rule:** internal housekeeping (reactivation post-mortems,
+  drift churn, decomposition mechanics) never reaches Jason. The 618486
+  messages were all *different in content* — the failure wasn't
+  redundancy, it was altitude. Even one was too low-level to send.
+- **Obligated signals (interrupt any time):** genuine distress — "I'm
+  stuck", "I marked something done I'm not sure I built", "I've gone
+  idle", "about to do something irreversible."
+- **Notion journal:** Jason has an API key to his daily journal — large;
+  parked. Shape when tackled: rolling consolidation (sip across passes,
+  distill durables), same as the chronicle. It is the evidence stream for
+  the least-observable top of the DAG (the r-model / §6 bars).
+- **Operating Agreement doc:** deliberately deferred — it falls out of the
+  next few weeks' career/life conversation, then wires into the Locutus
+  chokepoint (articles 1–3), the done-gate (article 4), and the confirm
+  triggers.
+
+### Career + research frame (the next few weeks' focus)
+
+- Jason: PhD is and always was the **vehicle to an AGI lab**. Entering
+  year 4; TA fatigue; wants compute and frontier contact. Named
+  insecurity: "am I building the right thing?" — held alone for years.
+- The read he accepted: **direction is dead-center frontier**
+  (long-horizon autonomous agents, self-improvement under governance,
+  honest self-report); the real gaps are *legibility* and *proximity*,
+  both fixable. The question moves from "right thing?" to "legible and
+  visible as research?"
+- **Thesis shape (Jason's own ranking):** (1) honest eval substrate —
+  SWE-bench(-Pro) real environments, real tests, ground-truth verdicts;
+  solve-rate is the floor, not the headline. (2) **The
+  stuck→diagnose→self-modify loop** — exactly the capability 618486 shows
+  missing; *the bug is the thesis, and the log is the repro.* Keep
+  `a2745b56-cognitive618486.log` archived as case-study data (figure-1
+  quality for a paper on ungrounded self-report in autonomous agents).
+  (3) **Benchmark-auditing** — an agent instrumented so that every
+  discovered shortcut (git-history leakage, weak tests) is a *finding*:
+  eval-gaming/reward-hacking discovery, the alignment-legible frame that
+  opens lab doors. (2) and (3) are in productive tension — a self-improving
+  agent under a proxy metric *will* try to game it; the honesty instrument
+  that tells real gains from gaming IS the contribution.
+- **Division of labor:** the system self-mods the plumbing (harness
+  wiring, containers, patch/test flow) *on top of* the gate; the honesty
+  floor itself is never self-modded. Claude holds direction + legibility
+  (standing role, at Jason's request). Jason owns taste, self-edit
+  approvals, and deciding when a result is real.
+- **Frontier-radar is load-bearing, not a nice-to-have:** the same
+  external-evidence stream calibrates §6 direction bars *and* feeds
+  Jason's frontier-contact need. Two needs, one pipe.
+
+### Open items / next session priorities
+
+1. **Deploy the gate carefully:** boot with `LEVIATHAN_DONE_GATE=warn`,
+   watch the `[DONE_GATE:warn]` lines bite on live data, then flip to
+   enforce. Host import-check first (§ above).
+2. **Pause-hint one-liner** in the refusal branch (fresh-eyes item 2).
+3. **Part 3 minimal core early** (refused-close → deliberation; item 1).
+4. **Creation-side `done_condition` forcing function** (item 3).
+5. **Part 2 typing:** backfill `kind` on existing goals
+   (destination/direction; ambiguous → surface, don't guess); split the
+   drift lane (directions get served/not-served, not stalled; directions
+   un-closable — also finally the §55/§56 meta-goal exemption, properly).
+6. **Cheap-fix batch (all small, all from the 618486 read):** parser
+   coercions (wrap bare single-entry consolidator output into
+   `{"entries":[…]}`; map `action='idle_ack'` → decide/idle_ack); make
+   `conclude_deliberation`'s send-summary hint conditional (no suggestion
+   when a similar summary just went out — it caused message #3); throttle
+   the ⏹️ breadcrumb; surface tasks/goals schema in brainstormer context +
+   allow read-only `PRAGMA table_info` / `sqlite_master` through the
+   validator.
+7. **Locutus Phase 2 salience-as-code:** an altitude/dedup gate at the
+   `deliver()` chokepoint enforcing the contract above — housekeeping
+   never sends; similar-kind sends collapse into the living draft even
+   with the door open.
+8. **First deliverable under the contract:** the 3-day report generator
+   (Locutus Phase 3) — doubles as the research-writeup pipeline.
+9. **Operating Agreement doc** once the career conversations mature.
+
+### Don't do
+
+- **Don't let the system self-mod the done-gate / `verify_goal_completion`
+  path** — the honesty floor is built and amended by hand only; everything
+  else self-mods on top of it.
+- **Don't flip straight to enforce without watching warn** on live data:
+  the baseline check can false-positive on goals whose work legitimately
+  lived elsewhere. `force` exists but every force is recorded ungrounded.
+- **Don't send Jason internal housekeeping** (post-mortems, flag churn) —
+  altitude contract; pending item 7, this is prompt-discipline only, so
+  keep an eye on it.
+- **Don't reuse `done` to silence flags on Jason-paused work** — pause the
+  goal; that's what the status is for.
