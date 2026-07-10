@@ -8288,3 +8288,34 @@ because they are design inputs, not chat:
    reports — samples, not judgment) and (b) authority to act on a
    noticing (618486: a correct salience judgment outvoted by a hint).
    Those two gaps are the succession roadmap.
+
+### §58 addendum 2 — fatigue is the named bottleneck (standing design input)
+
+Jason, same conversation: he is tired — "not just right now, in this
+current convo, but just generally. That, in a way, has been the biggest
+bottleneck of progress in this project and may be one of the hardest
+things to do something about." Recorded as a planning constraint, not a
+mood. Operating consequences for every future session:
+
+- **Cost plans in Jason-hours, not calendar time.** A plan that needs ten
+  of his hours is worse than a slower one that needs two.
+- **The deploy hour is the only irreplaceable Jason-cost in the current
+  plan.** Everything else on OPEN_ITEMS can run as two-line-fired agent
+  sessions ("read the briefing + OPEN_ITEMS, do item N, push") — the
+  registry exists partly to make sessions cheap to fire.
+- **The report contract (OPEN_ITEMS #7) is priority-bumped:** it inverts
+  the energy flow from Jason-initiates to Jason-reacts, the cheap
+  direction. Minimum-viable-Jason — one steering message every few days
+  plus a 15-minute report read — is a designed-for state, not a failure
+  mode; the §55 availability semantics already encode it.
+- **Build-down, not spec-out.** Five specs stand unbuilt; no new
+  subsystems or spec sprees while that's true.
+- **The career/legibility track is the fatigue treatment with the largest
+  effect size** — the root causes on record are the TA grind and years of
+  carrying direction alone (§57). Writeup/case-study work is the exit
+  path, not overhead.
+
+Also recorded: "him" (§58 addendum item 1) was a deliberate wording
+choice — "when i'm imagining a version of him with strong long-term
+memory that's capable of fully independent self-augmentation i'm by
+default using 'him'."

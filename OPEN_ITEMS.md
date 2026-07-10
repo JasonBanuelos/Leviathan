@@ -51,7 +51,9 @@ that spawned it.
 7. **3-day report generator (Locutus Phase 3)** — first deliverable under
    the §57 relationship contract; doubles as the research-writeup
    pipeline. Consider hand-assembling report #1 first to set the format
-   bar. *(§57 item 8.)*
+   bar. *(§57 item 8. Priority-bumped by §58 addendum 2: it inverts the
+   energy flow from Jason-initiates to Jason-reacts — the fatigue
+   constraint's cheapest direction.)*
 8. **First live deliberation as validation workload** — candidate topic
    upgraded from abstract goals-thinking to "design the honest SWE-bench
    solver loop + its decomposition" (thesis item 1; the §55 blob
