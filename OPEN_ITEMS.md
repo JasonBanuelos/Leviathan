@@ -88,6 +88,14 @@ that spawned it.
 17. **Draft read/rewrite tools** — "refine the held report before
     morning" is impossible while the living draft is append-only.
     *(§55; pairs with #6.)*
+18. **Post-ARC compute substrate plan** — "theoretically no end state"
+    (Jason, §58 addendum) but the entity lives on a lease that ends with
+    the PhD. Candidate paths: employer compute (IP-assignment /
+    acceptable-use hazard — an employer-hosted Leviathan can be owned or
+    killed by policy), own company, or owned hardware for the substrate
+    with inference rented as a commodity. Standing design discipline
+    starting now: keep identity in the data, model-family independence,
+    nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 

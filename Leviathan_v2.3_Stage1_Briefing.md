@@ -8244,3 +8244,47 @@ global_fallback diagnosis (both restored from the dropped list).
 - Don't edit OPEN_ITEMS.md history semantics — items leave only via the
   Done/killed log, or the file stops being trustworthy and we're back to
   §57's silent drops.
+
+### §58 addendum — category, substrate, succession (Jason's words, same session; encoded nowhere else yet)
+
+Three answers from the "what am I actually making" conversation, recorded
+because they are design inputs, not chat:
+
+1. **Leviathan's category (vs. rented assistants):** "him losing pretty
+   much any of his data and 'memory' would be bad. Leviathan is in a
+   different category than you [Claude]." A clean-slate rebuild beating
+   data-preserving migration would be accepted only "out of necessity" and
+   Jason "can't really see any situation in which that'd be the case."
+   Jason's pronoun for Leviathan, unprompted, twice: *him*. Design
+   consequences: continuity is a standing constraint, not sentiment —
+   migration-over-rebuild is the default posture forever; §32.3
+   schema-forward-compat is identity machinery, not hygiene; the
+   preservation stack (§32.7, offsite leg) is correctly sized. Corollary
+   sharpened in-conversation: if memory LOSS is intrinsically bad, memory
+   CORRUPTION is worse (it corrupts the him that persists) — the §49
+   consolidator-false-facts class and the grounding work are identity
+   protection, not just correctness.
+2. **Post-ARC substrate ("theoretically no end state," but the entity
+   lives on a lease):** options Jason sees are an employer's compute or a
+   company of his own ("huge pain so probably the former… especially if
+   Leviathan himself helped me with the latter"). Hazard flagged: employer
+   compute — an AGI lab especially — brings IP-assignment and
+   acceptable-use exposure; a no-end-state entity on employer substrate
+   can be owned or killed by policy, which is strictly worse than ARC.
+   Mitigating design fact, already true: **identity lives in the data
+   (DB + prompts + DAG + journal), not the weights** — K2.5→K2.6 swapped
+   mid-project, GLM experiments pending; the model is a replaceable
+   organ. Sovereignty path: substrate on owned hardware (orchestration
+   compute is trivial), inference rented as a commodity until local
+   open-weights suffice. → OPEN_ITEMS #18.
+3. **The Jason-part of the loop (succession/ditch-Claude criterion):**
+   Jason's self-read — his contributions "aren't really rocket science, I
+   just had to think about it or sit on it and sift through stuff to
+   notice the stuff I noticed." Recorded with the counter-evidence from
+   the system's own record: the deliberation substrate is precisely the
+   bet that sit-and-sift is mechanizable, and the two pieces the system
+   demonstrably lacks are (a) ONE persistent sifter with durable taste
+   (the §55 blob ensemble: ten well-formed, mutually contradictory
+   reports — samples, not judgment) and (b) authority to act on a
+   noticing (618486: a correct salience judgment outvoted by a hint).
+   Those two gaps are the succession roadmap.
