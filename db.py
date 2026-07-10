@@ -69,6 +69,41 @@ MAX_REACTIVATIONS = int(os.environ.get("LEVIATHAN_MAX_REACTIVATIONS", "5"))
 #   'off'              — legacy behaviour, no gate.
 DONE_GATE_MODE = os.environ.get("LEVIATHAN_DONE_GATE", "enforce").strip().lower()
 
+def goal_creation_gate_mode() -> str:
+    """GROUNDING creation-side forcing-function knob (enforce|warn|off).
+    Defaults to the done-gate's mode so one env var moves both gates
+    through the warn→enforce deploy ramp; override independently via
+    LEVIATHAN_GOAL_CREATION_GATE. Read per-call (not cached) so tests and
+    a live warn→enforce flip via promote-and-confirm behave predictably."""
+    return os.environ.get(
+        "LEVIATHAN_GOAL_CREATION_GATE",
+        os.environ.get("LEVIATHAN_DONE_GATE", "enforce"),
+    ).strip().lower()
+
+
+# GROUNDING Part 3 minimal core — the refused-close exit lane. After this many
+# consecutive done-gate refusals on the same goal, the gate opens a dedup-
+# guarded post-mortem deliberation (the idle-slot deliberation lane advances
+# it) so the goal's fate gets THOUGHT about — do the work / declare and build
+# the done_condition / re-scope / pause (if Jason holds it) / escalate —
+# instead of the 618459 livelock shape one layer up: a goal that can't close,
+# with no work happening, flags damped but terminal nowhere.
+DONE_GATE_DELIB_AFTER = int(os.environ.get("LEVIATHAN_DONE_GATE_DELIB_AFTER", "2"))
+
+# Stale-leaf dispatch gate (§54 candidate 1). Pending leaves older than this
+# many days are not dispatched mechanically by the P2 FIFO path; they route to
+# a brainstormer confirmation cycle (confirm / retire / rewrite) first. The
+# launch-day incident: a five-week-old "copy the old DB over the live one"
+# leaf executed with zero deliberation. 0 disables the gate.
+STALE_LEAF_MAX_AGE_D = float(os.environ.get("LEVIATHAN_STALE_LEAF_MAX_AGE_D", "7"))
+
+# Throttle for the per-iteration ⏹️ capped-root console breadcrumb (§57
+# cheap-fix batch). In-memory by design: it is operator console signal only,
+# and a restart re-printing once is fine.
+CAPPED_BREADCRUMB_INTERVAL_S = int(
+    os.environ.get("LEVIATHAN_CAPPED_BREADCRUMB_INTERVAL_S", "600"))
+_capped_breadcrumb_last: dict = {}
+
 
 def sanitize_fts_query(query: str) -> str:
     """Sanitize a query string for FTS5 MATCH.
@@ -214,6 +249,13 @@ class MiniDatabase:
             done_condition TEXT DEFAULT NULL,
             verified INTEGER DEFAULT 0,
             completion_evidence TEXT DEFAULT NULL,
+            -- GROUNDING Part 3 minimal core: consecutive done-gate refusals.
+            -- Incremented on each blocked 'done' close, reset on a close that
+            -- goes through. At DONE_GATE_DELIB_AFTER the gate opens a
+            -- post-mortem deliberation so a goal that can't close and has no
+            -- work happening has an exit lane (the §57 zombie-goal fix)
+            -- instead of sitting active with flags re-firing forever.
+            done_refusal_count INTEGER DEFAULT 0,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
@@ -352,6 +394,14 @@ class MiniDatabase:
             attempt INT DEFAULT 1,
             stuck_iterations INT DEFAULT 0,
             reactivated_at TIMESTAMP,
+            -- Stale-leaf dispatch gate (§54 candidate 1). A pending leaf older
+            -- than STALE_LEAF_MAX_AGE_D is not dispatched mechanically by the
+            -- P2 FIFO path; a brainstormer confirmation cycle must look at it
+            -- first (confirm / retire / rewrite). This stamp records the
+            -- confirmation. NULL = never confirmed. The launch-day incident:
+            -- a five-week-old "copy the old DB over the live one and restart"
+            -- leaf sailed through P2 with zero deliberation.
+            dispatch_confirmed_at TIMESTAMP DEFAULT NULL,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
@@ -608,6 +658,9 @@ class MiniDatabase:
                 # ``project_complete`` and we reactivated again as soon as
                 # the 300s cooldown expired.
                 "reactivation_count": "ALTER TABLE tasks ADD COLUMN reactivation_count INT DEFAULT 0",
+                # Stale-leaf dispatch gate (§54 candidate 1). See the CREATE
+                # TABLE block for the design.
+                "dispatch_confirmed_at": "ALTER TABLE tasks ADD COLUMN dispatch_confirmed_at TIMESTAMP DEFAULT NULL",
             }
 
             for col, sql in task_migrations.items():
@@ -660,6 +713,9 @@ class MiniDatabase:
                 "done_condition": "ALTER TABLE goals ADD COLUMN done_condition TEXT DEFAULT NULL",
                 "verified": "ALTER TABLE goals ADD COLUMN verified INTEGER DEFAULT 0",
                 "completion_evidence": "ALTER TABLE goals ADD COLUMN completion_evidence TEXT DEFAULT NULL",
+                # GROUNDING Part 3 minimal core: consecutive done-gate refusal
+                # counter. See the CREATE TABLE block for the design.
+                "done_refusal_count": "ALTER TABLE goals ADD COLUMN done_refusal_count INTEGER DEFAULT 0",
             }
             for col, sql in goal_migrations.items():
                 if col not in goal_columns:
@@ -943,11 +999,23 @@ class MiniDatabase:
                     # generous buffer.
                     existing_reactivations = root.get("reactivation_count") or 0
                     if existing_reactivations >= MAX_REACTIVATIONS:
-                        print(
-                            f"⏹️  Root {root['id']} has hit MAX_REACTIVATIONS "
-                            f"({MAX_REACTIVATIONS}); leaving it 'done' despite "
-                            f"incomplete children. Use `database_query` to inspect."
-                        )
+                        # Throttled operator breadcrumb (§57 cheap-fix): this
+                        # path runs every iteration for every capped root —
+                        # 618486 logged 3 ⏹️ lines per iteration for hours.
+                        # The one-time [REACTIVATION_CAP] message + post-mortem
+                        # deliberation carry the signal; the console line just
+                        # needs to exist occasionally, not every 90 seconds.
+                        now_s = time.time()
+                        last = _capped_breadcrumb_last.get(root["id"], 0.0)
+                        if now_s - last >= CAPPED_BREADCRUMB_INTERVAL_S:
+                            _capped_breadcrumb_last[root["id"]] = now_s
+                            print(
+                                f"⏹️  Root {root['id']} has hit MAX_REACTIVATIONS "
+                                f"({MAX_REACTIVATIONS}); leaving it 'done' despite "
+                                f"incomplete children. Use `database_query` to inspect. "
+                                f"(This line is throttled to one per "
+                                f"{CAPPED_BREADCRUMB_INTERVAL_S // 60}m per root.)"
+                            )
                         continue
                     # Check 5-minute cooldown to prevent reactivation loops
                     reactivated_at = root.get("reactivated_at")
@@ -1056,6 +1124,57 @@ class MiniDatabase:
     def get_executable_leaf_tasks(self, root_id: str) -> list[dict]:
         all_ready = self.get_pending_tasks_with_met_deps(root_id)
         return [t for t in all_ready if t.get("worker_prompt") and t["worker_prompt"].strip()]
+
+    def partition_leaves_by_staleness(self, leaves: list[dict]) -> tuple[list[dict], list[dict]]:
+        """Stale-leaf dispatch gate (§54 candidate 1): split executable leaves
+        into (dispatchable, stale_unconfirmed).
+
+        A leaf is dispatchable when it is younger than STALE_LEAF_MAX_AGE_D
+        days OR carries a dispatch_confirmed_at stamp (a brainstormer
+        confirmation cycle looked at it and said go). Everything else is
+        stale-unconfirmed and must not be executed mechanically. Gate
+        disabled (STALE_LEAF_MAX_AGE_D <= 0) → everything is dispatchable.
+        Unparseable created_at is treated as stale — age unknown is exactly
+        the case the gate exists for.
+        """
+        if STALE_LEAF_MAX_AGE_D <= 0:
+            return list(leaves), []
+        max_age_s = STALE_LEAF_MAX_AGE_D * 86400
+        fresh, stale = [], []
+        for t in leaves:
+            if t.get("dispatch_confirmed_at"):
+                fresh.append(t)
+                continue
+            try:
+                from timeutil import age
+                age_s = age(t["created_at"]).total_seconds()
+            except Exception:
+                age_s = None
+            if age_s is not None and age_s <= max_age_s:
+                fresh.append(t)
+            else:
+                stale.append(t)
+        return fresh, stale
+
+    def confirm_task_dispatch(self, task_id: str) -> bool:
+        """Stamp a stale leaf as dispatch-confirmed (stale-leaf gate).
+
+        Called by the brainstormer's confirm_task_dispatch tool during a
+        stale-leaf confirmation cycle. Returns False when the task doesn't
+        exist or isn't pending (only pending leaves are gate-relevant).
+        """
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                "UPDATE tasks SET dispatch_confirmed_at = CURRENT_TIMESTAMP, "
+                "updated_at = CURRENT_TIMESTAMP "
+                "WHERE id = ? AND status = 'pending'",
+                (task_id,),
+            )
+            conn.commit()
+            ok = cur.rowcount > 0
+        if ok:
+            print(f"[DB] Task {task_id} dispatch confirmed (stale-leaf gate)")
+        return ok
 
     def get_decomposition_tasks(self, root_id: str) -> list[dict]:
         all_ready = self.get_pending_tasks_with_met_deps(root_id)
@@ -1412,6 +1531,8 @@ class MiniDatabase:
         priority: int = 0,
         edges: Optional[list[dict]] = None,
         created_by_cycle_id: Optional[str] = None,
+        kind: Optional[str] = None,
+        done_condition=None,
     ) -> dict:
         """Create a goal node and optionally add edges.
 
@@ -1424,19 +1545,40 @@ class MiniDatabase:
                 the structural-cycle set_goal tool so post-boot inspection
                 can query "show me everything cycle X created" with one
                 WHERE clause. NULL for everything else.
+            kind: GROUNDING typology — 'destination' (closable, gated on
+                evidence) or 'direction' (standing, never closable). None =
+                untyped; the done-gate treats untyped as destination. The
+                creation-side forcing function lives at the tool/handler
+                layer, not here — seed scripts and tests may create untyped.
+            done_condition: a destination's declared observables — dict or
+                JSON string with any of files/tables/min_done_tasks. Stored
+                verbatim (dicts serialized); verify_goal_completion reads it.
         """
+        if kind not in (None, "destination", "direction"):
+            raise ValueError(
+                f"create_goal: invalid kind {kind!r} — use 'destination', "
+                f"'direction', or None (untyped)."
+            )
+        if isinstance(done_condition, dict):
+            done_condition = json.dumps(done_condition)
+        elif done_condition is not None and not isinstance(done_condition, str):
+            raise ValueError(
+                "create_goal: done_condition must be a dict, JSON string, or None"
+            )
         # iteration_at_creation is stamped from system_state.main_loop_iteration
         # so the consolidator's drift detector (§1g item 5) can compute
         # cycles_since_creation later. NULL is tolerated downstream.
         with self._get_connection() as conn:
             conn.execute(
                 """INSERT INTO goals (id, description, priority,
-                                       iteration_at_creation, created_by_cycle_id)
+                                       iteration_at_creation, created_by_cycle_id,
+                                       kind, done_condition)
                    VALUES (?, ?, ?,
                        (SELECT CAST(value AS INTEGER) FROM system_state
                         WHERE key = 'main_loop_iteration'),
-                       ?)""",
-                (goal_id, description, priority, created_by_cycle_id)
+                       ?, ?, ?)""",
+                (goal_id, description, priority, created_by_cycle_id,
+                 kind, done_condition)
             )
             conn.commit()
         if created_by_cycle_id:
@@ -1486,10 +1628,16 @@ class MiniDatabase:
                      AND g.status = 'done'""",
                 (goal_id,),
             ).fetchone()["c"]
+            total_child_goals = conn.execute(
+                """SELECT COUNT(*) AS c FROM goal_edges e
+                   WHERE e.to_goal = ? AND e.relation = 'contributes_to'""",
+                (goal_id,),
+            ).fetchone()["c"]
         return {
             "done_tasks": done_tasks,
             "total_tasks": total_tasks,
             "done_child_goals": done_child_goals,
+            "total_child_goals": total_child_goals,
         }
 
     def verify_goal_completion(self, goal_id: str) -> dict:
@@ -1590,7 +1738,10 @@ class MiniDatabase:
             print(f"⚠️  [DONE_GATE:warn] would refuse {goal_id} done: {verdict['reason']}")
         if not allow:
             print(f"⛔ [DONE_GATE] refused to mark {goal_id} done: {verdict['reason']}")
-            return {**verdict, "ok": False, "blocked": True}
+            refusals, delib_id = self._note_done_refusal(goal_id, verdict["reason"])
+            return {**verdict, "ok": False, "blocked": True,
+                    "refusal_count": refusals,
+                    "post_mortem_deliberation_id": delib_id}
 
         verified = 1 if verdict.get("verified") else 0
         ev = dict(verdict.get("evidence") or {})
@@ -1607,11 +1758,78 @@ class MiniDatabase:
         with self._get_connection() as conn:
             conn.execute(
                 "UPDATE goals SET status = 'done', verified = ?, "
-                "completion_evidence = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                "completion_evidence = ?, done_refusal_count = 0, "
+                "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                 (verified, completion_evidence, goal_id),
             )
             conn.commit()
         return {**verdict, "ok": True, "blocked": False, "verified": verified}
+
+    def _note_done_refusal(self, goal_id: str, reason: str):
+        """GROUNDING Part 3 minimal core: count a done-gate refusal and, at
+        DONE_GATE_DELIB_AFTER consecutive refusals, open the exit lane — a
+        dedup-guarded post-mortem deliberation (same pattern and dedup anchor
+        discipline as the consolidator's ``_surface_capped_roots``) plus a
+        ``[DONE_GATE]`` chronicle message. Returns
+        ``(refusal_count, deliberation_id_or_None)``. Never raises — the
+        refusal verdict must reach the caller even if the bookkeeping fails.
+        """
+        try:
+            with self._get_connection() as conn:
+                conn.execute(
+                    "UPDATE goals SET done_refusal_count = "
+                    "COALESCE(done_refusal_count, 0) + 1, "
+                    "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (goal_id,),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT done_refusal_count FROM goals WHERE id = ?",
+                    (goal_id,),
+                ).fetchone()
+            refusals = row["done_refusal_count"] if row else 1
+        except Exception as e:
+            print(f"⚠️  done-refusal bookkeeping failed (non-fatal): {e}")
+            return 1, None
+
+        if refusals < DONE_GATE_DELIB_AFTER:
+            return refusals, None
+
+        title = f"Refused-close post-mortem: {goal_id}"
+        try:
+            if self.deliberation_exists_with_title(title):
+                return refusals, None
+            goal = self.get_goal(goal_id)
+            desc = (goal.get("description") or "")[:200] if goal else ""
+            question = (
+                f"Goal {goal_id} ('{desc}') has now had {refusals} 'done' "
+                f"closes refused by the done-gate. Latest refusal reason: "
+                f"{reason}. A goal that cannot close and has no work moving "
+                f"under it must not sit active forever. Decide its fate: "
+                f"(a) do the missing work so a real deliverable exists, "
+                f"(b) declare an honest done_condition (files/tables/"
+                f"min_done_tasks) and build to it, (c) re-scope or merge the "
+                f"goal so it matches where the work actually lives, "
+                f"(d) if Jason put this work on hold, PAUSE the goal — that "
+                f"is the honest flag-silencer, or (e) surface it to Jason "
+                f"with a recommendation. Conclude with a report."
+            )
+            delib_id = self.create_deliberation(
+                title=title, question=question, goal_id=goal_id,
+            )
+            self.save_message(
+                "system",
+                f"[DONE_GATE] Goal {goal_id} has had {refusals} ungrounded "
+                f"'done' closes refused ({reason}). Post-mortem deliberation "
+                f"{delib_id} opened to decide its fate — work / re-scope / "
+                f"pause / escalate.",
+            )
+            print(f"🧭 Done-gate opened refused-close post-mortem for "
+                  f"{goal_id} → {delib_id}")
+            return refusals, delib_id
+        except Exception as e:
+            print(f"⚠️  refused-close deliberation open failed (non-fatal): {e}")
+            return refusals, None
 
     def update_goal_description(self, goal_id: str, description: str):
         # No sentinel guard here: editing the description is cosmetic
@@ -1882,6 +2100,27 @@ class MiniDatabase:
                 f"Use claim_decomposition for 'in_progress'; allowed values "
                 f"here are None, 'needed', 'satisfied', 'failed'."
             )
+        # GROUNDING Part 1 sibling gate (spec §8 Part 1 named this actuator;
+        # the first ship covered only update_goal_status — closing the gap
+        # here finishes §55 item 2's 'satisfied'-vs-'built' split at the
+        # decomposition layer). 'satisfied' claims "this goal has been
+        # decomposed"; with zero child goals and zero child tasks, nothing
+        # was decomposed — the claim is the 618486 phantom shape one field
+        # over. Refuse under enforce; log under warn; off = legacy.
+        if status == "satisfied" and DONE_GATE_MODE != "off":
+            sig = self._goal_deliverable_signal(goal_id)
+            if sig["total_child_goals"] == 0 and sig["total_tasks"] == 0:
+                msg = (
+                    f"decomposition_status='satisfied' on {goal_id} refused: "
+                    f"the goal has no child goals and no tasks — nothing was "
+                    f"decomposed. Create the children first (set_goal + "
+                    f"add_goal_edge, or tasks), or use 'failed' if the goal "
+                    f"isn't decomposable as stated, or leave the flag NULL."
+                )
+                if DONE_GATE_MODE == "warn":
+                    print(f"⚠️  [DONE_GATE:warn] would refuse: {msg}")
+                else:
+                    raise ValueError(msg)
         with self._get_connection() as conn:
             cur = conn.execute(
                 "SELECT decomposition_status FROM goals WHERE id = ?",
@@ -1979,6 +2218,24 @@ class MiniDatabase:
                 f"release_decomposition: invalid final_status {final_status!r}. "
                 f"Allowed: 'satisfied', 'failed', 'needed'."
             )
+        # GROUNDING: 'satisfied' is a claim of decomposition evidence. The
+        # runner's release ladder defaults to 'satisfied' on clean exit
+        # (§55 item 2's suspected root cause for the phantom 'satisfied'
+        # marks), so an evidence-free 'satisfied' here is downgraded to NULL
+        # — cleared, not satisfied, and deliberately not 'needed' (which
+        # would re-trigger a structural cycle and rebuild the flywheel the
+        # §56 damper bounds). A release must never fail, so this downgrades
+        # instead of raising.
+        if final_status == "satisfied" and DONE_GATE_MODE == "enforce":
+            sig = self._goal_deliverable_signal(goal_id)
+            if sig["total_child_goals"] == 0 and sig["total_tasks"] == 0:
+                print(
+                    f"⚠️  [DONE_GATE] release_decomposition({goal_id}): "
+                    f"'satisfied' claimed with no child goals and no tasks — "
+                    f"storing NULL (cleared) instead. A decomposition that "
+                    f"produced nothing is not satisfied."
+                )
+                final_status = None
         with self._get_connection() as conn:
             cur = conn.execute(
                 """UPDATE goals
@@ -2206,6 +2463,27 @@ class MiniDatabase:
         """(epoch_seconds, signature) of the last recorded re-strategize,
         or None if none recorded."""
         raw = self._get_system_state("restrategize_last")
+        if not raw or ":" not in raw:
+            return None
+        ts, sig = raw.split(":", 1)
+        try:
+            return int(ts), sig
+        except ValueError:
+            return None
+
+    def note_stale_leaf_review(self, signature: str, epoch: int = None) -> None:
+        """Record that a stale-leaf confirmation cycle ran for this set of
+        stale leaves (sorted task ids). Feeds the stale-leaf gate's damper:
+        one confirmation cycle per unchanged stale set per cooldown, so
+        unresolved stale leaves don't spawn a review flywheel — between
+        reviews the gate simply doesn't dispatch them."""
+        ts = int(epoch if epoch is not None else time.time())
+        self._set_system_state("stale_leaf_review_last", f"{ts}:{signature}")
+
+    def last_stale_leaf_review(self):
+        """(epoch_seconds, signature) of the last recorded stale-leaf
+        confirmation cycle, or None."""
+        raw = self._get_system_state("stale_leaf_review_last")
         if not raw or ":" not in raw:
             return None
         ts, sig = raw.split(":", 1)
@@ -3019,6 +3297,23 @@ class MiniDatabase:
             print(f"[DB] Concluded deliberation {deliberation_id} "
                   f"(report {len(report)} chars)")
         return changed
+
+    def count_recently_concluded_deliberations(
+        self, window_minutes: int = 30, exclude_id: Optional[str] = None
+    ) -> int:
+        """How many deliberations concluded within the window (§57 cheap-fix:
+        the conclude tool's send-a-summary hint goes conditional on this —
+        618486 sent three near-identical post-mortem summaries in ~20 minutes
+        because the hint fired unconditionally on every conclude)."""
+        with self._get_connection() as conn:
+            row = conn.execute(
+                """SELECT COUNT(*) AS c FROM deliberations
+                   WHERE status = 'concluded'
+                     AND concluded_at >= datetime('now', ?)
+                     AND (? IS NULL OR id != ?)""",
+                (f"-{int(window_minutes)} minutes", exclude_id, exclude_id),
+            ).fetchone()
+        return row["c"]
 
     def append_journal_entry(
         self,

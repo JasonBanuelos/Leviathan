@@ -7784,8 +7784,13 @@ finding) complied with; burn decayed 537→~100/hr. Two additions:
    goal statuses; consider renaming/splitting the enum
    (decomposed vs delivered) before 1g maintenance ops land.
 
-**§56 — 618459 idle-livelock: reactivation caps × drift flags (fix
-shipped).** Job 618459 (owl020, July 7) confirmed §55 item 1 and showed
+## 56. 618459 idle-livelock: reactivation caps × drift flags (fix shipped)
+
+*(Heading normalized 2026-07-10: this section was originally a bold
+paragraph inside §55's addendum — invisible to the TOC and to any grep
+for `## 56`. Content unchanged.)*
+
+Job 618459 (owl020, July 7) confirmed §55 item 1 and showed
 its worst case. All three roots with incomplete children hit
 MAX_REACTIVATIONS, so `get_active_root_task` returns None and every
 iteration takes the no-project idle path — whose structural dispatch is
@@ -8049,3 +8054,193 @@ co-discovered, not optimized.
   keep an eye on it.
 - **Don't reuse `done` to silence flags on Jason-paused work** — pause the
   goal; that's what the status is for.
+
+---
+
+## 58. Current state — end of session 2026-07-10 (gate-hardening package: Part 3 core + creation gate + the two §54 guards; OPEN_ITEMS registry)
+
+Session opened with a fresh-eyes read of the whole briefing answering "what
+next, and what are we missing?" The what-next matched §57's own top item
+(harden and deploy the done-gate). The what-are-we-missing found something
+structural: **the per-section open-items lists are lossy** — three
+empirically-argued safety items from §54/§55 (stale-leaf gate, worker write
+guard, offsite backup leg) plus the §46 retrieval diagnosis had silently
+dropped off §57's list. Everything shipped this session lands on branch
+`claude/leviathan-v2-3-next-steps-v065do` (cut from `49e3106`, the §57
+tip). Live ARC checkout untouched; pipeline state unchanged; everything
+rides the next deploy per the rewritten RELAUNCH_RUNBOOK.md.
+
+### Code shipped this session (all offline-verified)
+
+**GROUNDING Part 3 minimal core — the refused-close exit lane (§57 items
+2-3).** `goals.done_refusal_count` (CREATE + migration);
+`db._note_done_refusal` increments on every blocked close and, at
+`LEVIATHAN_DONE_GATE_DELIB_AFTER` (default 2) consecutive refusals, opens a
+dedup-guarded post-mortem deliberation (same title-anchor discipline as
+`_surface_capped_roots`) + a `[DONE_GATE]` chronicle message; grounded
+closes reset the counter. The refusal observation now carries
+`refusal_count`, the post-mortem id, and the pause hint. **New `pause_goal`
+structural tool** — §57's fresh-eyes said the refusal hint should name the
+pause move; it turned out the brainstormer had NO pause actuator, which
+would have made the hint exactly the Mode-2 gap the spec diagnoses (an
+instruction with no wired action). Action + dispatcher + tool + prompt all
+landed.
+
+**Creation-side forcing function (§57 item 4).** `create_goal` gains
+`kind`/`done_condition` (validated, stored); the structural `set_goal`
+action carries `goal_kind` + `goal_done_condition` through the dispatcher;
+the tool refuses (correctable error observation, §49 discipline) creation
+of untyped goals or destinations without a parseable observable
+(files/tables/min_done_tasks). Decide-mode set_goal carries neither field,
+so under enforce it is refused with a chronicle message steering to the
+structural path. Knob `LEVIATHAN_GOAL_CREATION_GATE` defaults to the
+done-gate's mode — one env var moves both gates through warn→enforce.
+Rationale sharpened during review: under enforce, the done-gate's baseline
+rung ("≥1 done task") is authorable — mint a trivial task, mark it done,
+close the goal — so the declared-at-creation observable is what actually
+closes the laundering hole.
+
+**Decomposition-'satisfied' evidence gate (§55 item 2's other half).**
+GROUNDING_SPEC Part 1 named BOTH actuators (`update_goal_status` AND
+`set_decomposition_status`, spec §8/§9) but the first ship covered only the
+former — a spec-vs-shipped gap nothing had flagged. Now:
+`set_decomposition_status('satisfied')` with zero child goals AND zero
+tasks is refused (ValueError → correctable observation; warn mode logs);
+`release_decomposition('satisfied')` with no evidence downgrades to NULL —
+cleared, not satisfied, and deliberately not 'needed' (which would re-enter
+the structural queue and rebuild the flywheel the §56 damper bounds).
+Release never fails (stuck claims).
+
+**Worker-tier write guard (§54 candidate 2, priority-bumped §55).**
+`env_adapter.check_command_write_guard` + hook in the non-readonly
+`execute()` path: blocks write-capable commands (`cp/mv/rm/dd/truncate/
+tee/sed/patch/...`) targeting `cognitive_run.db*`, `data/backups/`, or
+tracked source files (repo-root `*.py`, `prompts/*.yaml`) when
+checkout-anchored, plus redirects into any of those. Both incident shapes
+block verbatim (the launch-day DB copy; the db.py `sed -i` logger
+silencing). Same-basename writes elsewhere (`/tmp/db.py`) pass; reads pass;
+sqlite3 deliberately not a write command (reads are routine; ARC's CLI
+can't write FTS5 tables anyway, §54). Blocked observation points to
+request_promotion. Knob `LEVIATHAN_WRITE_GUARD`, enforce by default
+(narrow, incident-derived, false-positive-free in tests).
+
+**Stale-leaf dispatch gate (§54 candidate 1 — the launch-day hole
+itself).** `tasks.dispatch_confirmed_at` (CREATE + migration);
+`partition_leaves_by_staleness` splits P2's executable leaves at
+`LEVIATHAN_STALE_LEAF_MAX_AGE_D` (default 7d; unparseable age = stale;
+0 disables); young-or-confirmed leaves dispatch FIFO as before; a
+stale-only backlog dispatches ONE brainstormer confirmation cycle per
+unchanged stale set per `LEVIATHAN_STALE_LEAF_REVIEW_COOLDOWN_S` (default
+6h), with a banner listing ids + humanized ages and two new
+cycle-installed actions: `confirm_task_dispatch(task_id)` (stamps, runs
+next iteration) and `retire_task(task_id, reason)` (failed_resolved +
+`[STALE_LEAF_GATE]` result_summary). Between reviews stale leaves simply
+don't run. `cycle_summary.cycle_type='stale_leaf_review'`.
+
+**§57 cheap-fix batch (item 6), all five:** (a) `ConsolidationResponse`
+before-validator coerces the bare single-entry `{"content": …}` and bare
+list into the envelope — the retry tax was at pydantic validation inside
+`run_single_turn`, before `_parse_response`'s existing coercions could see
+it; (b) `_coerce_mode_as_action` in `AgentRunner._parse_response` salvages
+`action='idle_ack'`/`'structural_done'` layer confusions into the decide
+envelope without the recovery API round-trip (other modes still fail
+visibly); (c) `conclude_deliberation`'s send-summary hint is conditional —
+held draft → "do NOT re-send"; another conclusion within 30 min
+(`count_recently_concluded_deliberations`) → "similar summary just went
+out; housekeeping never sends"; (d) the per-iteration ⏹️ capped-root
+breadcrumb throttled to one per root per 10 min (in-memory, operator
+signal only); (e) "DB schema quick reference" context section (one
+`table(cols…)` line per main table, live from sqlite_master, forgettable)
++ the SQL validator now admits read-only `PRAGMA table_info/table_list/
+index_list/index_info/database_list/foreign_key_list` for brainstormer AND
+scouts (shared tool factory) — 618486 burned ~15 steps/deliberation
+re-discovering the schema.
+
+**Deploy tooling:** `sweep_ungrounded_done.py` — retroactive gate sweep
+(the gate only guards future closes): reports every done goal that fails
+`verify_goal_completion` now or was recorded `verified=0`, tags the known
+618486 phantom subtree, and does targeted resets
+(`--reset-goal X --to paused --apply`; dry-run default).
+RELAUNCH_RUNBOOK.md rewritten for this branch: warn-first gate ramp, the
+sweep + goal_11bdd6e5 reset (to paused — mem_bc7dd2ca records Jason paused
+the traps work himself), the §55 deploy checklist items that never made it
+into the old runbook (audit roots task_6ca4083a/task_248d82f4, `which
+search_web`, availability override), first-hour gate watch, flip-to-enforce
+criteria, gate-knob rollback.
+
+**OPEN_ITEMS.md (new)** — the standing work queue, edited in place, one
+line of provenance per item; the briefing stays the append-only journal.
+Restores the three dropped §54/§55 items + retrieval diagnosis; carries
+§57's forward items; logs this session's eight completions. Discipline:
+any session opening/closing an item edits the file in the same commit.
+
+### Verification
+
+- Full offline suite green, 16 files: context_section_resolve 13/13,
+  deliberation 67/67, locutus 42/42, nio_log_filter 12/12, prompt_loader
+  4/4, promotion 10/10, rate_limiter 10/10, readonly_validator 8/8,
+  restart_watchdog 5/5, restrategize_damper 14/14, reactivation_cap_drift
+  26/26, promote_confirm e2e 2/2, **done_gate 54/54 (was 27)**, plus new
+  **write_guard 32/32**, **stale_leaf_gate 21/21**, **grounding_fixes
+  42/42**.
+- This sandbox has pydantic/openai/nio installed (unlike §53/§57's), so
+  `run_cognitive`/`agents`/`handler`/`context`/`consolidation`/`locutus`
+  ALL import clean here — §57's deferred host import-check is effectively
+  done; the runbook still repeats it on ARC as cheap insurance.
+- End-to-end dispatcher smoke through the real
+  `AgentRunner._dispatch_brainstormer_action`: set_goal threads
+  kind/done_condition; pause_goal / confirm_task_dispatch / retire_task
+  round-trip; absent-tool observations gate all three outside their
+  cycles. Sweep tool smoked end-to-end on a synthetic phantom DB
+  (report → dry-run → apply).
+- brainstormer.yaml parses (33 tools in manifest).
+
+### Brief-gap findings (what §57 didn't capture — Jason asked)
+
+1. **§56 had no `## 56.` heading** — it was a bold paragraph inside §55's
+   addendum, invisible to the TOC and to `grep '## 56'`. Normalized this
+   session (content untouched).
+2. **GROUNDING Part 1 shipped narrower than its spec** — the
+   `set_decomposition_status='satisfied'` gate was in the spec text (§8
+   Part 1, §9 file refs) but not in the ship, and neither §57 nor the
+   spec's progress log recorded the narrowing. Closed above; the lesson
+   is to note deliberate scope cuts in the progress log at ship time.
+3. **The 618486 log's archive location was never recorded.** §57 says
+   "keep archived as case-study data" but the file is not in the repo and
+   no path is written anywhere. OPEN_ITEMS #12; cheap, worth doing before
+   it evaporates.
+4. **brainstormer.yaml's tool manifest was missing update_goal_priority**
+   even though §42 shipped its tool exposure and the prompt text
+   references it — prompt/manifest drift, now fixed alongside the new
+   tool entries.
+5. **§57's open list silently dropped four carried items** (stale-leaf
+   gate, write guard, offsite leg, retrieval diagnosis) — the finding
+   that motivated OPEN_ITEMS.md; all four are either shipped above or
+   restored to the registry.
+
+### Open items / next session priorities
+
+OPEN_ITEMS.md is now the queue; headline: **deploy this branch per the
+runbook** (warn → sweep → enforce), watch the first refused-close →
+post-mortem chain live, then the offsite leg and the retrieval
+global_fallback diagnosis (both restored from the dropped list).
+
+### Don't do
+
+- §15-§57 "Don't do" lists apply in full.
+- Don't flip LEVIATHAN_DONE_GATE to enforce without reading the warn
+  stream first — and don't treat a quiet warn stream as sufficient: quiet
+  because no closes happened is not the same as quiet because closes were
+  grounded.
+- Don't add exceptions to the write guard to make a worker task pass —
+  the promotion flow is the sanctioned path; a guard hit is either an
+  incident prevented or a design conversation, never a quick allowlist
+  edit.
+- Don't let stale-leaf confirmation cycles rubber-stamp
+  (confirm_task_dispatch on everything): the §54 leaf LOOKED reasonable.
+  The prompt says judge against the world as it is NOW; if live cycles
+  confirm-all without reading worker_prompts, tighten the prompt or
+  require retire_reason-grade justification for confirms too.
+- Don't edit OPEN_ITEMS.md history semantics — items leave only via the
+  Done/killed log, or the file stops being trustworthy and we're back to
+  §57's silent drops.

@@ -20,7 +20,7 @@ import json
 import traceback
 from typing import Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 from db import MiniDatabase, MAX_REACTIVATIONS
 from prompt_loader import PromptLoader
@@ -37,6 +37,21 @@ class MemoryEntry(BaseModel):
 class ConsolidationResponse(BaseModel):
     """Response format for consolidation LLM calls."""
     entries: list[MemoryEntry]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_envelope(cls, data):
+        """§57 cheap-fix: the consolidator reliably slips on single entries,
+        emitting a bare ``{"content": …}`` (or a bare list) instead of the
+        ``{"entries": […]}`` envelope. Each slip used to cost a full
+        format-recovery API round-trip in AgentRunner._parse_response.
+        Coerce the two observed shapes here, before validation; anything
+        else still fails and takes the recovery path."""
+        if isinstance(data, list):
+            return {"entries": data}
+        if isinstance(data, dict) and "entries" not in data and "content" in data:
+            return {"entries": [data]}
+        return data
 
 
 # Drift-flag thresholds for the consolidator's self-data emission.

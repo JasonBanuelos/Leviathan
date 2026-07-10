@@ -505,7 +505,36 @@ def _handle_set_goal(output, db, matrix, worker_runner, reviewer_runner, loader,
     if not output.goal_description:
         print("⚠️  set_goal mode but no goal_description provided")
         return HandlerResult.NO_ACTION
-    
+
+    # GROUNDING creation-side forcing function, decide-path flavor. The
+    # decide is terminal (no in-cycle retry), so under 'enforce' an
+    # undeclared goal is refused with a chronicle message the next cycle
+    # sees — the same discipline as the done-gate refusal below. The
+    # BrainstormerOutput set_goal mode carries no kind/done_condition
+    # fields, so a decide-path set_goal is always untyped: it warns under
+    # 'warn' and is refused under 'enforce', steering goal creation toward
+    # the structural-cycle tool where the declaration is correctable.
+    from db import goal_creation_gate_mode
+    gate_mode = goal_creation_gate_mode()
+    if gate_mode == "enforce":
+        reason = (
+            f"[CREATION_GATE] Refused decide-mode set_goal ('"
+            f"{output.goal_description[:120]}'): new goals must declare "
+            f"goal_kind ('destination' or 'direction'), and destinations "
+            f"must declare a done_condition. Create the goal from a "
+            f"structural cycle with the set_goal ACTION, which carries "
+            f"those fields."
+        )
+        print(f"⛔ {reason}")
+        try:
+            db.save_message("system", reason)
+        except Exception:
+            pass
+        return HandlerResult.NO_ACTION
+    if gate_mode == "warn":
+        print("⚠️  [CREATION_GATE:warn] decide-mode set_goal creates an "
+              "untyped goal (no kind, no done_condition)")
+
     try:
         goal_id = make_id("goal")
         db.create_goal(
@@ -556,11 +585,21 @@ def _handle_mark_goal_done(output, db, matrix, worker_runner, reviewer_runner, l
             reason = result.get("reason", "no deliverable evidence")
             print(f"⛔ mark_goal_done refused for {goal_id}: {reason}")
             try:
+                extra = ""
+                if result.get("post_mortem_deliberation_id"):
+                    extra = (
+                        f" Post-mortem deliberation "
+                        f"{result['post_mortem_deliberation_id']} is open on "
+                        f"this goal's fate — advance it instead of retrying."
+                    )
                 db.save_message(
                     "system",
                     f"[DONE_GATE] Refused to mark goal {goal_id} done: {reason}. "
                     f"A destination needs a real deliverable (a done task, a built "
-                    f"artifact) or a satisfied done_condition before it can close.",
+                    f"artifact) or a satisfied done_condition before it can close. "
+                    f"If Jason put this work on hold, PAUSE the goal "
+                    f"(pause_goal) — that is the honest flag-silencer; 'done' "
+                    f"is not.{extra}",
                 )
             except Exception:
                 pass

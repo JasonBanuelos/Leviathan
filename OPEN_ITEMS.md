@@ -1,0 +1,112 @@
+# OPEN_ITEMS — the standing work queue
+
+*Created 2026-07-10 (§58). This file exists because the per-section
+"Open items / next session priorities" lists in the briefing are
+append-only and get superseded rather than merged — and things fall
+through the seam. One fresh-eyes pass (2026-07-10) found three
+empirically-argued safety items from §54/§55 that had silently dropped
+off §57's list. The briefing stays the journal (history, append-only);
+THIS file is the queue (present, edited in place).*
+
+**Discipline:** every session that opens or closes an item edits this
+file in the same commit. An item leaves this file only by being DONE
+(move to the log at the bottom, one line) or explicitly KILLED (same,
+with why). Each item carries provenance back to the briefing section
+that spawned it.
+
+---
+
+## Now (deploy-blocking or next session)
+
+1. **Deploy the gate-hardening branch** — boot `LEVIATHAN_DONE_GATE=warn`,
+   run the done-sweep + goal_11bdd6e5 reset, watch warn, flip to enforce.
+   The full sequence is RELAUNCH_RUNBOOK.md. *(§57 items 1-4 + §58; the
+   code is on this branch, the deploy is Jason-on-ARC.)*
+2. **Watch the first live refused-close → post-mortem chain** (§58 /
+   GROUNDING Part 3 minimal core) — validates the zombie-goal exit lane
+   on real data. *(§57 fresh-eyes item 1.)*
+
+## Next (post-deploy, roughly in order)
+
+3. **Offsite backup leg** — Drive via rclone, `drive.file` scope,
+   piggybacking backup_db.py's hourly loop, env-gated
+   `LEVIATHAN_OFFSITE_REMOTE`. Destination decided 2026-07-03 (§53);
+   empirically argued by the §54 incident ("the backup loop paid for
+   itself on day one"). One session. *(§53 addendum 2; dropped from §57's
+   list — restored here.)*
+4. **Retrieval global_fallback diagnosis** — [RetrievalPath] has been 100%
+   global_fallback every observed run; determine lineage-empty-of-data vs
+   broken, then fix or backfill goal_id on memories. Flagship VITALS
+   exhibit. *(§46; "first Opus item" per §54; dropped from §57's list —
+   restored here.)*
+5. **GROUNDING Part 2 typing** — backfill `kind` on existing goals
+   (ambiguous → surface, don't guess); split the drift lane (directions
+   get served/not-served, never stalled); the §55/§56 meta-goal exemption
+   properly. *(§57 item 5.)*
+6. **Locutus Phase 2 salience-as-code** — altitude/dedup gate at the
+   deliver() chokepoint: housekeeping never sends; similar-kind sends
+   collapse into the living draft even with the door open. *(§57 item 7;
+   the relationship-contract altitude rule, currently prompt-discipline
+   only.)*
+7. **3-day report generator (Locutus Phase 3)** — first deliverable under
+   the §57 relationship contract; doubles as the research-writeup
+   pipeline. Consider hand-assembling report #1 first to set the format
+   bar. *(§57 item 8.)*
+8. **First live deliberation as validation workload** — candidate topic
+   upgraded from abstract goals-thinking to "design the honest SWE-bench
+   solver loop + its decomposition" (thesis item 1; the §55 blob
+   ensemble's only 10/10 consensus was that the solver loop was never
+   built). *(§53 item 2 + §57 career frame, merged.)*
+9. **VITALS Parts 1-3** then **OUTCOME_SENSE Parts 1-3** — a session
+   each, against live data. OUTCOME_SENSE is now also the interlock that
+   grounds direction goals (GROUNDING §5). *(§53 items 4-5.)*
+
+## Holding (needs Jason, or blocked on something above)
+
+10. **Operating Agreement doc** — falls out of the career/life
+    conversations; wires into Locutus + the done-gate + confirm triggers.
+    *(§57 item 9.)*
+11. **Notion journal ingestion** — rolling consolidation shape; the
+    evidence stream for the r-model / §6 bars. Parked until the comms
+    contract is running. *(§57.)*
+12. **Archive the 618486 log durably** — `a2745b56-cognitive618486.log`
+    is figure-1 case-study data ("the bug is the thesis") but lives only
+    where it was uploaded from. Cheap: commit it or push to the Drive leg
+    once #3 exists. *(§57 career frame; not in any open list until now.)*
+13. **`which search_web` on ARC** — one command, still unverified since
+    §55. Folded into the runbook Phase 1; strike when checked.
+14. **GLM 5.2 cross-family experiments** — most interesting as
+    adversarial/fresh-eyes pressure, not a brainstormer swap. Hold until
+    the churn fixes have soaked. *(§55.)*
+15. **Deferred spec parts on observed signal** — morning-review cycle,
+    DAG-diff report visual, consolidator distillation of concluded
+    journals (the memory-integration seam). *(DELIBERATION_SPEC §7 via
+    §53 item 5.)*
+16. **Over-budget cycle starts** (−722/−2318 tok observed 617798) — needs
+    context-builder diagnosis against live manifests before changing
+    budget math. *(§55 item 5.)*
+17. **Draft read/rewrite tools** — "refine the held report before
+    morning" is impossible while the living draft is append-only.
+    *(§55; pairs with #6.)*
+
+## Done / killed log
+
+- 2026-07-10 — DONE: pause-hint in refusal branch + pause_goal actuator
+  (§57 item 2; the hint's verb now exists as a tool).
+- 2026-07-10 — DONE: GROUNDING Part 3 minimal core — Nth refused close
+  opens dedup-guarded post-mortem deliberation (§57 item 3).
+- 2026-07-10 — DONE: creation-side done_condition forcing function, tool
+  + decide paths, enforce/warn/off (§57 item 4).
+- 2026-07-10 — DONE: §57 cheap-fix batch — consolidator envelope
+  coercion, idle_ack action coercion, conditional conclude-summary hint,
+  throttled ⏹️ breadcrumb, schema quick-reference context section +
+  read-only PRAGMA through the SQL validator (§57 item 6).
+- 2026-07-10 — DONE: worker-tier write guard, enforce/warn/off
+  (§54 candidate 2, priority-bumped §55).
+- 2026-07-10 — DONE: stale-leaf dispatch gate + confirmation cycle
+  (§54 candidate 1 — the launch-day incident's actual hole).
+- 2026-07-10 — DONE: decomposition-'satisfied' evidence gate +
+  release-downgrade (§55 item 2's other half; spec'd in GROUNDING Part 1
+  but missed in the first ship).
+- 2026-07-10 — DONE: sweep_ungrounded_done.py retroactive sweep tool +
+  runbook refresh (§58).

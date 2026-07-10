@@ -513,6 +513,22 @@ class ContextBuilder:
                     forgettable=True,
                 )
 
+        # --- DB schema quick reference (§57 cheap-fix) ---
+        # 618486 burned ~15 steps per deliberation re-discovering the schema:
+        # PRAGMA was rejected by the validator (now allowed read-only),
+        # columns were guessed wrong, DB paths were guessed wrong. One
+        # compact table-and-columns line per main table ends the guessing.
+        # Forgettable: it re-renders every cycle and holds no state.
+        try:
+            schema_text = self._format_schema_reference()
+        except Exception as e:
+            print(f"⚠️  Schema-reference context build failed (non-fatal): {e}")
+            schema_text = ""
+        if schema_text:
+            manifest.add_section(
+                "DB schema quick reference", schema_text, forgettable=True
+            )
+
         # --- Recalled memories (empty at start, populated by recall tool) ---
         manifest.add_section("Recalled memories", "", forgettable=True)
 
@@ -1229,6 +1245,39 @@ class ContextBuilder:
                 desc = (entry.get("description") or "")[:80]
                 lines.append(f"    {gid} ({cnt} task{'s' if cnt != 1 else ''}): {desc}")
 
+        return "\n".join(lines)
+
+    # Main tables worth advertising; helper/index tables (FTS shadows,
+    # triggers) would only add noise. Order matches how often 618486's
+    # deliberations actually needed each one.
+    _SCHEMA_REFERENCE_TABLES = (
+        "tasks", "goals", "goal_edges", "memory_entries", "messages",
+        "deliberations", "journal_entries", "scratchpads", "cycle_summary",
+        "goal_drift_flags", "system_state", "outbound_drafts",
+    )
+
+    def _format_schema_reference(self) -> str:
+        """One 'table(col, col, …)' line per main table, read live from
+        sqlite_master so it never goes stale against migrations."""
+        if not self.db:
+            return ""
+        lines = []
+        with self.db._get_connection() as conn:
+            for table in self._SCHEMA_REFERENCE_TABLES:
+                try:
+                    cols = [r["name"] for r in conn.execute(
+                        f"PRAGMA table_info({table})").fetchall()]
+                except Exception:
+                    continue
+                if cols:
+                    lines.append(f"{table}({', '.join(cols)})")
+        if not lines:
+            return ""
+        lines.append(
+            "(database_query accepts SELECT and read-only PRAGMA "
+            "table_info/table_list/index_list/foreign_key_list. This is the "
+            "live DB at data/cognitive_run.db — no other path.)"
+        )
         return "\n".join(lines)
 
     @staticmethod

@@ -12,6 +12,7 @@ dict-based execute() method.
 """
 
 import json
+import os
 import shlex
 from typing import Optional, List, Dict, Any, Tuple
 
@@ -178,6 +179,184 @@ def is_command_readonly(command: str) -> bool:
     return check_command_readonly(command)[0]
 
 
+# =====================================================================
+# Worker-tier write guard (§54 candidate 2)
+# =====================================================================
+# The worker has full bash on the same filesystem as the live substrate.
+# Two incidents argued for a mechanical backstop at this layer:
+#   - launch day 2026-07-06: a five-week-old task copied a pre-Stage-1 DB
+#     over the live data/cognitive_run.db mid-run (§54);
+#   - a worker "cleanup" converted ~60 db.py print sites to an unconfigured
+#     logger, silently darkening the DB observability layer for weeks (§55).
+# Like the read-only checker above, this is a best-effort tripwire, not a
+# security boundary — the worker is trusted code, not adversarial. It blocks
+# the *accident* shape: a write-capable command whose target is the live DB,
+# the backup tree, or a tracked source file of the running pipeline.
+#
+# Modes via LEVIATHAN_WRITE_GUARD: 'enforce' (default) blocks with an
+# explanatory observation; 'warn' allows but logs; 'off' disables.
+# Legitimate pipeline self-modification goes through request_promotion /
+# promote-and-confirm (§47), never raw worker bash.
+
+WRITE_GUARD_MODE = os.environ.get(
+    "LEVIATHAN_WRITE_GUARD", "enforce").strip().lower()
+
+# Commands that (re)write file contents or names. Deliberately narrow: the
+# guard exists for file-level clobbering, not for every conceivable write.
+# sqlite3 is NOT listed — read queries against the live DB are routine and
+# legitimate (and ARC's sqlite3 CLI cannot write the FTS5-triggered tables
+# anyway, §54 addendum).
+_WRITE_COMMANDS = {
+    "cp", "mv", "rm", "dd", "truncate", "tee", "shred", "rsync",
+    "install", "ln", "unlink", "sed", "patch", "sponge",
+}
+
+# Substrings that mark a token as pointing at protected state wherever it
+# lives (absolute, relative, or symlinked spellings all contain these).
+_PROTECTED_SUBSTRINGS = (
+    "cognitive_run.db",   # the live DB and its -wal / -shm siblings
+    "data/backups",       # the §32.7 backup tree
+)
+
+
+def _repo_root() -> str:
+    """The live checkout directory — where the running pipeline's source
+    lives. env_adapter.py sits at its root."""
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def _tracked_source_names() -> set:
+    """Basenames of the running pipeline's source files: repo-root *.py and
+    prompts/*.yaml. Computed once per process; a worker cannot legitimately
+    target these outside the promotion flow regardless of new files landing
+    mid-run."""
+    global _TRACKED_SOURCE_CACHE
+    if _TRACKED_SOURCE_CACHE is None:
+        names = set()
+        root = _repo_root()
+        try:
+            for f in os.listdir(root):
+                if f.endswith(".py"):
+                    names.add(f)
+            prompts_dir = os.path.join(root, "prompts")
+            if os.path.isdir(prompts_dir):
+                for f in os.listdir(prompts_dir):
+                    if f.endswith(".yaml") or f.endswith(".yml"):
+                        names.add(f)
+        except OSError:
+            pass
+        _TRACKED_SOURCE_CACHE = names
+    return _TRACKED_SOURCE_CACHE
+
+
+_TRACKED_SOURCE_CACHE = None
+
+
+def _strip_token_quotes(tok: str) -> str:
+    if len(tok) >= 2 and tok[0] in "'\"" and tok[-1] == tok[0]:
+        return tok[1:-1]
+    return tok
+
+
+def _is_protected_target(token: str) -> bool:
+    """Does this token name protected state?
+
+    True for anything containing the live-DB / backup-tree substrings, and
+    for tracked source files when the spelling is anchored at the checkout
+    (bare basename, ./name, prompts/name, or an absolute path into the
+    checkout). A worker writing /tmp/db.py is fine; one writing db.py,
+    ./db.py, prompts/brainstormer.yaml, or <checkout>/db.py is not.
+    """
+    tok = _strip_token_quotes(token)
+    if not tok or tok.startswith("-"):
+        return False
+    norm = tok.replace("\\", "/")
+    low = norm.lower()
+    for sub in _PROTECTED_SUBSTRINGS:
+        if sub in low:
+            return True
+    base = os.path.basename(norm)
+    if base not in _tracked_source_names():
+        return False
+    dirpart = os.path.dirname(norm)
+    if dirpart in ("", ".", "./", "prompts", "./prompts"):
+        return True
+    try:
+        root = os.path.realpath(_repo_root())
+        target_dir = os.path.realpath(os.path.expanduser(dirpart))
+        return target_dir == root or target_dir == os.path.join(root, "prompts")
+    except OSError:
+        return False
+
+
+def check_command_write_guard(command: str) -> Tuple[bool, Optional[str]]:
+    """Best-effort check that a full-bash command doesn't clobber protected
+    state. Returns (ok, reason); reason names the offending command+target.
+
+    Two trip conditions, mirroring the incident shapes:
+      1. a redirect whose following token is a protected target
+         (``... > data/cognitive_run.db``);
+      2. a write-capable command with any protected-target argument
+         (``cp old.db data/cognitive_run.db``, ``sed -i ... db.py``).
+    Parse failures pass — the shell will reject what shlex couldn't parse,
+    and the worker is trusted; only recognizable accident shapes trip.
+    """
+    stripped = command.strip()
+    if not stripped:
+        return True, None
+    try:
+        lexer = shlex.shlex(stripped, posix=False, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return True, None
+
+    # Condition 1: redirect into a protected target.
+    for i, tok in enumerate(tokens):
+        if tok and set(tok) <= _REDIRECT_CHARS and "<" not in tok:
+            if i + 1 < len(tokens) and _is_protected_target(tokens[i + 1]):
+                return False, (
+                    f"redirect into protected path "
+                    f"'{_strip_token_quotes(tokens[i + 1])}'"
+                )
+
+    # Condition 2: write-capable command with a protected-target argument,
+    # checked per chain segment so `cat x && cp y db.py` still trips.
+    segment: List[str] = []
+    segments: List[List[str]] = []
+    for tok in tokens:
+        if tok in _CHAIN_OPS:
+            segments.append(segment)
+            segment = []
+        else:
+            segment.append(tok)
+    segments.append(segment)
+
+    for seg in segments:
+        cmd_token = None
+        args: List[str] = []
+        for token in seg:
+            if cmd_token is None:
+                if "=" in token and not token.startswith("-"):
+                    continue
+                cmd_token = token
+                continue
+            args.append(token)
+        if cmd_token is None:
+            continue
+        base_cmd = _strip_token_quotes(cmd_token).split("/")[-1]
+        if base_cmd not in _WRITE_COMMANDS:
+            continue
+        for arg in args:
+            if _is_protected_target(arg):
+                return False, (
+                    f"'{base_cmd}' targeting protected path "
+                    f"'{_strip_token_quotes(arg)}'"
+                )
+
+    return True, None
+
+
 class MiniSWEEnvAdapter:
     """
     Translates simple string commands into the dict format expected by
@@ -211,6 +390,33 @@ class MiniSWEEnvAdapter:
                     "output": f"Command rejected: read-only mode does not allow this command "
                               f"({reason}). Allowed commands: {', '.join(sorted(READONLY_COMMANDS))}",
                 })
+        elif WRITE_GUARD_MODE != "off":
+            # Worker-tier write guard (§54 candidate 2): full bash, but the
+            # live DB, the backup tree, and the running pipeline's source are
+            # not writable from a worker task. Self-modification goes through
+            # request_promotion (promote-and-confirm), which validates,
+            # backs up, and hot-reloads — raw writes here are how the
+            # launch-day DB overwrite and the silent db.py logging blackout
+            # happened.
+            ok, reason = check_command_write_guard(command)
+            if not ok:
+                if WRITE_GUARD_MODE == "warn":
+                    print(f"⚠️  [WRITE_GUARD:warn] would block: {reason} "
+                          f"(command: {command[:120]})")
+                else:
+                    return json.dumps({
+                        "returncode": 1,
+                        "output": (
+                            f"Command blocked by the worker write guard: {reason}. "
+                            f"The live database, data/backups/, and the running "
+                            f"pipeline's source files are not writable from a "
+                            f"worker task. To change pipeline code or prompts, "
+                            f"use the promotion flow (request_promotion) instead. "
+                            f"Plain reads (cat/grep/sqlite3 SELECT) are fine; to "
+                            f"copy protected state out, redirect a read to an "
+                            f"unprotected path."
+                        ),
+                    })
 
         action = {"command": command}
 

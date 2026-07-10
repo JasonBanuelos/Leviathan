@@ -191,7 +191,10 @@ class BrainstormerAction(BaseModel):
         "add_goal_edge",
         "set_decomposition_status",
         "mark_goal_done",
+        "pause_goal",
         "update_goal_priority",
+        "confirm_task_dispatch",
+        "retire_task",
         "spawn_scouts",
         "request_promotion",
         "confirm_change",
@@ -352,13 +355,30 @@ class BrainstormerAction(BaseModel):
         "(action='set_goal'). Use contributes_to for 'this advances that' "
         "and requires for 'cannot begin until that is done'."
     )
+    goal_kind: Optional[Literal["destination", "direction"]] = Field(
+        default=None,
+        description="GROUNDING typology for action='set_goal', required: "
+        "'destination' = a deliverable — closable once, on evidence; "
+        "'direction' = a standing goal (e.g. 'advance the research') — "
+        "tracked, never closable."
+    )
+    goal_done_condition: Optional[str] = Field(
+        default=None,
+        description="For action='set_goal' with goal_kind='destination', "
+        "required: JSON object naming the observables that will prove this "
+        "goal done — any of \"files\" (list of paths), \"tables\" (list of "
+        "DB table names), \"min_done_tasks\" (int). Declare what will "
+        "EXIST when the goal is truly complete; the done-gate verifies "
+        "against exactly this. Omit for directions."
+    )
     goal_id: Optional[str] = Field(
         default=None,
         description="The goal being operated on. For action='add_goal_edge' "
         "this is the from_goal (the child). For action='set_decomposition_status', "
-        "action='mark_goal_done', and action='update_goal_priority', the goal "
-        "whose state is being changed. For action='start_deliberation', the "
-        "optional goal anchoring a DAG-scoped question."
+        "action='mark_goal_done', action='pause_goal', and "
+        "action='update_goal_priority', the goal whose state is being changed. "
+        "For action='start_deliberation', the optional goal anchoring a "
+        "DAG-scoped question."
     )
     to_goal: Optional[str] = Field(
         default=None,
@@ -376,6 +396,24 @@ class BrainstormerAction(BaseModel):
         "directly — sets the recursive-decomposition flag a future structural "
         "cycle will pick up. Cannot set 'in_progress' here (that is "
         "claim_decomposition's job)."
+    )
+
+    # --- Stale-leaf confirmation cycle (§54 candidate 1) ---
+    # Installed only during a stale-leaf confirmation cycle; absent-tool
+    # observations gate them everywhere else, same as the structural ops.
+    task_id: Optional[str] = Field(
+        default=None,
+        description="The pending leaf task being judged. For "
+        "action='confirm_task_dispatch' (this stale leaf is still correct "
+        "and safe to run as written; it will dispatch next iteration) and "
+        "action='retire_task' (this leaf is obsolete or unsafe; it will be "
+        "marked failed_resolved and never run)."
+    )
+    retire_reason: Optional[str] = Field(
+        default=None,
+        description="Why the leaf is being retired (action='retire_task', "
+        "required). Stored on the task as its result_summary so the record "
+        "explains itself."
     )
 
     # --- Knowledge-scout dispatch (§19 item 3 / sub-stage 1e) ---
@@ -1352,14 +1390,16 @@ class AgentRunner:
             priority = parsed.goal_priority if parsed.goal_priority is not None else 0
             edges = parsed.goal_edges or []
             print(f"      [SetGoal]: priority={priority} edges={len(edges)} "
-                  f"desc={desc[:80]}")
+                  f"kind={parsed.goal_kind} desc={desc[:80]}")
             if not desc.strip():
                 return '{"error": "set_goal requires goal_description"}'
             if "set_goal" in tools:
                 edge_dicts = [
                     {"to_goal": e.to_goal, "relation": e.relation} for e in edges
                 ]
-                return tools["set_goal"](desc, priority, edge_dicts)
+                return tools["set_goal"](desc, priority, edge_dicts,
+                                         parsed.goal_kind,
+                                         parsed.goal_done_condition)
             return '{"error": "No set_goal tool available (structural mode only)"}'
 
         elif action == "add_goal_edge":
@@ -1395,6 +1435,15 @@ class AgentRunner:
                 return tools["mark_goal_done"](gid)
             return '{"error": "No mark_goal_done tool available (structural mode only)"}'
 
+        elif action == "pause_goal":
+            gid = parsed.goal_id or ""
+            print(f"      [PauseGoal]: {gid}")
+            if not gid:
+                return '{"error": "pause_goal requires goal_id"}'
+            if "pause_goal" in tools:
+                return tools["pause_goal"](gid)
+            return '{"error": "No pause_goal tool available (structural mode only)"}'
+
         elif action == "update_goal_priority":
             gid = parsed.goal_id or ""
             new_priority = parsed.goal_priority
@@ -1406,6 +1455,31 @@ class AgentRunner:
                 return tools["update_goal_priority"](gid, new_priority)
             return ('{"error": "No update_goal_priority tool available '
                     '(structural mode only)"}')
+
+        # --- Stale-leaf confirmation ops (§54 candidate 1) ---
+        # Installed only during a stale-leaf confirmation cycle.
+
+        elif action == "confirm_task_dispatch":
+            tid = parsed.task_id or ""
+            print(f"      [ConfirmTaskDispatch]: {tid}")
+            if not tid:
+                return '{"error": "confirm_task_dispatch requires task_id"}'
+            if "confirm_task_dispatch" in tools:
+                return tools["confirm_task_dispatch"](tid)
+            return ('{"error": "No confirm_task_dispatch tool available '
+                    '(stale-leaf confirmation cycles only)"}')
+
+        elif action == "retire_task":
+            tid = parsed.task_id or ""
+            reason = parsed.retire_reason or ""
+            print(f"      [RetireTask]: {tid} ({reason[:60]})")
+            if not tid or not reason.strip():
+                return ('{"error": "retire_task requires task_id and '
+                        'retire_reason"}')
+            if "retire_task" in tools:
+                return tools["retire_task"](tid, reason)
+            return ('{"error": "No retire_task tool available '
+                    '(stale-leaf confirmation cycles only)"}')
 
         elif action == "spawn_scouts":
             questions = parsed.scout_questions or []
@@ -1895,6 +1969,36 @@ class AgentRunner:
             )
         return content
 
+    @staticmethod
+    def _coerce_mode_as_action(raw_json: str) -> Optional[str]:
+        """§57 cheap-fix: the model occasionally emits a BrainstormerOutput
+        *mode* as the step's *action* (observed: action='idle_ack') — a
+        layer confusion, not a content error, that used to burn a full
+        format-recovery API round-trip. For the two terminal no-payload
+        modes, rewrite to the equivalent action='decide' envelope. Anything
+        else keeps failing into the recovery path so real errors stay
+        visible."""
+        try:
+            obj = json.loads(_sanitize_json_string(raw_json))
+        except Exception:
+            return None
+        if not isinstance(obj, dict):
+            return None
+        mode = obj.get("action")
+        if mode not in ("idle_ack", "structural_done"):
+            return None
+        decision = {"mode": mode}
+        for carry in ("conversational_reply", "message_to_jason"):
+            if isinstance(obj.get(carry), str):
+                decision[carry] = obj[carry]
+        coerced = {
+            "thought_process": obj.get("thought_process") or
+            f"(coerced: model emitted mode '{mode}' as an action)",
+            "action": "decide",
+            "decision": json.dumps(decision),
+        }
+        return json.dumps(coerced)
+
     def _parse_response(
         self,
         raw_json: str,
@@ -1905,6 +2009,17 @@ class AgentRunner:
             return response_format.model_validate_json(_sanitize_json_string(raw_json))
         except Exception as first_error:
             print(f"      [Format Error]: {first_error}")
+
+            if response_format is BrainstormerAction:
+                salvaged = self._coerce_mode_as_action(raw_json)
+                if salvaged is not None:
+                    try:
+                        result = response_format.model_validate_json(salvaged)
+                        print("      [Format Coercion]: mode-as-action "
+                              "rewritten to decide envelope (no API retry)")
+                        return result
+                    except Exception:
+                        pass
 
             recovery_msg = FORMAT_ERROR_TEMPLATE.format(
                 error=str(first_error),

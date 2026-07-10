@@ -316,3 +316,38 @@ block). `py_compile` clean on `db.py`/`handler.py`/`run_cognitive.py`. **Not
 import-tested here:** `run_cognitive.py`/`handler.py` need `pydantic`/`nio`
 (absent in this sandbox) — validated by `py_compile` + the db-level test; confirm
 on the deployment host.
+
+**Scope note (recorded late, 2026-07-10):** this first ship gated only
+`update_goal_status`; the spec's other named Part-1 actuator —
+`set_decomposition_status='satisfied'` (§8/§9) — was NOT covered, and the
+narrowing went unrecorded. Closed in the 2026-07-10 session below.
+
+### Part 1 completion + Part 3 minimal core ✅ (shipped 2026-07-10, branch `claude/leviathan-v2-3-next-steps-v065do`; briefing §58)
+
+- **Part 1's second actuator:** `set_decomposition_status('satisfied')`
+  refuses (correctable ValueError; warn logs) when the goal has zero child
+  goals AND zero tasks — a decomposition claim with nothing decomposed.
+  `release_decomposition('satisfied')` with no evidence downgrades to NULL
+  (cleared, not 'needed' — no flywheel re-entry; release never fails).
+- **Part 3 minimal core (resequenced early per the §57 fresh-eyes
+  zombie-goal worry):** `goals.done_refusal_count`; the Nth consecutive
+  refused close (default 2, `LEVIATHAN_DONE_GATE_DELIB_AFTER`) opens a
+  dedup-guarded post-mortem deliberation + `[DONE_GATE]` chronicle message;
+  the idle-slot deliberation lane advances it. Grounded closes reset the
+  counter. Full Part 3 (dormancy / `↻` actuation) remains open.
+- **Creation-side forcing function (§7's "required before workable"):**
+  structural `set_goal` requires `goal_kind`; destinations require a
+  parseable `done_condition` (files/tables/min_done_tasks). Decide-mode
+  set_goal (no fields) is refused under enforce. Knob
+  `LEVIATHAN_GOAL_CREATION_GATE` defaults to the done-gate's mode. This is
+  what closes the baseline-rung laundering hole (mint a trivial done task,
+  close the goal): the declared observable is the only rung the agent
+  can't author after the fact.
+- **`pause_goal` actuator:** the refusal hint's "pause it" verb now exists
+  as a structural tool — without it the hint itself was a Mode-2 gap.
+- **Retroactive sweep:** `sweep_ungrounded_done.py` re-examines pre-gate
+  closes (the gate only guards future ones); tags the 618486 phantom
+  subtree; targeted resets, dry-run default.
+- **Verification:** test_done_gate.py 54/54; test_grounding_fixes.py 42/42;
+  full offline suite green; real-dispatcher smoke of the new actions; all
+  live modules import clean (sandbox has pydantic/nio this time).

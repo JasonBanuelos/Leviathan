@@ -37,6 +37,7 @@ sys.stdout.reconfigure(line_buffering=True)
 sys.stderr.reconfigure(line_buffering=True)
 
 from db import MiniDatabase, make_id
+from db import STALE_LEAF_MAX_AGE_D as _STALE_LEAF_MAX_AGE_D
 from rate_limiter import get_rate_limiter
 from prompt_loader import PromptLoader
 from promotion import PromotionLedger, restart_watchdog, _role_for_target
@@ -62,6 +63,12 @@ RESUBMIT_BUFFER = 1800
 # May failures in full 40-step cycles every ~6 minutes.
 RESTRATEGIZE_COOLDOWN_S = int(
     os.environ.get("LEVIATHAN_RESTRATEGIZE_COOLDOWN_S", "7200"))
+# Stale-leaf gate (§54 candidate 1): one confirmation cycle per unchanged
+# stale-leaf set per cooldown. Between reviews the gate simply refuses to
+# dispatch the stale leaves — no flywheel, no execution. Long by design:
+# these leaves are already ≥ STALE_LEAF_MAX_AGE_D days old.
+STALE_LEAF_REVIEW_COOLDOWN_S = int(
+    os.environ.get("LEVIATHAN_STALE_LEAF_REVIEW_COOLDOWN_S", "21600"))
 # K2.6 brainstormer cycles can run 60-90 min. Don't start a new cycle
 # unless this much walltime remains, otherwise the cycle dies mid-
 # thought when Slurm kills the job. Set conservatively higher than
@@ -828,9 +835,16 @@ def main():
             print(f"{'='*50}")
 
             # PRIORITY 2: Execute pending leaf tasks
+            # Stale-leaf gate (§54 candidate 1): FIFO execution only for
+            # leaves younger than STALE_LEAF_MAX_AGE_D or explicitly
+            # confirmed. Older leaves get a brainstormer confirmation cycle
+            # (confirm / retire / rewrite) — the re-look the launch-day
+            # DB-overwrite leaf never got — at most once per unchanged
+            # stale set per cooldown; between reviews they simply don't run.
             leaf_tasks = db.get_executable_leaf_tasks(root_id)
-            if leaf_tasks:
-                task = leaf_tasks[0]
+            dispatchable, stale_leaves = db.partition_leaves_by_staleness(leaf_tasks)
+            if dispatchable:
+                task = dispatchable[0]
                 print(f"🛠️  Executing leaf task: {task['goal'][:80]}")
                 _execute_existing_task(
                     task=task, db=db, matrix=matrix, loader=loader,
@@ -839,6 +853,25 @@ def main():
                 print(f"[DEBUG] Resetting stuck_iterations after leaf task execution")
                 db.reset_stuck_iterations(root_id)
                 continue
+            if stale_leaves:
+                if _should_run_stale_leaf_review(db, stale_leaves):
+                    print(f"🕰️  {len(stale_leaves)} stale leaf task(s) held at "
+                          f"the dispatch gate — running confirmation cycle.")
+                    _run_brainstormer_cycle(
+                        brainstormer=brainstormer,
+                        context_builder=context_builder,
+                        db=db, loader=loader, matrix=matrix,
+                        worker_runner=worker_runner,
+                        reviewer_runner=reviewer_runner,
+                        root_task=active_root,
+                        cycle_reason=_stale_leaf_review_banner(stale_leaves),
+                        stale_leaf_review=stale_leaves,
+                    )
+                    db.reset_stuck_iterations(root_id)
+                    continue
+                print(f"🕰️  {len(stale_leaves)} stale leaf task(s) held at the "
+                      f"dispatch gate (review cooldown active) — falling "
+                      f"through to decomposition/assessment.")
 
             # PRIORITY 3: Decompose pending non-leaf tasks
             decomp_tasks = db.get_decomposition_tasks(root_id)
@@ -1020,6 +1053,61 @@ def _should_damp_restrategize(db, failed_tasks, now=None) -> bool:
     return False
 
 
+def _should_run_stale_leaf_review(db, stale_leaves, now=None) -> bool:
+    """Stale-leaf gate damper decision. True when a confirmation cycle
+    should run NOW for this set of stale leaves — i.e. the set changed, or
+    the cooldown expired. Records the run (side effect) when returning
+    True. Mirrors _should_damp_restrategize's marker discipline (inverted
+    sense: True = dispatch)."""
+    if not stale_leaves:
+        return False
+    now = time.time() if now is None else now
+    sig = ",".join(sorted(t["id"] for t in stale_leaves))
+    try:
+        last = db.last_stale_leaf_review()
+        if last is not None:
+            last_ts, last_sig = last
+            if last_sig == sig and (now - last_ts) < STALE_LEAF_REVIEW_COOLDOWN_S:
+                return False
+        db.note_stale_leaf_review(sig, epoch=int(now))
+    except Exception as e:
+        print(f"⚠️  Stale-leaf review damper error (non-fatal, reviewing): {e}")
+        return True
+    return True
+
+
+def _stale_leaf_review_banner(stale_leaves) -> str:
+    """The confirmation cycle's dispatch reason: what is being judged and
+    what the verbs are. Listed leaves carry their age so the time sense is
+    in front of the model, not just in the DB (§54 root cause: ages were
+    rendered, but P2 dispatch never consulted the brainstormer at all)."""
+    lines = []
+    for t in stale_leaves[:5]:
+        try:
+            from timeutil import age, humanize_age
+            age_str = humanize_age(age(t["created_at"]))
+        except Exception:
+            age_str = f"created {t.get('created_at', '?')}"
+        lines.append(f"  - {t['id']} ({age_str}): "
+                     f"{str(t.get('goal', ''))[:100]}")
+    more = ""
+    if len(stale_leaves) > 5:
+        more = f"\n  (+{len(stale_leaves) - 5} more — query tasks for the rest)"
+    return (
+        f"STALE-LEAF CONFIRMATION. {len(stale_leaves)} pending leaf task(s) "
+        f"are older than the {_STALE_LEAF_MAX_AGE_D:g}-day dispatch "
+        f"threshold and will NOT run until judged. A five-week-old leaf once "
+        f"overwrote the live database because nothing re-looked at it "
+        f"(briefing §54) — this cycle is that re-look. For EACH leaf decide: "
+        f"confirm_task_dispatch (still correct and safe as written — it will "
+        f"run next iteration), retire_task with a reason (obsolete or unsafe "
+        f"— it will never run), or replace it (retire_task, then a fresh "
+        f"worker_prompt decision with current context). Read the task's "
+        f"worker_prompt via database_query before judging it.\n"
+        + "\n".join(lines) + more
+    )
+
+
 def _should_damp_flag_structural(db, goal, now=None) -> bool:
     """Flag-driven structural dispatch damper (§55 drift-flag flywheel).
 
@@ -1071,6 +1159,7 @@ def _run_brainstormer_cycle(
     cycle_id=None,
     deliberation_focus=None,
     cycle_reason=None,
+    stale_leaf_review=None,
 ):
     """
     Run one full brainstormer invocation: build context → explore → decide → handle.
@@ -1307,7 +1396,21 @@ def _run_brainstormer_cycle(
     # somehow emits a mutation action gets a clean no-op + error JSON
     # rather than a stray DB write. This is the §1g item 7 gate.
     if claim_goal_id is not None:
-        def _set_goal_tool(description: str, priority: int, edges: list) -> str:
+        def _set_goal_tool(description: str, priority: int, edges: list,
+                           kind: str = None, done_condition: str = None) -> str:
+            # GROUNDING creation-side forcing function (§57 item 4): a new
+            # goal declares what it IS — a destination declares the
+            # observable that will prove it done, at the only moment the
+            # declaration is genuinely un-authorable-after-the-fact. Without
+            # this, the done-gate's strongest rung (declared done_condition)
+            # never populates and every close falls to the baseline check —
+            # which a trivial minted task can satisfy (the laundering hole
+            # named in the §57 review). Error observations are correctable
+            # in-cycle (§49 lesson); the knob mirrors the done-gate's.
+            err = _goal_creation_gate_error(kind, done_condition)
+            if err is not None:
+                return err
+            dc = _parse_done_condition(done_condition)
             try:
                 new_id = make_id("goal")
                 db.create_goal(
@@ -1316,14 +1419,37 @@ def _run_brainstormer_cycle(
                     priority=priority,
                     edges=edges or None,
                     created_by_cycle_id=cycle_id,
+                    kind=kind,
+                    done_condition=dc,
                 )
             except Exception as e:
                 return json.dumps({"error": f"{type(e).__name__}: {e}"})
             return json.dumps({
                 "ok": True,
                 "goal_id": new_id,
+                "kind": kind,
                 "edges_added": len(edges or []),
             })
+
+        def _pause_goal_tool(gid: str) -> str:
+            # The honest flag-silencer (§57 fresh-eyes item 2): work Jason
+            # put on hold gets status='paused' — drift scans skip paused
+            # goals and the done-gate is never tempted. Non-'done'
+            # transitions are ungated by design.
+            try:
+                goal = db.get_goal(gid)
+                if goal is None:
+                    return json.dumps({"ok": False, "error": "no such goal"})
+                if goal.get("status") == "paused":
+                    return json.dumps({
+                        "ok": True, "goal_id": gid, "status": "paused",
+                        "changed": False, "note": "Goal was already paused.",
+                    })
+                db.update_goal_status(gid, "paused")
+            except Exception as e:
+                return json.dumps({"error": f"{type(e).__name__}: {e}"})
+            return json.dumps({"ok": True, "goal_id": gid,
+                               "status": "paused", "changed": True})
 
         def _add_goal_edge_tool(from_goal: str, to_goal: str, relation: str) -> str:
             try:
@@ -1378,15 +1504,27 @@ def _run_brainstormer_cycle(
             # Surface the reason so the cycle fixes the work (or re-scopes)
             # rather than treating a phantom completion as success.
             if result and result.get("blocked"):
-                return json.dumps({
+                resp = {
                     "ok": False, "goal_id": gid, "changed": False, "blocked": True,
                     "reason": result.get("reason"),
+                    "refusal_count": result.get("refusal_count"),
                     "hint": ("A goal can't be closed without a deliverable. Point "
                              "to real evidence — a done task under this goal, a "
                              "built file/table (declare it in the goal's "
                              "done_condition) — or, if the work truly lives "
-                             "elsewhere, re-scope instead of marking done."),
-                })
+                             "elsewhere, re-scope instead of marking done. If "
+                             "Jason put this work on hold, PAUSE the goal "
+                             "(status='paused') — that is the honest way to "
+                             "silence its drift flags; 'done' is not."),
+                }
+                if result.get("post_mortem_deliberation_id"):
+                    resp["post_mortem_deliberation_id"] = \
+                        result["post_mortem_deliberation_id"]
+                    resp["hint"] += (
+                        " A post-mortem deliberation has been opened on this "
+                        "goal's fate — advance it rather than retrying the close."
+                    )
+                return json.dumps(resp)
             return json.dumps({
                 "ok": True, "goal_id": gid, "status": "done", "changed": True,
                 "verified": bool(result.get("verified")) if result else False,
@@ -1403,7 +1541,61 @@ def _run_brainstormer_cycle(
         brainstormer.tools["add_goal_edge"] = _add_goal_edge_tool
         brainstormer.tools["set_decomposition_status"] = _set_decomposition_status_tool
         brainstormer.tools["mark_goal_done"] = _mark_goal_done_tool
+        brainstormer.tools["pause_goal"] = _pause_goal_tool
         brainstormer.tools["update_goal_priority"] = _update_goal_priority_tool
+
+    # --- Stale-leaf confirmation tools (§54 candidate 1) ---
+    # Installed only when this cycle IS the stale-leaf review; the agents.py
+    # dispatcher returns a clean absent-tool observation everywhere else,
+    # same gate discipline as the structural ops. Popped in the finally
+    # block below.
+    if stale_leaf_review:
+        _reviewable_ids = {t["id"] for t in stale_leaf_review}
+
+        def _confirm_task_dispatch_tool(tid: str) -> str:
+            if tid not in _reviewable_ids:
+                return json.dumps({
+                    "ok": False,
+                    "error": f"{tid} is not one of the stale leaves under "
+                             f"review this cycle",
+                })
+            try:
+                ok = db.confirm_task_dispatch(tid)
+            except Exception as e:
+                return json.dumps({"error": f"{type(e).__name__}: {e}"})
+            if not ok:
+                return json.dumps({
+                    "ok": False,
+                    "error": f"{tid} not confirmed (missing or not pending)",
+                })
+            return json.dumps({
+                "ok": True, "task_id": tid,
+                "note": "Confirmed — dispatches on the next iteration.",
+            })
+
+        def _retire_task_tool(tid: str, reason: str) -> str:
+            if tid not in _reviewable_ids:
+                return json.dumps({
+                    "ok": False,
+                    "error": f"{tid} is not one of the stale leaves under "
+                             f"review this cycle",
+                })
+            try:
+                db.update_task_status(tid, "failed_resolved")
+                db.update_task_result(
+                    tid,
+                    result_summary=f"[STALE_LEAF_GATE] Retired without "
+                                   f"execution: {reason}",
+                )
+            except Exception as e:
+                return json.dumps({"error": f"{type(e).__name__}: {e}"})
+            return json.dumps({
+                "ok": True, "task_id": tid, "status": "failed_resolved",
+                "note": "Retired — it will never run.",
+            })
+
+        brainstormer.tools["confirm_task_dispatch"] = _confirm_task_dispatch_tool
+        brainstormer.tools["retire_task"] = _retire_task_tool
 
     # --- Heartbeat hook for structural cycles ---
     # Refreshes claim_heartbeat at the top of each brainstormer step so
@@ -1430,6 +1622,8 @@ def _run_brainstormer_cycle(
         _cs_cycle_type = "message_fallback"
     elif deliberation_focus is not None:
         _cs_cycle_type = "deliberation"
+    elif stale_leaf_review:
+        _cs_cycle_type = "stale_leaf_review"
     else:
         _cs_cycle_type = "assessment"
     _cs_scratchpad_before = 0
@@ -1521,7 +1715,8 @@ def _run_brainstormer_cycle(
         # tool dict. §1g item 7 structural-only gate.
         for _k in ("set_goal", "add_goal_edge",
                    "set_decomposition_status", "mark_goal_done",
-                   "update_goal_priority"):
+                   "pause_goal", "update_goal_priority",
+                   "confirm_task_dispatch", "retire_task"):
             brainstormer.tools.pop(_k, None)
         # Release a structural claim (if any) before the function returns.
         # Default ladder:
@@ -2012,13 +2207,108 @@ def _make_promotion_tools(ledger, loader, db, matrix, brainstormer):
     }
 
 
+def _goal_creation_gate_mode() -> str:
+    """Creation-side forcing-function knob — see db.goal_creation_gate_mode."""
+    from db import goal_creation_gate_mode
+    return goal_creation_gate_mode()
+
+
+def _parse_done_condition(done_condition):
+    """Parse the model-supplied done_condition JSON string; None passes
+    through. Returns a dict or raises ValueError with a correctable message."""
+    import json
+    if done_condition is None or (isinstance(done_condition, str)
+                                  and not done_condition.strip()):
+        return None
+    if isinstance(done_condition, dict):
+        dc = done_condition
+    else:
+        try:
+            dc = json.loads(done_condition)
+        except Exception:
+            raise ValueError(
+                "goal_done_condition must be a JSON object, e.g. "
+                '{"files": ["path"], "tables": ["name"], "min_done_tasks": 2}'
+            )
+    if not isinstance(dc, dict):
+        raise ValueError("goal_done_condition must be a JSON object")
+    recognized = {"files", "tables", "min_done_tasks"}
+    if not (recognized & set(dc.keys())):
+        raise ValueError(
+            "goal_done_condition names no recognized observable — use any of "
+            '"files" (list of paths), "tables" (list of DB table names), '
+            '"min_done_tasks" (int)'
+        )
+    return dc
+
+
+def _goal_creation_gate_error(kind, done_condition):
+    """GROUNDING creation-side forcing function. Returns an error-observation
+    JSON string when the declaration is missing/invalid under 'enforce',
+    None when creation may proceed. 'warn' logs and proceeds; 'off' skips."""
+    import json
+    mode = _goal_creation_gate_mode()
+    if mode == "off":
+        return None
+    problem = None
+    if kind not in ("destination", "direction"):
+        problem = (
+            "set_goal now requires goal_kind: 'destination' (a deliverable — "
+            "closable once, on evidence) or 'direction' (standing — tracked, "
+            "never closable). Which is this goal?"
+        )
+    elif kind == "destination":
+        try:
+            dc = _parse_done_condition(done_condition)
+        except ValueError as e:
+            problem = str(e)
+        else:
+            if dc is None:
+                problem = (
+                    "A destination declares its observable at creation — the "
+                    "one moment the declaration can't be back-fitted to "
+                    "whatever exists later. Provide goal_done_condition as "
+                    'JSON: any of "files" (paths that will exist), "tables" '
+                    '(DB tables that will exist), "min_done_tasks" (int). '
+                    "If nothing checkable will exist, reconsider: is this a "
+                    "direction?"
+                )
+    if problem is None:
+        return None
+    if mode == "warn":
+        print(f"⚠️  [CREATION_GATE:warn] would refuse set_goal: {problem[:120]}")
+        return None
+    return json.dumps({"error": problem})
+
+
+def _sql_is_readonly_allowed(sql: str) -> bool:
+    """Read-only SQL validator for the database_query tools (§57 cheap-fix:
+    618486 burned ~15 steps/deliberation re-discovering the schema because
+    PRAGMA table_info was rejected). Allows SELECT plus the read-only
+    introspection PRAGMAs; everything else stays out."""
+    import re
+    s = sql.strip()
+    if s.upper().startswith("SELECT"):
+        return True
+    return re.match(
+        r"(?i)^\s*PRAGMA\s+"
+        r"(table_info|table_xinfo|table_list|index_list|index_info"
+        r"|database_list|foreign_key_list)\s*\(",
+        s,
+    ) is not None
+
+
 def _make_db_query_tool(db):
     """Create a database_query tool callable for the brainstormer."""
     def query_tool(sql: str) -> str:
         import json
         sql = sql.strip()
-        if not sql.upper().startswith("SELECT"):
-            return json.dumps({"error": "Only SELECT queries are allowed."})
+        if not _sql_is_readonly_allowed(sql):
+            return json.dumps({
+                "error": "Only SELECT queries (and read-only PRAGMA "
+                         "table_info/table_list/index_list/foreign_key_list) "
+                         "are allowed.",
+            })
         try:
             with db._get_connection() as conn:
                 cursor = conn.execute(sql)
@@ -2413,14 +2703,46 @@ def _make_deliberation_tools(db, brainstormer) -> dict:
                 "error": f"no active deliberation with id {deliberation_id} "
                          "(unknown id, or already concluded).",
             })
+        # §57 cheap-fix: this hint used to be unconditional and louder than
+        # the model's own salience judgment — 618486 sent three structurally
+        # identical post-mortem summaries in ~20 minutes, the third over the
+        # planner's explicit "might be noise" reasoning, "however, the system
+        # hint explicitly suggests it". When a summary just went out (another
+        # conclude within the window) or a held draft is already queued, the
+        # hint now says the opposite.
+        hint = ("Send Jason a short summary via matrix_send — lead with "
+                "the recommendation, name the options you held in "
+                "competition and why the losers lost, end with the open "
+                "questions only he can answer. The full report stays "
+                "readable via database_query on deliberations.")
+        try:
+            recent = db.count_recently_concluded_deliberations(
+                window_minutes=30, exclude_id=deliberation_id)
+        except Exception:
+            recent = 0
+        held = None
+        try:
+            held = db.get_pending_draft_meta()
+        except Exception:
+            pass
+        if held:
+            hint = ("A held outbound draft already exists and delivers as "
+                    "one message when the door opens. Do NOT matrix_send a "
+                    "summary of this conclusion unless it adds something "
+                    "materially new for Jason beyond what is already queued. "
+                    "The full report stays readable via database_query.")
+        elif recent > 0:
+            hint = (f"{recent} other deliberation(s) concluded within the "
+                    f"last 30 minutes — a summary likely just reached Jason. "
+                    f"Do NOT send another structurally-similar message; only "
+                    f"send if this conclusion changes what he should know or "
+                    f"do. Internal housekeeping (post-mortems, cleanup "
+                    f"conclusions) never sends. The full report stays "
+                    f"readable via database_query.")
         return json.dumps({
             "ok": True, "deliberation_id": deliberation_id,
             "status": "concluded", "report_chars": len(report),
-            "hint": "Send Jason a short summary via matrix_send — lead with "
-                    "the recommendation, name the options you held in "
-                    "competition and why the losers lost, end with the open "
-                    "questions only he can answer. The full report stays "
-                    "readable via database_query on deliberations.",
+            "hint": hint,
         })
 
     return {

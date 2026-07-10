@@ -197,6 +197,153 @@ def test_non_done_transitions_untouched():
         os.remove(path)
 
 
+def test_refusal_counter_and_exit_lane():
+    print("Part 3 minimal core: refusals count; Nth opens the exit lane:")
+    db, path = make_db()
+    try:
+        _insert_goal(db, "goal_zombie")
+        res1 = db.update_goal_status("goal_zombie", "done")
+        check("first refusal counted", res1.get("refusal_count") == 1)
+        check("no deliberation on first refusal",
+              res1.get("post_mortem_deliberation_id") is None)
+
+        res2 = db.update_goal_status("goal_zombie", "done")
+        check("second refusal counted", res2.get("refusal_count") == 2)
+        delib_id = res2.get("post_mortem_deliberation_id")
+        check("deliberation opened at threshold", bool(delib_id))
+        d = db.get_deliberation(delib_id) if delib_id else None
+        check("deliberation anchored to goal",
+              d is not None and d.get("goal_id") == "goal_zombie")
+        check("question names the pause move",
+              d is not None and "PAUSE" in (d.get("question") or ""))
+
+        res3 = db.update_goal_status("goal_zombie", "done")
+        check("third refusal counted", res3.get("refusal_count") == 3)
+        check("dedup: no second deliberation",
+              res3.get("post_mortem_deliberation_id") is None)
+
+        msgs = db.get_recent_messages(5)
+        check("[DONE_GATE] chronicle message written",
+              any("[DONE_GATE]" in (m.get("content") or "") for m in msgs))
+
+        # A grounded close resets the counter.
+        _insert_task(db, "task_real", "goal_zombie", "done")
+        res4 = db.update_goal_status("goal_zombie", "done")
+        check("grounded close succeeds after refusals", res4.get("ok") is True)
+        check("counter reset on success",
+              db.get_goal("goal_zombie")["done_refusal_count"] == 0)
+    finally:
+        os.remove(path)
+
+
+def test_decomposition_satisfied_gate():
+    print("decomposition_status='satisfied' needs decomposition evidence:")
+    db, path = make_db()
+    saved_mode = dbmod.DONE_GATE_MODE
+    try:
+        dbmod.DONE_GATE_MODE = "enforce"
+        _insert_goal(db, "goal_bare")
+        refused = False
+        try:
+            db.set_decomposition_status("goal_bare", "satisfied")
+        except ValueError:
+            refused = True
+        check("evidence-free 'satisfied' refused", refused)
+        check("status not written",
+              db.get_goal("goal_bare")["decomposition_status"] is None)
+
+        # A child task is decomposition evidence.
+        _insert_task(db, "task_child", "goal_bare", "pending")
+        db.set_decomposition_status("goal_bare", "satisfied")
+        check("'satisfied' with a child task allowed",
+              db.get_goal("goal_bare")["decomposition_status"] == "satisfied")
+
+        # A child goal is decomposition evidence too.
+        _insert_goal(db, "goal_parent")
+        _insert_goal(db, "goal_kid")
+        db.add_goal_edge("goal_kid", "goal_parent", "contributes_to")
+        db.set_decomposition_status("goal_parent", "satisfied")
+        check("'satisfied' with a child goal allowed",
+              db.get_goal("goal_parent")["decomposition_status"] == "satisfied")
+
+        # 'failed' and 'needed' stay ungated.
+        _insert_goal(db, "goal_other")
+        db.set_decomposition_status("goal_other", "failed")
+        check("'failed' ungated",
+              db.get_goal("goal_other")["decomposition_status"] == "failed")
+
+        # warn mode lets it through.
+        dbmod.DONE_GATE_MODE = "warn"
+        _insert_goal(db, "goal_warned")
+        db.set_decomposition_status("goal_warned", "satisfied")
+        check("warn mode allows evidence-free 'satisfied'",
+              db.get_goal("goal_warned")["decomposition_status"] == "satisfied")
+    finally:
+        dbmod.DONE_GATE_MODE = saved_mode
+        os.remove(path)
+
+
+def test_release_satisfied_downgrade():
+    print("release_decomposition downgrades evidence-free 'satisfied' to NULL:")
+    db, path = make_db()
+    saved_mode = dbmod.DONE_GATE_MODE
+    try:
+        dbmod.DONE_GATE_MODE = "enforce"
+        _insert_goal(db, "goal_claimed")
+        db.set_decomposition_status("goal_claimed", "needed")
+        check("claimed", db.claim_decomposition("goal_claimed", "cycle_1"))
+        db.release_decomposition("goal_claimed", "cycle_1", "satisfied")
+        check("evidence-free release stored NULL, not 'satisfied'",
+              db.get_goal("goal_claimed")["decomposition_status"] is None)
+
+        _insert_goal(db, "goal_claimed2")
+        _insert_task(db, "task_evidence", "goal_claimed2", "pending")
+        db.set_decomposition_status("goal_claimed2", "needed")
+        check("claimed 2", db.claim_decomposition("goal_claimed2", "cycle_2"))
+        db.release_decomposition("goal_claimed2", "cycle_2", "satisfied")
+        check("release with evidence keeps 'satisfied'",
+              db.get_goal("goal_claimed2")["decomposition_status"] == "satisfied")
+    finally:
+        dbmod.DONE_GATE_MODE = saved_mode
+        os.remove(path)
+
+
+def test_create_goal_typing():
+    print("create_goal stores kind/done_condition and validates them:")
+    db, path = make_db()
+    try:
+        db.create_goal(goal_id="goal_typed", description="a destination",
+                       kind="destination",
+                       done_condition={"tables": ["traps"]})
+        g = db.get_goal("goal_typed")
+        check("kind stored", g["kind"] == "destination")
+        check("done_condition stored as JSON",
+              json.loads(g["done_condition"]) == {"tables": ["traps"]})
+
+        db.create_goal(goal_id="goal_dir", description="a direction",
+                       kind="direction")
+        check("direction stored", db.get_goal("goal_dir")["kind"] == "direction")
+        res = db.update_goal_status("goal_dir", "done")
+        check("typed direction not closable", res.get("blocked") is True)
+
+        bad_kind = False
+        try:
+            db.create_goal(goal_id="goal_bad", description="x", kind="waypoint")
+        except ValueError:
+            bad_kind = True
+        check("invalid kind rejected", bad_kind)
+
+        bad_dc = False
+        try:
+            db.create_goal(goal_id="goal_bad2", description="x",
+                           done_condition=42)
+        except ValueError:
+            bad_dc = True
+        check("non-dict/str done_condition rejected", bad_dc)
+    finally:
+        os.remove(path)
+
+
 if __name__ == "__main__":
     test_destination_needs_deliverable()
     test_done_task_grounds_close()
@@ -205,5 +352,9 @@ if __name__ == "__main__":
     test_done_condition_structural()
     test_force_and_modes()
     test_non_done_transitions_untouched()
+    test_refusal_counter_and_exit_lane()
+    test_decomposition_satisfied_gate()
+    test_release_satisfied_downgrade()
+    test_create_goal_typing()
     print(f"\n{_passed} passed, {_failed} failed")
     raise SystemExit(1 if _failed else 0)
