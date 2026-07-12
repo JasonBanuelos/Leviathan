@@ -279,8 +279,44 @@ def _handle_needs_human(output, db, matrix, worker_runner, reviewer_runner, load
 
 def _handle_project_complete(output, db, matrix, worker_runner, reviewer_runner, loader, active_root):
     """Handle project_complete mode - mark project as done and notify."""
+    # GROUNDING audit F1: this was the ungated sibling of mark_goal_done —
+    # the task-tier actuator run 618486 actually used to walk a project to
+    # 'done' over incomplete children, and the natural reroute target once
+    # the goal-level done-gate is enforced. A project with pending/active/
+    # failed/stuck children is not complete; saying so used to be accepted
+    # at face value and only caught afterward by the reactivation machinery
+    # (a diary, not a gate — Law 2), which §54 showed is itself a
+    # resurrection hazard. failed_resolved and done children don't block.
+    from db import DONE_GATE_MODE
+    if active_root and DONE_GATE_MODE != "off":
+        try:
+            has_incomplete = db.has_incomplete_tasks(active_root["id"])
+        except Exception as e:
+            print(f"⚠️  project_complete gate check failed (allowing): {e}")
+            has_incomplete = False
+        if has_incomplete:
+            if DONE_GATE_MODE == "warn":
+                print(f"⚠️  [DONE_GATE:warn] project_complete on "
+                      f"{active_root['id']} with incomplete children — "
+                      f"would refuse under enforce")
+            else:
+                reason = (
+                    f"[DONE_GATE] Refused project_complete on "
+                    f"{active_root['id']}: incomplete child tasks remain. "
+                    f"Finish them, retire the obsolete ones "
+                    f"(failed_resolved with a reason), or use needs_human "
+                    f"if the remainder needs Jason's call. A project is "
+                    f"not complete while its own children say otherwise."
+                )
+                print(f"⛔ {reason}")
+                try:
+                    db.save_message("system", reason)
+                except Exception:
+                    pass
+                return HandlerResult.NO_ACTION
+
     msg = "✅ Project complete!"
-    
+
     # Use deduplication
     if not _send_system_notification(matrix, db, msg):
         # Message was suppressed as duplicate, but still update task status
@@ -290,13 +326,13 @@ def _handle_project_complete(output, db, matrix, worker_runner, reviewer_runner,
             except Exception as e:
                 print(f"⚠️  Failed to update task status: {e}")
         return HandlerResult.SENT_MESSAGE
-    
+
     if active_root:
         try:
             db.update_task_status(active_root["id"], "done")
         except Exception as e:
             print(f"⚠️  Failed to update task status: {e}")
-    
+
     return HandlerResult.SENT_MESSAGE
 
 

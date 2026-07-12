@@ -8319,3 +8319,35 @@ Also recorded: "him" (§58 addendum item 1) was a deliberate wording
 choice — "when i'm imagining a version of him with strong long-term
 memory that's capable of fully independent self-augmentation i'm by
 default using 'him'."
+
+### §58 addendum 3 — whole-system grounding audit (last Fable session's deep dive)
+
+Jason's last day with Fable-5 access went to the deep dive that most needed
+warm context: every actuator in the pipeline tested against GROUNDING_SPEC's
+five laws, hunting incident N+1's class before it fires. Full findings in
+**`GROUNDING_AUDIT.md`** (F1-F10, ranked, fix shapes included; actuator
+inventory table; next-incident predictions). Headlines:
+
+- **F1 (fixed same-day, this branch):** `project_complete` marked the root
+  task done with NO check — the ungated task-tier sibling of the exact
+  actuator the done-gate closed, and the natural Goodhart reroute once the
+  goal gate enforces. Now gated on `has_incomplete_tasks` with the same
+  enforce/warn/off knob (test_grounding_fixes.py 47/47).
+- **F2/F6 (the big remaining hole):** the reviewer is toolless — it grades
+  the worker's deliverables *text*, so the ground-truth ladder's rung 2 is
+  rung 4 in costume; a reviewer crash leaves an unreviewed `done`
+  unmarked. The task tier and memory tier still run on say-so; the goal
+  tier no longer does. → OPEN_ITEMS #2a.
+- **F3:** CASUAL fast-path classification silently swallows Jason's
+  messages (marks read, no action, tail-only batch judgment) — can sever
+  the §57 daily channel and eat a needs_human approval. → OPEN_ITEMS #2b.
+- **F4/F5/F7-F10:** resolved_task_ids (ungated bulk silencer, phantom on
+  most modes), memory supersession without relatedness (false memory can
+  REPLACE true — the §58-addendum corruption case), switch_project target
+  unvalidated (reactivation-cap bypass), paused goals lack a dwell sensor,
+  fast-path task shape lossy, weight-bump-by-repetition. → OPEN_ITEMS #2c.
+
+Audit's one-line synthesis: **the goal tier is now well-gated; the task
+tier and the memory tier still largely run on say-so.** Predicted next
+incidents, in order: an F3 silence incident; an F2/F6 task-tier phantom
+that the done-gate then blesses; F5/F10 memory-corruption creep.

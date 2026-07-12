@@ -186,11 +186,54 @@ def test_creation_gate():
             os.environ["LEVIATHAN_GOAL_CREATION_GATE"] = saved
 
 
+def test_project_complete_gate():
+    print("project_complete is gated on incomplete children (audit F1):")
+    import db as dbmod
+    from agents import BrainstormerOutput, HandlerResult
+    from handler import _handle_project_complete
+    from matrix_client import MockMatrixClient
+
+    db, path = make_db()
+    saved = dbmod.DONE_GATE_MODE
+    try:
+        dbmod.DONE_GATE_MODE = "enforce"
+        matrix = MockMatrixClient()
+        db.create_task("task_root", "the project", parent_id=None)
+        db.create_task("task_kid", "child work", parent_id="task_root")
+        root = db.get_task("task_root")
+        out = BrainstormerOutput(mode="project_complete")
+
+        res = _handle_project_complete(out, db, matrix, None, None, None, root)
+        check("refused with pending child", res == HandlerResult.NO_ACTION)
+        check("root not marked done",
+              db.get_task("task_root")["status"] != "done")
+        msgs = db.get_recent_messages(3)
+        check("[DONE_GATE] chronicle written",
+              any("[DONE_GATE]" in (m.get("content") or "") for m in msgs))
+
+        dbmod.DONE_GATE_MODE = "warn"
+        res = _handle_project_complete(out, db, matrix, None, None, None, root)
+        check("warn lets it through",
+              db.get_task("task_root")["status"] == "done")
+
+        # Reset; a fully-resolved tree passes under enforce.
+        dbmod.DONE_GATE_MODE = "enforce"
+        db.update_task_status("task_root", "active")
+        db.update_task_status("task_kid", "failed_resolved")
+        res = _handle_project_complete(out, db, matrix, None, None, None, root)
+        check("resolved children pass under enforce",
+              db.get_task("task_root")["status"] == "done")
+    finally:
+        dbmod.DONE_GATE_MODE = saved
+        os.remove(path)
+
+
 if __name__ == "__main__":
     test_mode_as_action_coercion()
     test_consolidation_envelope_coercion()
     test_sql_validator()
     test_conclude_hint_conditional()
     test_creation_gate()
+    test_project_complete_gate()
     print(f"\n{_passed} passed, {_failed} failed")
     raise SystemExit(1 if _failed else 0)

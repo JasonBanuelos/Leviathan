@@ -28,6 +28,23 @@ that spawned it.
 
 ## Next (post-deploy, roughly in order)
 
+2a. **GROUNDING_AUDIT F2+F6 — artifact-checking reviewer** — the reviewer
+   is single-turn and toolless: it grades the worker's say-so, and a
+   reviewer crash leaves an unreviewed `done` unmarked. This is the
+   biggest remaining phantom-completion channel now that the goal tier is
+   gated (the done-gate's baseline rung counts these say-so dones).
+   Cheapest slice: mechanical artifact pre-check + REVIEW_FAILED stamping.
+   *(GROUNDING_AUDIT.md, 2026-07-10.)*
+2b. **GROUNDING_AUDIT F3 — stop swallowing CASUAL messages** — the
+   fast-path marks Jason's messages read and does nothing on a CASUAL
+   verdict; tail-only classification swallows whole batches. Severs the
+   §57 daily channel at the front door; can eat a needs_human approval.
+   *(GROUNDING_AUDIT.md.)*
+2c. **GROUNDING_AUDIT F4+F5+F7-F10 batch** — resolved_task_ids hoist +
+   reason + scoping; supersession relatedness check; switch_project
+   target validation; paused-dwell vital; fast-path task shape; weight-
+   bump cap. Fix shapes written in the audit. *(GROUNDING_AUDIT.md.)*
+
 3. **Offsite backup leg** — Drive via rclone, `drive.file` scope,
    piggybacking backup_db.py's hourly loop, env-gated
    `LEVIATHAN_OFFSITE_REMOTE`. Destination decided 2026-07-03 (§53);
