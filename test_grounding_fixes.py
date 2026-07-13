@@ -18,6 +18,10 @@ Covers:
     swallowing the batch)
   - structural-cycle terminal mode=mark_goal_done routed through the
     gated close instead of silently dropped (2026-07-13)
+  - handler.artifact_precheck + REVIEW_FAILED stamping (audit F2+F6
+    cheapest slice, 2026-07-13: the toolless reviewer gets a mechanical
+    existence check of claimed artifacts; a reviewer crash/no-output
+    stamps the verdict instead of leaving a NULL that reads as reviewed)
 
 Run: python3 test_grounding_fixes.py
 """
@@ -361,6 +365,120 @@ def test_structural_terminal_mark_goal_done_routed():
         os.remove(path)
 
 
+def test_artifact_precheck():
+    print("artifact pre-check (audit F2, cheapest slice):")
+    import tempfile as tf
+    from handler import artifact_precheck
+
+    d = tf.mkdtemp()
+    real = os.path.join(d, "report.md")
+    with open(real, "w") as f:
+        f.write("hello\n")
+
+    text = (f"Created {real} with the summary. Also wrote "
+            f"{d}/never_made.csv as requested. See "
+            f"https://matrix.org/some/page for context. "
+            f"This is Leviathan v2.3 work.")
+    block = artifact_precheck(text)
+    check("existing file reported EXISTS with size",
+          f"- {real}: EXISTS — 6 bytes" in block)
+    check("missing file reported MISSING",
+          f"- {d}/never_made.csv: MISSING" in block)
+    check("URLs are not statted as paths", "matrix.org" not in block)
+    check("version numbers are not paths", "v2.3" not in block)
+    check("verdict guidance included",
+          "grounds to fail the review" in block)
+
+    check("empty deliverables called out",
+          "no deliverables text" in artifact_precheck(""))
+    check("no paths → says nothing was verifiable",
+          "No file paths detected"
+          in artifact_precheck("I thought about the problem a lot."))
+    many = " ".join(f"/tmp/f{i}.txt" for i in range(40))
+    capped = artifact_precheck(many)
+    check("path list is capped", capped.count(": MISSING") <= 15)
+
+
+def test_review_failed_stamping():
+    print("REVIEW_FAILED stamping + pre-check injection (audit F6/F2):")
+    from agents import WorkerAction, ReviewerOutput
+    from matrix_client import MockMatrixClient
+
+    class _Loader:
+        def assemble_worker_prompt(self, **kw):
+            return "WORKER PROMPT"
+
+        def assemble_reviewer_prompt(self, **kw):
+            return "REVIEWER PROMPT"
+
+    class _Worker:
+        def run_agentic(self, **kw):
+            out = WorkerAction(
+                thought_process="did it",
+                action="finish",
+                deliverables="Created /tmp/absolutely_not_a_real_file_9c3.txt",
+            )
+            return out, "trajectory"
+
+    class _CrashReviewer:
+        def __init__(self):
+            self.last_user_content = None
+
+        def run_single_turn(self, user_content, response_format):
+            self.last_user_content = user_content
+            raise RuntimeError("API blip")
+
+    class _SilentReviewer:
+        def run_single_turn(self, user_content, response_format):
+            return None, ""
+
+    class _FailReviewer:
+        def run_single_turn(self, user_content, response_format):
+            return ReviewerOutput(
+                passed=False, evaluation_details="artifact missing"), ""
+
+    def run_case(reviewer, tid):
+        db.create_task(tid, "make the file", parent_id="task_root",
+                       worker_prompt="make it",
+                       success_criteria="file exists")
+        db.update_task_status(tid, "pending")
+        rc._execute_existing_task(
+            task=db.get_task(tid), db=db, matrix=MockMatrixClient(),
+            loader=_Loader(), worker_runner=_Worker(),
+            reviewer_runner=reviewer,
+        )
+        return db.get_task(tid)
+
+    db, path = make_db()
+    try:
+        db.create_task("task_root", "the project", parent_id=None)
+
+        crash = _CrashReviewer()
+        t = run_case(crash, "task_rev1")
+        check("reviewer crash → REVIEW_FAILED stamped",
+              (t.get("reviewer_verdict") or "").startswith(
+                  "REVIEW_FAILED: RuntimeError"))
+        check("task keeps the worker's status (done), now marked unreviewed",
+              t["status"] == "done")
+        check("reviewer prompt carried the artifact pre-check",
+              crash.last_user_content is not None
+              and "Artifact pre-check" in crash.last_user_content
+              and "absolutely_not_a_real_file_9c3.txt: MISSING"
+              in crash.last_user_content)
+
+        t = run_case(_SilentReviewer(), "task_rev2")
+        check("reviewer no-output → REVIEW_FAILED stamped",
+              (t.get("reviewer_verdict") or "").startswith("REVIEW_FAILED"))
+
+        t = run_case(_FailReviewer(), "task_rev3")
+        check("real verdict still stored (regression)",
+              t.get("reviewer_verdict") == "artifact missing")
+        check("failed review still fails the task (regression)",
+              t["status"] == "failed")
+    finally:
+        os.remove(path)
+
+
 if __name__ == "__main__":
     test_mode_as_action_coercion()
     test_consolidation_envelope_coercion()
@@ -370,5 +488,7 @@ if __name__ == "__main__":
     test_project_complete_gate()
     test_casual_routes_not_swallows()
     test_structural_terminal_mark_goal_done_routed()
+    test_artifact_precheck()
+    test_review_failed_stamping()
     print(f"\n{_passed} passed, {_failed} failed")
     raise SystemExit(1 if _failed else 0)

@@ -42,11 +42,19 @@ def check(name, cond):
         print(f"  ❌ {name}")
 
 
+# Source-time neutral LEVIATHAN_DIR: watchdog.sh sources $LEVIATHAN_DIR/.env
+# (credentials moved out of the script 2026-07-13), and a real .env on the
+# host could override MINI_DB_PATH mid-test. Point at an empty dir unless a
+# test overrides it.
+_NEUTRAL_DIR = tempfile.mkdtemp(prefix="watchdog_test_neutral_")
+
+
 def bash(snippet, env_extra=None, timeout=30):
     """Source watchdog.sh (main suppressed) and run a snippet."""
     env = dict(os.environ)
     env["WATCHDOG_NO_MAIN"] = "1"
     env.setdefault("USER", "testuser")
+    env.setdefault("LEVIATHAN_DIR", _NEUTRAL_DIR)
     if env_extra:
         env.update(env_extra)
     return subprocess.run(

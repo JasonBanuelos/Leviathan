@@ -347,11 +347,19 @@ def _execute_existing_task(task, db, matrix, loader, worker_runner, reviewer_run
 
     # Run reviewer if worker finished
     if worker_output.action == "finish":
+        from handler import artifact_precheck, _stamp_review_failed
+
         print(f"🔍 Running reviewer for task {task_id}...")
         reviewer_user_content = loader.assemble_reviewer_prompt(
             task_goal=task.get("goal", ""),
             success_criteria=task.get("success_criteria", ""),
             worker_deliverables=getattr(worker_output, "deliverables", "") or "",
+        )
+        # F2: mechanical existence check of every path the deliverables
+        # name, injected for the toolless reviewer (same as handler.py's
+        # execute_and_review site).
+        reviewer_user_content += artifact_precheck(
+            getattr(worker_output, "deliverables", "") or ""
         )
 
         try:
@@ -369,8 +377,15 @@ def _execute_existing_task(task, db, matrix, loader, worker_runner, reviewer_run
                         db.update_task_status(task_id, "failed")
                 except Exception as e:
                     print(f"⚠️  Failed to update reviewer verdict: {e}")
+            else:
+                # F6: no output is not a pass — mark the review absent.
+                _stamp_review_failed(db, task_id,
+                                     "reviewer returned no output")
         except Exception as e:
+            # F6: a reviewer crash used to leave the task 'done' with a
+            # NULL verdict, indistinguishable from a reviewed done.
             print(f"⚠️  Reviewer failed: {e}")
+            _stamp_review_failed(db, task_id, f"{type(e).__name__}: {e}")
 
 
 # =====================================================================

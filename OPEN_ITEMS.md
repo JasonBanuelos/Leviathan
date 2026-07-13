@@ -28,13 +28,13 @@ that spawned it.
 
 ## Next (post-deploy, roughly in order)
 
-2a. **GROUNDING_AUDIT F2+F6 — artifact-checking reviewer** — the reviewer
-   is single-turn and toolless: it grades the worker's say-so, and a
-   reviewer crash leaves an unreviewed `done` unmarked. This is the
-   biggest remaining phantom-completion channel now that the goal tier is
-   gated (the done-gate's baseline rung counts these say-so dones).
-   Cheapest slice: mechanical artifact pre-check + REVIEW_FAILED stamping.
-   *(GROUNDING_AUDIT.md, 2026-07-10.)*
+2a. **GROUNDING_AUDIT F2 shape (b) — reviewer with read-only tools** —
+   the mechanical pre-check (shipped 2026-07-13) verifies that claimed
+   files EXIST, not that their content is what the worker says; shape (b)
+   gives the reviewer `run_bash_readonly` and requires verification of
+   one claimed artifact before `passed=true`. Shape (c), real test
+   execution, is thesis item 1's eval substrate. *(GROUNDING_AUDIT.md;
+   renumbered from the original 2a when its cheapest slice shipped.)*
 2c. **GROUNDING_AUDIT F4+F5+F7-F10 batch** — resolved_task_ids hoist +
    reason + scoping; supersession relatedness check; switch_project
    target validation; paused-dwell vital; fast-path task shape (includes
@@ -101,6 +101,12 @@ that spawned it.
 17. **Draft read/rewrite tools** — "refine the held report before
     morning" is impossible while the living draft is append-only.
     *(§55; pairs with #6.)*
+18a. **Rotate the Matrix bot password** — it sat hardcoded in watchdog.sh
+    from creation until 2026-07-13 and remains readable in git history
+    until rotated (Jason: "I'll probably change it later"). The move-out
+    is done; rotation makes it stick. One password change + .env edit.
+    *(2026-07-13 session; precedent: the 2026-04-18 history purge noted
+    in run_cognitive.sh.)*
 18. **Post-ARC compute substrate plan** — "theoretically no end state"
     (Jason, §58 addendum) but the entity lives on a lease that ends with
     the PhD. Candidate paths: employer compute (IP-assignment /
@@ -112,6 +118,20 @@ that spawned it.
 
 ## Done / killed log
 
+- 2026-07-13 — DONE: GROUNDING_AUDIT F2 (cheapest slice) + F6 (was item
+  2a) — every reviewer prompt now carries a mechanical artifact
+  pre-check (paths extracted from the worker's deliverables, statted at
+  review time: EXISTS with size+age / MISSING, URLs excluded, capped),
+  and a reviewer crash or empty response stamps
+  reviewer_verdict='REVIEW_FAILED: …' instead of leaving a NULL that
+  reads as reviewed. Both call sites (handler.execute_and_review,
+  run_cognitive._execute_existing_task). Shape (b) reviewer tools
+  carried as the new item 2a.
+- 2026-07-13 — DONE: Matrix credentials moved out of watchdog.sh — it
+  now sources $LEVIATHAN_DIR/.env (run_cognitive.sh pattern) and
+  degrades to a logged warning without it. Room-id also un-hardcoded
+  from matrix_file_test_complete.py and the env-config doc example. The
+  old password remains in git history → rotation is item 18a.
 - 2026-07-13 — DONE: GROUNDING_AUDIT F3 (was item 2b), cheapest shape —
   the CASUAL fast-path branch no longer swallows Jason's messages; it
   falls through to the full brainstormer, which owes idle_ack a

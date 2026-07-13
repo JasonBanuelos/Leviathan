@@ -39,7 +39,7 @@ This document specifies all environment variables required for the dual-agent (s
 | `MINI_MATRIX_HOMESERVER` | Required | `https://matrix.org` | Matrix homeserver URL | both |
 | `MINI_MATRIX_USERNAME` | Required | None | Matrix bot username | both |
 | `MINI_MATRIX_PASSWORD` | Required | None | Matrix bot password | both |
-| `MINI_MATRIX_ROOM_ID` | Required | None | Matrix room ID for notifications (e.g., `!vgpvLMuucBdKoYALBY:matrix.org`) | both |
+| `MINI_MATRIX_ROOM_ID` | Required | None | Matrix room ID for notifications (e.g., `!examplebotroomid:matrix.org`) | both |
 
 ### Directory Structure
 

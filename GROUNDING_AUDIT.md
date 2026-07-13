@@ -55,7 +55,7 @@ done-roots-with-incomplete-children are themselves a resurrection hazard.
 needs_human); warn logs; `failed_resolved`/`done` children don't block.
 Tested in test_grounding_fixes.py.
 
-### F2 (P0) — The reviewer grades say-so, not artifacts
+### F2 (P0, **shape (a) SHIPPED 2026-07-13**) — The reviewer grades say-so, not artifacts
 
 Both worker paths (handler.py `execute_and_review`, run_cognitive.py
 `_execute_existing_task`) run the reviewer as a **single-turn, toolless**
@@ -73,6 +73,10 @@ them, inject the existence results into the reviewer prompt; (b) give the
 reviewer `run_bash_readonly` and require verification of one claimed
 artifact before `passed=true`; (c) long-term, test execution — the honest
 SWE-bench eval substrate (thesis item 1) is this fix at benchmark scale.
+**Shape (a) shipped 2026-07-13** at both call sites (`artifact_precheck`
+in handler.py: EXISTS with size+age / MISSING per claimed path, URLs
+excluded, capped, with fail-the-review guidance); (b) is OPEN_ITEMS 2a,
+(c) unchanged. Tested in test_grounding_fixes.py.
 
 ### F3 (P0, **FIXED 2026-07-13, cheapest shape**) — CASUAL classification silently swallowed Jason's messages
 
@@ -131,7 +135,7 @@ threshold, else the new entry is stored WITHOUT silencing the old and a
 contradiction note is emitted (drift-flag-shaped, §1g plumbing); vitals
 counter for supersessions per pass.
 
-### F6 (P1) — Reviewer crash ⇒ task stays done, unreviewed, unmarked
+### F6 (P1, **FIXED 2026-07-13**) — Reviewer crash ⇒ task stayed done, unreviewed, unmarked
 
 Both call sites wrap the reviewer in try/except and swallow failures: an
 API blip during review leaves the task `done` on worker say-so with
@@ -139,7 +143,9 @@ API blip during review leaves the task `done` on worker say-so with
 done (Law 4). **Fix shape:** on reviewer exception, stamp
 `reviewer_verdict='REVIEW_FAILED: <err>'`; count it (VITALS per-tool error
 share); optionally hold the task in a pending-review status rather than
-done. One-line-ish at both sites.
+done. One-line-ish at both sites. **Fix shipped 2026-07-13:** both sites
+stamp on exception AND on an empty reviewer response; the VITALS counter
+waits on VITALS Part 1 (OPEN_ITEMS #9). Tested in test_grounding_fixes.py.
 
 ### F7 (P2) — `switch_project` doesn't validate its target
 

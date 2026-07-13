@@ -18,12 +18,15 @@
 #   bash watchdog.sh                      # Run interactively
 #   WATCHDOG_ONCE=1 bash watchdog.sh      # Single health check (for cron)
 #
-# Required env vars (same as cognitive pipeline):
+# Credentials come from $LEVIATHAN_DIR/.env (same file the pipeline uses;
+# sourced below) or the inherited environment — NEVER hardcoded here:
 #   MINI_DB_PATH              — path to cognitive_run.db
 #   MINI_MATRIX_HOMESERVER    — Matrix server URL
 #   MINI_MATRIX_USERNAME      — Matrix bot username
 #   MINI_MATRIX_PASSWORD      — Matrix bot password
 #   MINI_MATRIX_ROOM_ID       — Matrix room ID
+# Without them the watchdog still runs — Matrix notifications degrade to
+# a logged warning; DB-side alerts and restarts are unaffected.
 #
 # Optional env vars:
 #   WATCHDOG_INTERVAL         — seconds between checks (default: 120)
@@ -53,11 +56,6 @@ set -euo pipefail
 
 # ── Configuration ──────────────────────────────────────────────────────────
 
-export MINI_MATRIX_HOMESERVER="https://matrix.org"
-export MINI_MATRIX_USERNAME="likefromtheilluminatustrilogy"
-export MINI_MATRIX_PASSWORD="(U4iD5Tmj-J*yq4"
-export MINI_MATRIX_ROOM_ID="!vgpvLMuucBdKoYALBY:matrix.org"
-
 WATCHDOG_INTERVAL="${WATCHDOG_INTERVAL:-120}"
 CRASH_THRESHOLD="${WATCHDOG_CRASH_THRESHOLD:-3}"
 BOOT_GRACE="${WATCHDOG_BOOT_GRACE:-180}"
@@ -71,6 +69,23 @@ LEVIATHAN_DIR="${LEVIATHAN_DIR:-${SLURM_SUBMIT_DIR:-$HOME/leviathan_v2.3}}"
 STABLE_DIR="${LEVIATHAN_STABLE_DIR:-$HOME/leviathan_stable}"
 QUARANTINE_DIR="${LEVIATHAN_QUARANTINE_DIR:-$HOME/leviathan_quarantine}"
 SLURM_SCRIPT="${LEVIATHAN_SLURM_SCRIPT:-run_cognitive.sh}"
+
+# ── Credentials: sourced from .env, NEVER hardcoded ────────────────────────
+# Hardcoded Matrix credentials lived right here until 2026-07-13; they are
+# still in git history until the password is rotated (OPEN_ITEMS). The
+# watchdog reads the same gitignored .env the pipeline reads
+# (run_cognitive.sh pattern), and stays functional without it — Matrix
+# notifications degrade to a logged warning inside notify_matrix; DB
+# alerts, health checks, and restarts don't need credentials.
+if [[ -f "$LEVIATHAN_DIR/.env" ]]; then
+    set -a
+    # shellcheck disable=SC1091
+    source "$LEVIATHAN_DIR/.env"
+    set +a
+else
+    echo "[ctOS] ⚠️  No .env at $LEVIATHAN_DIR/.env — Matrix notifications will be unavailable" >&2
+fi
+
 DB_PATH="${MINI_DB_PATH:-$LEVIATHAN_DIR/data/cognitive_run.db}"
 
 # Internal state

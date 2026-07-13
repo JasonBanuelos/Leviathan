@@ -30,6 +30,103 @@ def safe_matrix_send_file(matrix, filepath: str, filename: str = None):
     except Exception as e:
         print(f"⚠️  Matrix send_file failed: {type(e).__name__}: {e}")
 
+
+# ── Reviewer grounding (GROUNDING audit F2+F6, cheapest slice) ──────────────
+# The reviewer is single-turn and toolless: it grades the worker's
+# deliverables TEXT, so rung 2 of the ground-truth ladder ("a done task
+# exists") was rung 4 (agent say-so) in costume — task_f567e586 already
+# faked checkmarks past it. artifact_precheck injects the one thing the
+# text can't assert on its own behalf: whether the files it names exist,
+# with size and age, checked against the filesystem AT REVIEW TIME.
+# _stamp_review_failed closes F6: a reviewer crash used to leave the task
+# 'done' with reviewer_verdict NULL — indistinguishable afterward from a
+# reviewed done (Law 4). Shapes (b)/(c) — a reviewer with read-only bash,
+# real test execution — remain future work (thesis item 1).
+
+# Path-like claims: either something with a directory separator in it, or a
+# bare filename with an alphabetic extension (v2.3 / "3.5x" don't match).
+_ARTIFACT_TOKEN_RE = re.compile(
+    r"(?<![\w/.-])"
+    r"(~?/?(?:[\w.-]+/)+[\w.-]+"      # has at least one slash
+    r"|[\w-]+\.[A-Za-z][A-Za-z0-9]{1,4})"  # bare file.ext
+    r"(?![\w/])"
+)
+
+
+def _humanize_age(seconds: float) -> str:
+    if seconds < 90:
+        return f"{int(seconds)}s ago"
+    if seconds < 5400:
+        return f"{int(seconds / 60)}m ago"
+    if seconds < 172800:
+        return f"{seconds / 3600:.1f}h ago"
+    return f"{int(seconds / 86400)}d ago"
+
+
+def artifact_precheck(deliverables: str, max_paths: int = 15) -> str:
+    """Mechanical existence check of every path-like claim in the worker's
+    deliverables. Returns a section to append to the reviewer prompt."""
+    header = ("\n\n## Artifact pre-check (mechanical — run against the "
+              "filesystem at review time, NOT the worker's claim)\n")
+    if not deliverables or not deliverables.strip():
+        return header + ("The worker provided no deliverables text. There "
+                         "is nothing verifiable here; do not pass on "
+                         "say-so.\n")
+
+    # URLs and MXC URIs are not filesystem claims — drop them before
+    # tokenizing so 'matrix.org/abc' doesn't get statted as a path.
+    text = re.sub(r"\w+://\S+", " ", deliverables)
+
+    seen = []
+    for m in _ARTIFACT_TOKEN_RE.finditer(text):
+        tok = m.group(1).rstrip(".,;:")
+        if len(tok) < 4 or tok in seen:
+            continue
+        seen.append(tok)
+        if len(seen) >= max_paths:
+            break
+
+    if not seen:
+        return header + ("No file paths detected in the deliverables text — "
+                         "nothing was mechanically verifiable. Weigh "
+                         "unverifiable claims accordingly.\n")
+
+    import os
+    import time as _time
+    lines = []
+    now = _time.time()
+    for tok in seen:
+        p = os.path.expanduser(tok)
+        try:
+            st = os.stat(p)
+        except OSError:
+            lines.append(f"- {tok}: MISSING")
+            continue
+        if os.path.isdir(p):
+            lines.append(f"- {tok}: EXISTS (directory)")
+        else:
+            lines.append(f"- {tok}: EXISTS — {st.st_size} bytes, "
+                         f"modified {_humanize_age(now - st.st_mtime)}")
+    return header + "\n".join(lines) + (
+        "\nA MISSING artifact that the deliverables claim was created is "
+        "grounds to fail the review. An artifact last modified long before "
+        "this task ran was not produced by it.\n"
+    )
+
+
+def _stamp_review_failed(db: MiniDatabase, task_id: str, err) -> None:
+    """Stamp a failed/absent review so it is never mistaken for a passed one.
+    The task keeps the worker's status; the verdict column records that no
+    review happened."""
+    try:
+        db.update_task_result(
+            task_id,
+            reviewer_verdict=f"REVIEW_FAILED: {str(err)[:300]}",
+        )
+        print(f"⚠️  Stamped REVIEW_FAILED on {task_id}")
+    except Exception as e2:
+        print(f"⚠️  Could not stamp REVIEW_FAILED on {task_id}: {e2}")
+
 def _compute_strategy_similarity(prompt_a: str, prompt_b: str) -> float:
     """Compute similarity ratio between two prompts using SequenceMatcher."""
     # Handle edge cases: empty prompts
@@ -829,13 +926,19 @@ def execute_and_review(
             success_criteria=output.success_criteria or "",
             worker_deliverables=worker_output.deliverables or "",
         )
-        
+        # F2: the toolless reviewer gets a mechanical existence check of
+        # every path the deliverables name — the part of the say-so that
+        # can actually be verified without tools.
+        reviewer_user_content += artifact_precheck(
+            worker_output.deliverables or ""
+        )
+
         try:
             reviewer_output, _ = reviewer_runner.run_single_turn(
                 user_content=reviewer_user_content,
                 response_format=ReviewerOutput,
             )
-            
+
             if reviewer_output:
                 try:
                     db.update_task_result(
@@ -846,7 +949,14 @@ def execute_and_review(
                         db.update_task_status(task_id, "failed")
                 except Exception as e:
                     print(f"⚠️  Failed to update reviewer verdict: {e}")
+            else:
+                # F6: no output is not a pass — mark the review absent.
+                _stamp_review_failed(db, task_id,
+                                     "reviewer returned no output")
         except Exception as e:
+            # F6: a reviewer crash used to leave the task 'done' with a
+            # NULL verdict, indistinguishable from a reviewed done.
             print(f"⚠️  Reviewer failed: {e}")
-    
+            _stamp_review_failed(db, task_id, f"{type(e).__name__}: {e}")
+
     return HandlerResult.CREATED_WORK

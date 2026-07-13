@@ -15,8 +15,11 @@ sys.path.insert(0, '/home/j23/leviathan_v2.3')
 
 from matrix_client import SimpleMatrixClient
 
-# Configuration
-ROOM_ID = '!vgpvLMuucBdKoYALBY:matrix.org'
+# Configuration — room comes from the environment like every other
+# Matrix parameter (set MINI_MATRIX_ROOM_ID or source .env first).
+ROOM_ID = os.environ.get("MINI_MATRIX_ROOM_ID", "")
+if not ROOM_ID:
+    sys.exit("MINI_MATRIX_ROOM_ID not set — source .env first")
 TEST_FILENAME = 'matrix_file_test.txt'
 POLL_DURATION = 300  # 5 minutes
 POLL_INTERVAL = 12   # seconds between polls
