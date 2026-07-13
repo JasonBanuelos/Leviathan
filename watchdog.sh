@@ -154,12 +154,31 @@ notify_matrix() {
 # Direct SQLite queries — no dependency on agent's db.py
 
 db_query() {
+    # NOTE: always "succeeds" — errors collapse into empty output. Fine for
+    # informational reads; NEVER use it for a query whose empty result
+    # triggers an actuator (use db_query_strict below). The .timeout makes
+    # sqlite wait out a write lock instead of failing instantly with
+    # SQLITE_BUSY — the pipeline writes to this DB constantly.
     local query="$1"
     if [[ ! -f "$DB_PATH" ]]; then
         echo ""
         return 1
     fi
-    sqlite3 -separator '|' "$DB_PATH" "$query" 2>/dev/null || echo ""
+    sqlite3 -separator '|' -cmd '.timeout 5000' "$DB_PATH" "$query" 2>/dev/null || echo ""
+}
+
+db_query_strict() {
+    # Like db_query, but fails loudly: non-zero exit when the query could not
+    # run (DB missing, locked past the busy timeout, corrupt), so callers can
+    # tell "no rows" (rc 0, empty output) from "couldn't ask" (rc != 0).
+    # db_query's error-collapse is how a transient SQLITE_BUSY read became
+    # "No heartbeat found" on a HEALTHY pipeline and a duplicate job got
+    # submitted alongside it (job 627308, 2026-07-13).
+    local query="$1"
+    if [[ ! -f "$DB_PATH" ]]; then
+        return 1
+    fi
+    sqlite3 -separator '|' -cmd '.timeout 5000' "$DB_PATH" "$query" 2>/dev/null
 }
 
 get_recent_errors() {
@@ -202,27 +221,37 @@ get_restart_loop_count() {
 
 check_heartbeat() {
     # Check if the cognitive pipeline heartbeat is fresh
-    # Returns: 0 if heartbeat is fresh, 1 if stale/missing, 2 if table doesnt exist
+    # Returns: 0 if heartbeat is fresh, 1 if stale/missing, 2 if table doesnt
+    # exist, 3 if the DB could not be queried (locked/busy). 3 is evidence
+    # about the DB, not the pipeline — it must never count as a crash: on
+    # 2026-07-13 a single failed read was scored as "no heartbeat" and a
+    # second pipeline (job 627308) was submitted next to a healthy one.
     local component="${1:-cognitive_pipeline}"
     local timeout="${2:-$WATCHDOG_HEARTBEAT_TIMEOUT}"
-    
+
     if [[ ! -f "$DB_PATH" ]]; then
         log_warn "  DB not found, cannot check heartbeat"
         return 2
     fi
-    
+
     # Check if heartbeat table exists
     local table_exists
-    table_exists=$(db_query "SELECT name FROM sqlite_master WHERE type='table' AND name='system_heartbeats';")
+    if ! table_exists=$(db_query_strict "SELECT name FROM sqlite_master WHERE type='table' AND name='system_heartbeats';"); then
+        log_warn "  Heartbeat query failed (DB locked/busy?) — indeterminate, not a verdict"
+        return 3
+    fi
     if [[ -z "$table_exists" ]]; then
         log "  Heartbeat table not found (backward compatibility mode)"
         return 2
     fi
-    
+
     # Get seconds since last heartbeat
     local last_beat_ts
-    last_beat_ts=$(db_query "SELECT strftime('%s', last_beat) FROM system_heartbeats WHERE id='"$component"';")
-    
+    if ! last_beat_ts=$(db_query_strict "SELECT strftime('%s', last_beat) FROM system_heartbeats WHERE id='"$component"';"); then
+        log_warn "  Heartbeat query failed (DB locked/busy?) — indeterminate, not a verdict"
+        return 3
+    fi
+
     if [[ -z "$last_beat_ts" ]]; then
         log_warn "  No heartbeat found for $component"
         return 1
@@ -269,7 +298,7 @@ notify_db() {
         # Escape single quotes by replacing each ' with two ''
         local escaped_content
         escaped_content=$(echo "$content" | sed "s/'/''/g")
-        sqlite3 "$DB_PATH" "INSERT INTO messages (sender, content) VALUES ('system', '[ctOS] ${escaped_content}');" 2>/dev/null || true
+        sqlite3 -cmd '.timeout 5000' "$DB_PATH" "INSERT INTO messages (sender, content) VALUES ('system', '[ctOS] ${escaped_content}');" 2>/dev/null || true
     fi
 }
 
@@ -278,7 +307,7 @@ write_watchdog_heartbeat() {
     # restart_watchdog tool reads this 'watchdog' row's age (via the DB) to
     # decide whether the promoter is down. Upserted once per pass.
     if [[ -f "$DB_PATH" ]]; then
-        sqlite3 "$DB_PATH" "INSERT INTO system_heartbeats (id, component, last_beat, metadata)
+        sqlite3 -cmd '.timeout 5000' "$DB_PATH" "INSERT INTO system_heartbeats (id, component, last_beat, metadata)
             VALUES ('watchdog', 'watchdog', CURRENT_TIMESTAMP, NULL)
             ON CONFLICT(id) DO UPDATE SET last_beat = CURRENT_TIMESTAMP;" 2>/dev/null || true
     fi
@@ -629,6 +658,54 @@ resubmit_pipeline() {
     fi
 }
 
+maybe_restart_pipeline() {
+    # Health check said "may need restart" (status 1). GUARD (2026-07-13,
+    # job 627308): never submit while a pipeline job is still present — a
+    # stale-heartbeat verdict with a live job means a hung pipeline or a
+    # wrong verdict upstream, and a blind sbatch here creates a SECOND
+    # pipeline fighting the first over one DB. The crash-threshold path
+    # (status 2) kills before it resubmits; this path only fills a
+    # genuinely empty slot.
+    local existing_job
+    existing_job=$(find_pipeline_job) || true
+    if [[ -n "$existing_job" ]]; then
+        log_warn "Pipeline job $existing_job still present — NOT resubmitting alongside it (crash count: $CONSECUTIVE_CRASHES/$CRASH_THRESHOLD)"
+        return 0
+    fi
+
+    log "Attempting to restart pipeline..."
+
+    # Validate code before restarting
+    local code_ok=true
+    local f
+    for f in "$LEVIATHAN_DIR"/*.py; do
+        if ! python3 -c "import py_compile; py_compile.compile('$f', doraise=True)" 2>/dev/null; then
+            log_crit "Syntax error in $(basename "$f") — cannot restart with broken code"
+            code_ok=false
+            break
+        fi
+    done
+
+    if $code_ok; then
+        resubmit_pipeline || {
+            log_crit "Failed to resubmit pipeline"
+            notify_matrix "⚠️ [ctOS] Pipeline is down and resubmit failed. Manual intervention may be needed."
+            notify_db "⚠️ Pipeline is down and resubmit failed. Manual intervention may be needed."
+        }
+    else
+        CONSECUTIVE_CRASHES=$((CONSECUTIVE_CRASHES + 1))
+        if [[ $CONSECUTIVE_CRASHES -ge $CRASH_THRESHOLD ]]; then
+            rollback_to_stable "Code syntax errors detected after crash (crash #$CONSECUTIVE_CRASHES)"
+            CONSECUTIVE_CRASHES=0
+            sleep 10
+            resubmit_pipeline
+        else
+            notify_matrix "⚠️ [ctOS] Pipeline has broken code but hasn't hit crash threshold yet ($CONSECUTIVE_CRASHES/$CRASH_THRESHOLD)"
+            notify_db "⚠️ Pipeline has broken code but hasn't hit crash threshold yet ($CONSECUTIVE_CRASHES/$CRASH_THRESHOLD)"
+        fi
+    fi
+}
+
 # ── Health Check ───────────────────────────────────────────────────────────
 # "Everything is under control." — Blume Corporation
 #
@@ -721,6 +798,11 @@ health_check() {
     elif [[ $heartbeat_status -eq 2 ]]; then
         # Heartbeat table doesnt exist - fall back to old method
         log "  Heartbeat table not available - using legacy detection"
+    elif [[ $heartbeat_status -eq 3 ]]; then
+        # DB couldn't be queried this pass (locked/busy). A failed READ is
+        # not evidence the pipeline is down — do not touch the crash
+        # counter; the next pass (WATCHDOG_INTERVAL away) re-checks.
+        log_warn "  Heartbeat indeterminate this pass — no verdict, will re-check"
     fi
 
     # ── Check 2: Is the pipeline responsive? ──
@@ -825,37 +907,9 @@ main() {
                 # Healthy — nothing to do
                 ;;
             1)
-                # Not running — try to restart
-                log "Attempting to restart pipeline..."
-
-                # Validate code before restarting
-                local code_ok=true
-                for f in "$LEVIATHAN_DIR"/*.py; do
-                    if ! python3 -c "import py_compile; py_compile.compile('$f', doraise=True)" 2>/dev/null; then
-                        log_crit "Syntax error in $(basename "$f") — cannot restart with broken code"
-                        code_ok=false
-                        break
-                    fi
-                done
-
-                if $code_ok; then
-                    resubmit_pipeline || {
-                        log_crit "Failed to resubmit pipeline"
-                        notify_matrix "⚠️ [ctOS] Pipeline is down and resubmit failed. Manual intervention may be needed."
-                        notify_db "⚠️ Pipeline is down and resubmit failed. Manual intervention may be needed."
-                    }
-                else
-                    CONSECUTIVE_CRASHES=$((CONSECUTIVE_CRASHES + 1))
-                    if [[ $CONSECUTIVE_CRASHES -ge $CRASH_THRESHOLD ]]; then
-                        rollback_to_stable "Code syntax errors detected after crash (crash #$CONSECUTIVE_CRASHES)"
-                        CONSECUTIVE_CRASHES=0
-                        sleep 10
-                        resubmit_pipeline
-                    else
-                        notify_matrix "⚠️ [ctOS] Pipeline has broken code but hasn't hit crash threshold yet ($CONSECUTIVE_CRASHES/$CRASH_THRESHOLD)"
-                        notify_db "⚠️ Pipeline has broken code but hasn't hit crash threshold yet ($CONSECUTIVE_CRASHES/$CRASH_THRESHOLD)"
-                    fi
-                fi
+                # Not running (or heartbeat stale) — restart only if the
+                # slot is genuinely empty; see maybe_restart_pipeline.
+                maybe_restart_pipeline
                 ;;
             2)
                 # Crash loop — rollback and restart
@@ -886,5 +940,9 @@ main() {
 }
 
 # ── Entry Point ────────────────────────────────────────────────────────────
+# WATCHDOG_NO_MAIN=1 lets the offline test suite source the functions above
+# without starting the monitor loop (test_watchdog_heartbeat.py).
 
-main "$@"
+if [[ "${WATCHDOG_NO_MAIN:-0}" != "1" ]]; then
+    main "$@"
+fi

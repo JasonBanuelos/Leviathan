@@ -14,9 +14,15 @@ evidence) and lands in result_summary where post-mortems will find it.
 
 Report-only by default. Nothing is modified without --apply.
 
+A task with open children is refused by default (retiring the parent
+would strand them under a resolved root — the §54 resurrection shape).
+--include-children retires the whole open subtree with it, each child
+carrying the shared reason plus its lineage.
+
 Usage:
   python3 retire_task.py task_c9aa7054 --reason "empty task shell" # dry-run
   python3 retire_task.py task_c9aa7054 --reason "empty task shell" --apply
+  python3 retire_task.py task_6ca4083a --reason "..." --include-children --apply
   python3 retire_task.py <task_id> --db data/cognitive_run.db --reason ... --apply
 """
 import argparse
@@ -25,6 +31,29 @@ import sys
 from db import MiniDatabase
 
 TERMINAL_STATUSES = ("done", "failed_resolved")
+
+
+def open_descendants(db: MiniDatabase, task_id: str) -> list[dict]:
+    """All non-terminal descendants of task_id, parents before children."""
+    found = []
+    frontier = [task_id]
+    seen = {task_id}
+    with db._get_connection() as conn:
+        while frontier:
+            placeholders = ",".join("?" * len(frontier))
+            rows = [dict(r) for r in conn.execute(
+                f"SELECT * FROM tasks WHERE parent_id IN ({placeholders})",
+                frontier,
+            ).fetchall()]
+            frontier = []
+            for r in rows:
+                if r["id"] in seen:
+                    continue  # defensive: a parent_id cycle would loop forever
+                seen.add(r["id"])
+                frontier.append(r["id"])
+                if r["status"] not in TERMINAL_STATUSES:
+                    found.append(r)
+    return found
 
 
 def main() -> int:
@@ -36,6 +65,10 @@ def main() -> int:
                     help="why this task is being retired — recorded in "
                          "result_summary; 'failed_resolved' silences every "
                          "incompleteness sensor, so the reason is not optional")
+    ap.add_argument("--include-children", action="store_true",
+                    help="also retire every OPEN descendant (default: refuse "
+                         "when open children exist, so they aren't silently "
+                         "stranded under a retired parent)")
     ap.add_argument("--apply", action="store_true",
                     help="actually perform the write (dry-run without it)")
     args = ap.parse_args()
@@ -64,22 +97,45 @@ def main() -> int:
     if t["status"] in TERMINAL_STATUSES:
         print(f"  (already '{t['status']}' — nothing to retire)")
         return 0
-    if open_children:
+
+    to_retire_first = []
+    if args.include_children:
+        to_retire_first = open_descendants(db, t["id"])
+        for d in to_retire_first:
+            print(f"  ↳ open descendant {d['id']} [{d['status']}]: "
+                  f"{(d.get('goal') or '')[:100]!r}")
+    elif open_children:
         # Retiring a parent doesn't orphan rows, but it DOES strand open
         # children under a resolved parent — the §54 resurrection shape.
-        # Retire (or finish) the children first.
+        # Retire (or finish) the children first, or pass --include-children
+        # to take the whole open subtree honestly.
         print(f"❌ refusing: {len(open_children)} open child task(s) would be "
-              f"stranded under a retired parent — resolve them first: "
+              f"stranded under a retired parent — resolve them first or "
+              f"re-run with --include-children: "
               f"{', '.join(c['id'] for c in open_children)}")
         return 1
 
     if not args.apply:
+        extra = (f" plus {len(to_retire_first)} open descendant(s) listed above"
+                 if to_retire_first else "")
         print(f"DRY-RUN: would set status='failed_resolved' with "
-              f"result_summary='[RETIRED] {args.reason}' "
+              f"result_summary='[RETIRED] {args.reason}'{extra} "
               f"(re-run with --apply to write)")
         return 0
 
     # Same two writes the stale-leaf gate's retire_task action makes.
+    # Descendants go first (deepest state change last at the root), each
+    # carrying its lineage so a post-mortem can tell subtree retirements
+    # from individually-judged ones.
+    for d in to_retire_first:
+        db.update_task_status(d["id"], "failed_resolved")
+        db.update_task_result(
+            d["id"],
+            result_summary=f"[RETIRED] {args.reason} "
+                           f"(retired with parent {t['id']})",
+        )
+        print(f"✅ {d['id']} status='{d['status']}' -> 'failed_resolved' "
+              f"(with parent {t['id']})")
     db.update_task_status(t["id"], "failed_resolved")
     db.update_task_result(
         t["id"],

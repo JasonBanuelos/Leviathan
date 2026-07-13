@@ -88,8 +88,6 @@ that spawned it.
     is figure-1 case-study data ("the bug is the thesis") but lives only
     where it was uploaded from. Cheap: commit it or push to the Drive leg
     once #3 exists. *(§57 career frame; not in any open list until now.)*
-13. **`which search_web` on ARC** — one command, still unverified since
-    §55. Folded into the runbook Phase 1; strike when checked.
 14. **GLM 5.2 cross-family experiments** — most interesting as
     adversarial/fresh-eyes pressure, not a brainstormer swap. Hold until
     the churn fixes have soaked. *(§55.)*
@@ -132,10 +130,29 @@ that spawned it.
   presented no device_id so every boot minted a NEW device with a fresh
   store. Device_id now persisted to matrix_store/credentials.json and
   presented at login; load_store() called synchronously; failures loud.
-- 2026-07-13 — DONE (executes at deploy): retire task_c9aa7054, the
-  empty task shell a structural cycle already tried to clean up — new
-  retire_task.py (dry-run default, --apply; failed_resolved +
-  [RETIRED] reason per Law 4) + RELAUNCH_RUNBOOK.md Phase 1 step 7b.
+- 2026-07-13 — DONE: retire task_c9aa7054, the empty task shell a
+  structural cycle already tried to clean up — new retire_task.py
+  (dry-run default, --apply; failed_resolved + [RETIRED] reason per
+  Law 4). Jason ran it on the live DB same day. task_6ca4083a refused
+  (3 open children) → --include-children added; neutralizing the audit
+  roots is now runbook Phase 1 step 8.
+- 2026-07-13 — DONE: watchdog false-restart fix — a transient
+  SQLITE_BUSY on the heartbeat read was scored as "No heartbeat found"
+  (crash #1) and the status-1 path blind-submitted a SECOND pipeline
+  (job 627308) next to a healthy one. Now: busy-timeout on every
+  watchdog sqlite3 call, db_query_strict separates "no rows" from
+  "couldn't ask" (locked DB = indeterminate, never a crash verdict),
+  and maybe_restart_pipeline refuses to sbatch while any pipeline job
+  is present (the crash-threshold path still kills before resubmitting
+  a genuine hang). test_watchdog_heartbeat.py 13/13.
+- 2026-07-13 — DONE: `which search_web` on ARC (was item 13) —
+  `~/bin/search_web` exists; verified by Jason.
+- 2026-07-13 — DONE: runbook restructured — deploy branch named once at
+  the top (the 07-10 version hardcoded the previous branch in Phase 0),
+  every-deploy core split from one-time backlog, completed one-time
+  items moved to a log, the availability-override sqlite command fixed
+  (undefined $DB was opening a bare CLI), watchdog-from-this-branch
+  note added.
 - 2026-07-10 — DONE: pause-hint in refusal branch + pause_goal actuator
   (§57 item 2; the hint's verb now exists as a tool).
 - 2026-07-10 — DONE: GROUNDING Part 3 minimal core — Nth refused close

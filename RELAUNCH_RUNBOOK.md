@@ -1,35 +1,43 @@
-# Relaunch Runbook — branch claude/leviathan-v2-3-next-steps-v065do
+# Relaunch Runbook
 
-*2026-07-10. Supersedes the 2026-07-03 runbook (branch
-claude/leviathan-fable5-review-qnbbad). Adds the GROUNDING done-gate deploy
-ramp (§57/§58), the retroactive done-sweep, the worker write guard, and the
-stale-leaf dispatch gate. ~1 hour active, then glances.*
+**Current deploy branch: `claude/leviathan-v2-3-fixes-ha8gsz`** — update
+this one line when a new branch becomes the deploy target; every step
+below says "the deploy branch" and means this.
 
-## Phase 0 — Prep (before anything opens the DB)
+*Restructured 2026-07-13 (was: branch-v065do runbook, 2026-07-10, which
+this supersedes — that branch's commits are fully contained in the
+current one). Split into the EVERY-DEPLOY core and the ONE-TIME backlog,
+because the two had grown together: half of old Phase 0/1 was
+this-deploy-only work that read as a permanent checklist. Completed
+one-time items move to the log at the bottom instead of being re-run.*
+
+## Phase 0 — Every deploy (before anything opens the DB)
 
 1. `squeue -u j23` — scancel any lingering cognitive/watchdog job
-   (especially the watchdog: it would resubmit OLD code).
-2. In the live checkout: `git fetch origin claude/leviathan-v2-3-next-steps-v065do
-   && git checkout claude/leviathan-v2-3-next-steps-v065do && git pull`
-3. Pre-deploy snapshot BEFORE any script opens the DB (migrations fire on
-   open): `cp data/cognitive_run.db data/cognitive_run.db.pre-gate.$(date +%s)`
+   (especially the watchdog: it would resubmit OLD code — and it now
+   also refuses to double a live pipeline, so a stale one just sits).
+2. In the live checkout, pull the deploy branch (named at the top of
+   this file):
+       git fetch origin <deploy-branch> && git checkout <deploy-branch> && git pull
+3. Pre-deploy snapshot BEFORE any script opens the DB (migrations fire
+   on open): `cp data/cognitive_run.db data/cognitive_run.db.pre.$(date +%s)`
 4. Leave `~/leviathan_stable` as-is (rollback target = last-known-boots).
    Refresh it only after ~48h clean running.
-5. **Gate ramp, first boot = warn.** In `.env`:
-       LEVIATHAN_DONE_GATE=warn
-   One knob moves both gates — the goal-creation gate defaults to the
-   done-gate's mode. (The worker write guard has its own knob,
-   LEVIATHAN_WRITE_GUARD, and ships enforce-by-default deliberately: its
-   block shapes are narrow, incident-derived, and were false-positive-free
-   in tests; loosen to warn only if it bites something legitimate.)
+5. Check the gate knobs in `.env` are where you want them for THIS boot
+   (see Phase 3 for the warn→enforce ramp; once enforce has stuck, this
+   step is a glance).
 6. Host sanity: `python3 -c "import run_cognitive"` then
    `python3 test_done_gate.py && python3 test_grounding_fixes.py &&
    python3 test_write_guard.py && python3 test_stale_leaf_gate.py &&
    python3 test_deliberation.py && python3 test_locutus.py &&
-   python3 test_rate_limiter.py && python3 test_matrix_device_persistence.py`
+   python3 test_rate_limiter.py && python3 test_matrix_device_persistence.py &&
+   python3 test_watchdog_heartbeat.py`
    Any failure here: stop and fix before booting.
 
-## Phase 1 — DB hygiene (NEW this deploy)
+## Phase 1 — One-time items for THIS deploy
+
+*(Strike items into the log below as they're done; don't re-run them
+next deploy.)*
 
 7. **Retroactive done-sweep** — the gate only guards future closes; this
    finds the past ones:
@@ -41,77 +49,71 @@ stale-leaf dispatch gate. ~1 hour active, then glances.*
    Repeat per part-goal the report flags (same command, same --to paused).
    Any OTHER ungrounded done goal: judge per §54's rule — leave what was
    legitimately done elsewhere, reset what is phantom.
-7b. **Retire task_c9aa7054** — an empty task shell (no worker_prompt, no
-   content) that a structural cycle already tried and failed to clean up;
-   the structural tools can't reach it, so it's retired at deploy:
-       python3 retire_task.py task_c9aa7054 --reason "empty task shell; a structural cycle already tried to clean it up"
-   Eyeball the dry-run output (status, children), then re-run with
-   `--apply`. If the dry-run shows the row is NOT an empty shell (goal or
-   worker_prompt populated), stop and judge per §54's rule instead.
-8. **§55 leftovers (carried, never struck):**
-   - verify BOTH audit roots are neutralized (task_6ca4083a,
-     task_248d82f4): done-root + pending F9-F13 children + P2 FIFO =
-     the §54 resurrection shape. Pause roots or failed_resolve stale
-     leaves per the §54 judgment rule. (The new stale-leaf gate also
-     catches these at dispatch now — defense in depth, not a reason
-     to skip.)
-   - `which search_web` — confirm whether the CLI wrappers actually
-     exist on ARC (still unverified since §55).
-   - confirm no availability override is stuck (it self-expires 9am):
-     `sqlite3 $DB "SELECT * FROM system_state WHERE key LIKE '%avail%';"`
-9. Seeds if not yet applied on this DB:
-   `python3 seed_self_knowledge_v2.py` (dry-run, eyeball) then `--apply`.
+8. **Neutralize the remaining §55 audit root(s)** — task_6ca4083a was
+   refused by retire_task.py (3 open children: task_78b4fbbb,
+   task_4061c079, task_dbcada76); task_248d82f4 unchecked. Judge per
+   §54's rule first: if the F9-F13 children are still WORTH DOING, pause
+   the root instead of retiring; if the audit work is superseded, take
+   the whole open subtree honestly:
+       python3 retire_task.py task_6ca4083a --reason "<why>" --include-children
+   (dry-run first — it lists every open descendant — then --apply).
+   Same treatment for task_248d82f4 if it shows the done-root +
+   open-children shape.
+9. **Availability-override check** — the old command left `$DB` undefined
+   and just opened the sqlite CLI. Run it with the real path, from the
+   checkout:
+       sqlite3 data/cognitive_run.db "SELECT * FROM system_state WHERE key LIKE '%avail%';"
+   Empty output = no stuck override (it self-expires 9am anyway).
 
-## Phase 2 — Boot
+## Phase 2 — Boot (every deploy)
 
 10. Foreground smoke — export .env into the shell first (run_cognitive.py
     does NOT read .env itself):
         set -a; source .env; set +a
         python3 run_cognitive.py
-    Watch for: migration lines (done_refusal_count on goals,
-    dispatch_confirmed_at on tasks), Matrix connect WITHOUT olm noise,
+    Watch for: migration lines, Matrix connect showing
+    `(device: ... (reused))` — a `(NEW device)` on anything but the very
+    first boot after the matrix fix means device persistence is broken —
     startup ping, boot structural drain. Clean -> Ctrl-C.
 11. `sbatch run_cognitive.sh`; `tail -f logs/cognitive-<jobid>.log`.
-12. First-hour health checklist (adds the gate watch):
-    - `[DONE_GATE:warn]` lines — each one is a close the gate WOULD have
-      refused. Expect a burst from structural cycles touching legacy
-      goals; read each: false positives (work legitimately done
-      elsewhere) argue for evidence attachment or leaving warn longer;
-      true phantoms argue for the flip.
-    - `[CREATION_GATE:warn]` lines — set_goal calls without
-      kind/done_condition; the prompt should be steering these to near
-      zero within a few cycles.
-    - `[WRITE_GUARD]` blocks — should be ZERO in normal operation; any
-      hit is either an incident prevented or a false positive to review.
-    - 🕰️ stale-leaf lines — leaves held at the gate + at most one
-      confirmation cycle per 6h per unchanged set.
+12. First-hour health checklist:
+    - `[DONE_GATE:warn]` lines (while warn) — each is a close the gate
+      WOULD have refused; read each one.
+    - `[CREATION_GATE:warn]` lines — should trend to zero within cycles.
+    - `[WRITE_GUARD]` blocks — should be ZERO; any hit is an incident
+      prevented or a false positive to review.
+    - 🕰️ stale-leaf lines — held leaves + at most one confirmation cycle
+      per 6h per unchanged set.
     - The §53 list still applies: [RateLimit] in_flight <= 10, no 429s,
       no "Section not found", [RetrievalPath] noted for Opus.
 13. Within the first hour: `python3 verify_backup.py` (restore drill).
 14. Only when healthy: `sbatch watchdog.sh`. NEVER earlier (crash-loop).
+    The watchdog must be running from THIS branch's checkout — the
+    2026-07-13 duplicate-job fix (busy-timeout + resubmit guard) lives
+    in watchdog.sh itself.
 
-## Phase 3 — Flip to enforce
+## Phase 3 — Gate ramp (until enforce has stuck)
 
-15. After ~24h of warn with the `[DONE_GATE:warn]` stream read and
-    understood (false-positive shapes resolved, not just quiet): set
-    `LEVIATHAN_DONE_GATE=enforce` in .env (or simply remove the line —
-    enforce is the default) and restart via the normal restart path.
-    Env vars are read at process start; a hot prompt reload does NOT
-    flip the gate.
+15. First boot(s) run `LEVIATHAN_DONE_GATE=warn`. After ~24h of warn with
+    the `[DONE_GATE:warn]` stream read and understood (false-positive
+    shapes resolved, not just quiet): set `LEVIATHAN_DONE_GATE=enforce`
+    in .env (or remove the line — enforce is the default) and restart via
+    the normal restart path. Env vars are read at process start; a hot
+    prompt reload does NOT flip the gate. One knob moves both gates (the
+    goal-creation gate defaults to the done-gate's mode).
 16. Post-flip watch: the first `⛔ [DONE_GATE] refused` on a live goal,
     then — after a second refusal on the same goal — the
     `🧭 refused-close post-mortem` deliberation opening, and the
-    idle-slot deliberation lane advancing it. That chain is the §57
-    zombie-goal exit lane working. If refusals accumulate WITHOUT
-    deliberations opening, that is a bug — capture the log.
+    idle-slot deliberation lane advancing it. If refusals accumulate
+    WITHOUT deliberations opening, that is a bug — capture the log.
 
 ## Follow-up glances (5 min each)
 
-Next morning:
+Next morning (from the checkout):
 
-    sqlite3 $DB "SELECT cycle_type, COUNT(*) FROM cycle_summary GROUP BY cycle_type;"
-    sqlite3 $DB "SELECT id, title, status FROM deliberations ORDER BY created_at DESC LIMIT 10;"
-    sqlite3 $DB "SELECT id, done_refusal_count FROM goals WHERE done_refusal_count > 0;"
+    sqlite3 data/cognitive_run.db "SELECT cycle_type, COUNT(*) FROM cycle_summary GROUP BY cycle_type;"
+    sqlite3 data/cognitive_run.db "SELECT id, title, status FROM deliberations ORDER BY created_at DESC LIMIT 10;"
+    sqlite3 data/cognitive_run.db "SELECT id, done_refusal_count FROM goals WHERE done_refusal_count > 0;"
     python3 sweep_ungrounded_done.py    # should trend toward clean
 
 Good signal: 'stale_leaf_review' cycles present only when stale leaves
@@ -130,9 +132,21 @@ worst case today; the automated leg is still unbuilt (OPEN_ITEMS #3).
 
 - A crash alert = the safety net working. Capture the log first.
 - Rollback path: watchdog -> ~/leviathan_stable (deliberately NOT yet
-  refreshed) + the pre-gate DB snapshot from step 3.
+  refreshed) + the pre-deploy DB snapshot from step 3.
 - Gate-specific rollback: `LEVIATHAN_DONE_GATE=off` +
   `LEVIATHAN_WRITE_GUARD=off` in .env and restart — the gates are
   knobs precisely so a bad interaction never requires a code rollback.
 - Don't hotfix the live checkout by hand; note findings, fix on a branch,
   redeploy. §46's lesson stands.
+
+## Completed one-time items (log — don't re-run)
+
+- 2026-07-13 — task_c9aa7054 retired via retire_task.py (empty task
+  shell; was step 7b of the 07-10 runbook). Run by Jason on the live DB.
+- 2026-07-13 — `which search_web` verified on ARC: `~/bin/search_web`
+  exists (open since §55).
+- 2026-07-13 — seed_self_knowledge_v2.py already run and applied on the
+  live DB (was step 9 of the 07-10 runbook).
+- 2026-07-10 — audit-root check task_6ca4083a: CONFIRMED still in the
+  done-root + open-children shape (3 open children). Neutralization is
+  Phase 1 step 8 above.
