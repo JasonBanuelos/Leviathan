@@ -26,7 +26,7 @@ stale-leaf dispatch gate. ~1 hour active, then glances.*
    `python3 test_done_gate.py && python3 test_grounding_fixes.py &&
    python3 test_write_guard.py && python3 test_stale_leaf_gate.py &&
    python3 test_deliberation.py && python3 test_locutus.py &&
-   python3 test_rate_limiter.py`
+   python3 test_rate_limiter.py && python3 test_matrix_device_persistence.py`
    Any failure here: stop and fix before booting.
 
 ## Phase 1 — DB hygiene (NEW this deploy)
@@ -41,6 +41,13 @@ stale-leaf dispatch gate. ~1 hour active, then glances.*
    Repeat per part-goal the report flags (same command, same --to paused).
    Any OTHER ungrounded done goal: judge per §54's rule — leave what was
    legitimately done elsewhere, reset what is phantom.
+7b. **Retire task_c9aa7054** — an empty task shell (no worker_prompt, no
+   content) that a structural cycle already tried and failed to clean up;
+   the structural tools can't reach it, so it's retired at deploy:
+       python3 retire_task.py task_c9aa7054 --reason "empty task shell; a structural cycle already tried to clean it up"
+   Eyeball the dry-run output (status, children), then re-run with
+   `--apply`. If the dry-run shows the row is NOT an empty shell (goal or
+   worker_prompt populated), stop and judge per §54's rule instead.
 8. **§55 leftovers (carried, never struck):**
    - verify BOTH audit roots are neutralized (task_6ca4083a,
      task_248d82f4): done-root + pending F9-F13 children + P2 FIFO =

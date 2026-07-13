@@ -186,13 +186,16 @@ Classification:"""
     
     # Route based on classification
     if "CASUAL" in classification:
-        # Mark messages as read and return NO_ACTION
-        for msg in unread_messages:
-            try:
-                db.mark_message_read(msg["id"])
-            except:
-                pass
-        return HandlerResult.NO_ACTION
+        # GROUNDING_AUDIT F3: this branch used to swallow the batch — mark
+        # everything read, return NO_ACTION, no reply, nothing reaches the
+        # mind (Law 3: the sensor silenced with the goal unachieved; the
+        # §57 daily channel severed at the front door; a short needs_human
+        # approval eaten). CASUAL now ROUTES: fall through to the full
+        # brainstormer, which sees the batch under "New messages from
+        # Jason" and owes idle_ack a conversational_reply. The fast-path
+        # keeps its win on CLEAR_TASK/COMPLEX; a greeting costs one full
+        # cycle, which is the price of never going silent on Jason.
+        return None
     
     elif "CLEAR_TASK" in classification and root_task:
         # Create a worker_prompt task directly
@@ -215,14 +218,11 @@ If you need clarification, use matrix_send to ask Jason."""
                 success_criteria="Task completed successfully or Jason confirms satisfaction"
             )
             db.update_task_status(task_id, "pending")
-            
-            # Mark messages as read
-            for msg in unread_messages:
-                try:
-                    db.mark_message_read(msg["id"])
-                except:
-                    pass
-            
+
+            # No mark-read here: get_unread_messages() already flipped
+            # read=1 at fetch. (The loop this replaces called
+            # db.mark_message_read, a method that has never existed — the
+            # AttributeError vanished into a bare except.)
             print(f"✅ Fast-path created task: {task_goal[:60]}")
             return HandlerResult.CREATED_WORK
         except Exception as e:
@@ -243,14 +243,8 @@ If you need clarification, use matrix_send to ask Jason."""
                 context_blob="This task requires decomposition into sub-tasks."
             )
             db.update_task_status(task_id, "pending")
-            
-            # Mark messages as read
-            for msg in unread_messages:
-                try:
-                    db.mark_message_read(msg["id"])
-                except:
-                    pass
-            
+
+            # No mark-read here either — see the CLEAR_TASK note above.
             print(f"✅ Fast-path created decomposition task: {task_goal[:60]}")
             return HandlerResult.CREATED_WORK
         except Exception as e:
@@ -1212,10 +1206,12 @@ def _run_brainstormer_cycle(
         HandlerResult or None if brainstormer failed (non-structural).
         For structural cycles, returns None — handler dispatch is
         skipped (the existing modes assume a project root; structural
-        output handling lands with piece 1's prompt addendum).
+        output handling lands with piece 1's prompt addendum), with one
+        exception: a terminal mode='mark_goal_done' is routed through
+        the gated close (see below) rather than silently dropped.
     """
     from agents import HandlerResult
-    from handler import handle_brainstormer_output
+    from handler import handle_brainstormer_output, _handle_mark_goal_done
 
     # Mark the cycle start so get_current_time can report live cycle-elapsed
     # (spec §4 Layer 3). Module global; cycles are serial in this process.
@@ -1807,7 +1803,32 @@ def _run_brainstormer_cycle(
     # set_decomposition_status, mark_goal_done); the decide-mode output
     # carries only the terminal_status signal, which the finally block
     # above already mapped to release_decomposition's final_status.
+    #
+    # One exception: terminal mode='mark_goal_done'. The model can (and
+    # does) end a structural cycle with the decide-phase close instead of
+    # the mid-cycle tool; dropping it here made a phantom actuator of the
+    # F4 class — the goal never closed, no gate ran, the claim released
+    # 'satisfied', and the model believed it had acted. Route it through
+    # the same gated close every other path uses, loudly.
     if claim_goal_id is not None:
+        if bs_output.mode == "mark_goal_done":
+            if bs_output.mark_goal_id:
+                print(f"🧠 Structural cycle ended with terminal "
+                      f"mode=mark_goal_done({bs_output.mark_goal_id}) — "
+                      f"routing it through the done-gate instead of "
+                      f"dropping it.")
+                try:
+                    _handle_mark_goal_done(
+                        bs_output, db, matrix, worker_runner,
+                        reviewer_runner, loader, None,
+                    )
+                except Exception as e:
+                    print(f"⚠️  Gated close from structural terminal "
+                          f"failed: {type(e).__name__}: {e}")
+            else:
+                print("⚠️  Structural cycle ended with terminal "
+                      "mode=mark_goal_done but no mark_goal_id — "
+                      "nothing was closed.")
         return None
 
     # Dump per-step reasoning traces to log so K2.6's internal

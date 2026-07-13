@@ -14,6 +14,7 @@ Encryption keys are stored persistently in matrix_store/ directory.
 """
 
 import os
+import json
 import mimetypes
 import time
 import asyncio
@@ -115,6 +116,7 @@ class SimpleMatrixClient:
 
         # Ensure store directory exists
         self.store_path.mkdir(parents=True, exist_ok=True)
+        self._credentials_path = self.store_path / "credentials.json"
 
         # Persistent event loop — created once, reused for all async calls.
         # asyncio.run() creates and destroys a loop each time, which kills
@@ -125,30 +127,89 @@ class SimpleMatrixClient:
         """Run an async coroutine on the persistent event loop."""
         return self._loop.run_until_complete(coro)
 
+    # --- Device persistence ------------------------------------------------
+    # nio keys its encryption store by (user_id, device_id). A password login
+    # that presents no device_id makes the homeserver mint a NEW device every
+    # boot — new store file, new olm account, new device keys — so encryption
+    # state never actually persisted and Jason's client saw an endless parade
+    # of unverified devices. Persist the device_id after the first login and
+    # present it on every later one: the server re-attaches the session to
+    # the same device, and nio's login handler loads the existing store.
+    # (The old code also `await`ed load_store(), which is a plain sync method
+    # in nio — `await None` raised TypeError into the except branch, so the
+    # "no existing encryption store" line printed on every single boot.)
+
+    @staticmethod
+    def _localpart(user: str) -> str:
+        return user.split(":")[0].lstrip("@")
+
+    def _load_saved_device_id(self) -> Optional[str]:
+        """Return the persisted device_id for this account, if any."""
+        try:
+            with open(self._credentials_path) as f:
+                creds = json.load(f)
+        except FileNotFoundError:
+            return None
+        except Exception as e:
+            print(f"⚠️  Unreadable {self._credentials_path}: {e}")
+            return None
+        if not creds.get("device_id") or not creds.get("user_id"):
+            return None
+        # Ignore a device minted for a different account (env change).
+        if self._localpart(creds["user_id"]) != self._localpart(self.username):
+            print(f"ℹ️  Saved device belongs to {creds['user_id']}, not "
+                  f"{self.username} — ignoring it.")
+            return None
+        return creds["device_id"]
+
+    def _save_credentials(self) -> None:
+        """Persist (user_id, device_id) so the next boot reuses the device."""
+        try:
+            tmp = self._credentials_path.with_suffix(".tmp")
+            with open(tmp, "w") as f:
+                json.dump({"user_id": self._user_id,
+                           "device_id": self._device_id}, f)
+            os.chmod(tmp, 0o600)
+            tmp.replace(self._credentials_path)
+        except Exception as e:
+            print(f"⚠️  Could not persist device credentials: {e}")
+
     async def _login_async(self) -> bool:
         """Async login with encryption setup."""
+        saved_device_id = self._load_saved_device_id()
         self._client = AsyncClient(
             homeserver=self.homeserver,
             user=self.username,
+            device_id=saved_device_id or "",
             store_path=str(self.store_path),
         )
-        
-        # Attempt login first
+
+        # Attempt login first. With device_id set above, nio sends it in the
+        # login request and the homeserver reuses the existing device instead
+        # of creating one; nio's own login handler then calls load_store()
+        # (sync) for (user_id, device_id), restoring the olm account.
         response = await self._client.login(self.password)
-        
+
         if isinstance(response, LoginResponse):
             self._user_id = response.user_id
             self._access_token = response.access_token
             self._device_id = response.device_id
-            print(f"🔐 Logged in as {self._user_id} (device: {self._device_id})")
-            
-            # Now that we have user_id, restore previous session if available
+            reused = " (reused)" if saved_device_id == response.device_id \
+                else " (NEW device)"
+            print(f"🔐 Logged in as {self._user_id} "
+                  f"(device: {self._device_id}{reused})")
+            self._save_credentials()
+
+            # Ensure the store is loaded. load_store() is synchronous — do
+            # NOT await it — and is a no-op when nio's login handler already
+            # loaded it; it raises if encryption deps (olm) are missing.
             try:
-                await self._client.load_store()
+                self._client.load_store()
                 print("✅ Encryption store loaded")
             except Exception as e:
-                print(f"ℹ️  No existing encryption store (will create new): {e}")
-            
+                print(f"⚠️  Encryption store failed to load — E2EE state "
+                      f"will not persist: {e}")
+
             # Upload encryption keys if needed
             if self._client.should_upload_keys:
                 print("📤 Uploading device encryption keys...")

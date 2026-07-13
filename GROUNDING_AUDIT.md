@@ -74,7 +74,7 @@ reviewer `run_bash_readonly` and require verification of one claimed
 artifact before `passed=true`; (c) long-term, test execution — the honest
 SWE-bench eval substrate (thesis item 1) is this fix at benchmark scale.
 
-### F3 (P0) — CASUAL classification silently swallows Jason's messages
+### F3 (P0, **FIXED 2026-07-13, cheapest shape**) — CASUAL classification silently swallowed Jason's messages
 
 `classify_and_route`: a CASUAL verdict marks every unread message read and
 returns NO_ACTION — no reply, no brainstormer cycle, nothing. A one-word
@@ -91,7 +91,16 @@ the approval that already arrived. **Fix shape:** CASUAL must *route*, not
 swallow — cheapest: never mark-read on the CASUAL branch (fall through to
 the full brainstormer, which owes idle_ack a conversational_reply);
 better: a cheap reply path with the messages left visible; batch
-classification instead of tail-only.
+classification instead of tail-only. **Fix shipped (cheapest shape):**
+the CASUAL branch now returns None — the batch falls through to the full
+brainstormer, which sees it under "New messages from Jason" and owes
+idle_ack a conversational_reply. Discovered in passing: the mark-read
+loops were phantom actuators all along — `db.mark_message_read` never
+existed (AttributeError into a bare except); the real read=1 flip happens
+at fetch in `get_unread_messages`, so the swallow was the NO_ACTION
+return, not the mark. Dead loops removed from all three fast-path
+branches. Tail-only classification of the batch remains (F9/OPEN_ITEMS
+#2c). Tested in test_grounding_fixes.py.
 
 ### F4 (P1) — `resolved_task_ids`: ungated bulk silencer, phantom on most modes
 

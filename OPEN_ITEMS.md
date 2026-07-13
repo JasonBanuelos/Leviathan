@@ -35,14 +35,10 @@ that spawned it.
    gated (the done-gate's baseline rung counts these say-so dones).
    Cheapest slice: mechanical artifact pre-check + REVIEW_FAILED stamping.
    *(GROUNDING_AUDIT.md, 2026-07-10.)*
-2b. **GROUNDING_AUDIT F3 — stop swallowing CASUAL messages** — the
-   fast-path marks Jason's messages read and does nothing on a CASUAL
-   verdict; tail-only classification swallows whole batches. Severs the
-   §57 daily channel at the front door; can eat a needs_human approval.
-   *(GROUNDING_AUDIT.md.)*
 2c. **GROUNDING_AUDIT F4+F5+F7-F10 batch** — resolved_task_ids hoist +
    reason + scoping; supersession relatedness check; switch_project
-   target validation; paused-dwell vital; fast-path task shape; weight-
+   target validation; paused-dwell vital; fast-path task shape (includes
+   F3's residue: batch classification instead of tail-only); weight-
    bump cap. Fix shapes written in the audit. *(GROUNDING_AUDIT.md.)*
 
 3. **Offsite backup leg** — Drive via rclone, `drive.file` scope,
@@ -118,6 +114,28 @@ that spawned it.
 
 ## Done / killed log
 
+- 2026-07-13 — DONE: GROUNDING_AUDIT F3 (was item 2b), cheapest shape —
+  the CASUAL fast-path branch no longer swallows Jason's messages; it
+  falls through to the full brainstormer, which owes idle_ack a
+  conversational_reply. Found in passing: db.mark_message_read never
+  existed (the mark-read loops were phantom actuators; read=1 flips at
+  fetch in get_unread_messages) — dead loops removed. Residue (batch
+  classification instead of tail-only) folded into 2c/F9.
+- 2026-07-13 — DONE: structural cycles no longer drop a terminal
+  mode=mark_goal_done on the floor (phantom actuator, F4 class: goal
+  never closed, claim released 'satisfied', model believed it acted) —
+  it now routes through the same gated close as every other path, with
+  a loud log line either way.
+- 2026-07-13 — DONE: matrix_client.py encryption-store fix —
+  load_store() was awaited but is sync in nio (TypeError into the
+  except; "no existing store" printed every boot), and password login
+  presented no device_id so every boot minted a NEW device with a fresh
+  store. Device_id now persisted to matrix_store/credentials.json and
+  presented at login; load_store() called synchronously; failures loud.
+- 2026-07-13 — DONE (executes at deploy): retire task_c9aa7054, the
+  empty task shell a structural cycle already tried to clean up — new
+  retire_task.py (dry-run default, --apply; failed_resolved +
+  [RETIRED] reason per Law 4) + RELAUNCH_RUNBOOK.md Phase 1 step 7b.
 - 2026-07-10 — DONE: pause-hint in refusal branch + pause_goal actuator
   (§57 item 2; the hint's verb now exists as a tool).
 - 2026-07-10 — DONE: GROUNDING Part 3 minimal core — Nth refused close

@@ -12,6 +12,12 @@ Covers:
     near-identical summaries in ~20 minutes off the unconditional hint)
   - run_cognitive._parse_done_condition / _goal_creation_gate_error
     (destinations declare their observable at creation)
+  - handler._handle_project_complete gate (audit F1)
+  - run_cognitive.classify_and_route CASUAL routing (audit F3 —
+    2026-07-13: CASUAL falls through to the full brainstormer instead of
+    swallowing the batch)
+  - structural-cycle terminal mode=mark_goal_done routed through the
+    gated close instead of silently dropped (2026-07-13)
 
 Run: python3 test_grounding_fixes.py
 """
@@ -228,6 +234,133 @@ def test_project_complete_gate():
         os.remove(path)
 
 
+def _make_classifier_brainstormer(verdict):
+    """Minimal fake with the .client.chat.completions.create(...) shape
+    classify_and_route calls, always returning the given verdict."""
+    class _Obj:
+        pass
+    msg = _Obj(); msg.content = verdict
+    choice = _Obj(); choice.message = msg
+    resp = _Obj(); resp.choices = [choice]
+
+    class _Completions:
+        def create(self, **kwargs):
+            return resp
+
+    b = _Obj()
+    b.client = _Obj()
+    b.client.chat = _Obj()
+    b.client.chat.completions = _Completions()
+    return b
+
+
+def test_casual_routes_not_swallows():
+    print("CASUAL fast-path routes instead of swallowing (audit F3):")
+    from agents import HandlerResult
+
+    db, path = make_db()
+    try:
+        res = rc.classify_and_route(
+            unread_messages=[{"id": 1, "content": "hey, how's it going?"}],
+            root_task=None,
+            db=db, matrix=None, loader=None,
+            worker_runner=None, reviewer_runner=None,
+            context_builder=None,
+            brainstormer=_make_classifier_brainstormer("CASUAL"),
+        )
+        check("CASUAL returns None (falls through to full brainstormer)",
+              res is None)
+
+        # CLEAR_TASK still fast-paths — and no longer routes through the
+        # phantom db.mark_message_read calls (a method that never existed).
+        db.create_task("task_root", "the project", parent_id=None)
+        root = db.get_task("task_root")
+        res = rc.classify_and_route(
+            unread_messages=[{"id": 2, "content": "rename the log file"}],
+            root_task=root,
+            db=db, matrix=None, loader=None,
+            worker_runner=None, reviewer_runner=None,
+            context_builder=None,
+            brainstormer=_make_classifier_brainstormer("CLEAR_TASK"),
+        )
+        check("CLEAR_TASK still creates work",
+              res == HandlerResult.CREATED_WORK)
+        check("phantom mark_message_read is gone",
+              not hasattr(db, "mark_message_read"))
+    finally:
+        os.remove(path)
+
+
+def test_structural_terminal_mark_goal_done_routed():
+    print("structural terminal mode=mark_goal_done routes through the gate:")
+    import db as dbmod
+    from agents import BrainstormerOutput
+    from matrix_client import MockMatrixClient
+
+    class _FakeManifest:
+        def assemble_user_content(self):
+            return "structural cycle content"
+
+    class _FakeBuilder:
+        def build(self, **kwargs):
+            return _FakeManifest()
+
+    def _fake_brainstormer(out):
+        class _B:
+            tools = {}
+            client = None
+            cycle_metrics = {}
+            reasoning_history = None
+
+            def run_brainstormer(self, **kwargs):
+                return out, ""
+        return _B()
+
+    db, path = make_db()
+    saved = dbmod.DONE_GATE_MODE
+    try:
+        dbmod.DONE_GATE_MODE = "enforce"
+        db.create_goal("goal_term1", "a goal with no deliverable evidence")
+        cycle_id = "cyc_test_terminal_1"
+        db.claim_decomposition("goal_term1", cycle_id)
+
+        out = BrainstormerOutput(mode="mark_goal_done",
+                                 mark_goal_id="goal_term1")
+        res = rc._run_brainstormer_cycle(
+            brainstormer=_fake_brainstormer(out),
+            context_builder=_FakeBuilder(),
+            db=db, loader=None, matrix=MockMatrixClient(),
+            worker_runner=None, reviewer_runner=None,
+            claim_goal_id="goal_term1", cycle_id=cycle_id,
+        )
+        check("structural cycle still returns None", res is None)
+        check("ungrounded terminal close refused by the gate",
+              db.get_goal("goal_term1")["status"] != "done")
+        msgs = db.get_recent_messages(5)
+        check("[DONE_GATE] chronicle written from the terminal route",
+              any("[DONE_GATE]" in (m.get("content") or "") for m in msgs))
+
+        # Terminal close with no mark_goal_id: logged loudly, no crash,
+        # nothing closed.
+        db.create_goal("goal_term2", "another goal")
+        cycle_id2 = "cyc_test_terminal_2"
+        db.claim_decomposition("goal_term2", cycle_id2)
+        out2 = BrainstormerOutput(mode="mark_goal_done")
+        res = rc._run_brainstormer_cycle(
+            brainstormer=_fake_brainstormer(out2),
+            context_builder=_FakeBuilder(),
+            db=db, loader=None, matrix=MockMatrixClient(),
+            worker_runner=None, reviewer_runner=None,
+            claim_goal_id="goal_term2", cycle_id=cycle_id2,
+        )
+        check("missing mark_goal_id tolerated", res is None)
+        check("nothing closed without an id",
+              db.get_goal("goal_term2")["status"] != "done")
+    finally:
+        dbmod.DONE_GATE_MODE = saved
+        os.remove(path)
+
+
 if __name__ == "__main__":
     test_mode_as_action_coercion()
     test_consolidation_envelope_coercion()
@@ -235,5 +368,7 @@ if __name__ == "__main__":
     test_conclude_hint_conditional()
     test_creation_gate()
     test_project_complete_gate()
+    test_casual_routes_not_swallows()
+    test_structural_terminal_mark_goal_done_routed()
     print(f"\n{_passed} passed, {_failed} failed")
     raise SystemExit(1 if _failed else 0)
