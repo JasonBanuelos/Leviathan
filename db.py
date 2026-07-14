@@ -264,19 +264,26 @@ class MiniDatabase:
         -- script before the ALTER TABLE migration has added the column.
 
         -- =================================================================
-        -- GOAL DRIFT FLAGS (Stage 1 §1g item 5)
+        -- GOAL DRIFT FLAGS (Stage 1 §1g item 5; GROUNDING Part 2)
         -- =================================================================
-        -- Consolidator-emitted signals routing the structural cycle to
-        -- goals where the surrounding state warrants attention. Two flag
-        -- types ship in this slice: 'aspirational_orphan' for active
-        -- leaves that sat without descendants past the orphan threshold,
-        -- and 'stalled_subtree' for non-leaf goals whose descendants
-        -- haven't moved past the stalled threshold. Both auto-clear on
-        -- the next consolidator pass once the underlying condition no
-        -- longer holds; the flag is a "look here", not a "do X".
+        -- Consolidator-emitted signals routing attention to goals where
+        -- the surrounding state warrants it. Three flag types:
+        -- 'aspirational_orphan' for active DESTINATION leaves that sat
+        -- without descendants past the orphan threshold,
+        -- 'stalled_subtree' for non-leaf destinations whose descendants
+        -- haven't moved past the stalled threshold, and
+        -- 'direction_unserved' (GROUNDING Part 2) for DIRECTION goals
+        -- with no descendant task activity inside the unserved window —
+        -- a direction is never 'stalled' (wrong question, §4); its drift
+        -- lane asks "is anything advancing this?". All auto-clear on the
+        -- next consolidator pass once the underlying condition no longer
+        -- holds; the flag is a "look here", not a "do X". The first two
+        -- types feed structural-cycle dispatch; direction_unserved is
+        -- surfaced through the deliberation lane instead (a lane that
+        -- terminates — see consolidation._surface_unserved_directions).
         --
         -- Composite primary key (goal_id, flag_type) means a single goal
-        -- can carry both flag types simultaneously but at most one row
+        -- can carry multiple flag types simultaneously but at most one row
         -- of each type. first_flagged_at is preserved across condition
         -- re-checks; last_seen_at refreshes each pass the condition is
         -- still met. The structural cycle's routing uses first_flagged_at
@@ -284,7 +291,8 @@ class MiniDatabase:
         CREATE TABLE IF NOT EXISTS goal_drift_flags (
             goal_id TEXT NOT NULL REFERENCES goals(id),
             flag_type TEXT CHECK(
-                flag_type IN ('aspirational_orphan', 'stalled_subtree')
+                flag_type IN ('aspirational_orphan', 'stalled_subtree',
+                              'direction_unserved')
             ) NOT NULL,
             reason TEXT,
             first_flagged_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -755,6 +763,47 @@ class MiniDatabase:
             if backfill.rowcount:
                 print(f"📦 Migration: stamped iteration_at_creation="
                       f"{current_iter} on {backfill.rowcount} pre-existing goal(s)")
+
+            # GROUNDING Part 2: admit 'direction_unserved' into the
+            # goal_drift_flags CHECK constraint. SQLite cannot alter a
+            # CHECK in place, so legacy tables are rebuilt once (same
+            # pattern as seed_meta_goals' goal_edges migration): detect
+            # via the stored CREATE TABLE text, copy rows across, swap.
+            row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' "
+                "AND name='goal_drift_flags'"
+            ).fetchone()
+            if row and row["sql"] and "direction_unserved" not in row["sql"]:
+                conn.execute("""
+                    CREATE TABLE goal_drift_flags_new (
+                        goal_id TEXT NOT NULL REFERENCES goals(id),
+                        flag_type TEXT CHECK(
+                            flag_type IN ('aspirational_orphan',
+                                          'stalled_subtree',
+                                          'direction_unserved')
+                        ) NOT NULL,
+                        reason TEXT,
+                        first_flagged_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        last_seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        PRIMARY KEY (goal_id, flag_type)
+                    )
+                """)
+                conn.execute(
+                    "INSERT INTO goal_drift_flags_new "
+                    "(goal_id, flag_type, reason, first_flagged_at, last_seen_at) "
+                    "SELECT goal_id, flag_type, reason, first_flagged_at, "
+                    "last_seen_at FROM goal_drift_flags"
+                )
+                conn.execute("DROP TABLE goal_drift_flags")
+                conn.execute(
+                    "ALTER TABLE goal_drift_flags_new RENAME TO goal_drift_flags"
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_goal_drift_flags_goal_id "
+                    "ON goal_drift_flags(goal_id)"
+                )
+                print("📦 Migration: rebuilt goal_drift_flags to admit "
+                      "'direction_unserved' (GROUNDING Part 2)")
 
             # Stage 1: one-time backfill of messages_fts for DBs that
             # accumulated message history before the FTS index existed.
@@ -2702,10 +2751,12 @@ class MiniDatabase:
         "current" while the condition holds. first_flagged_at is
         preserved across refreshes for age-based prioritization.
         """
-        if flag_type not in ("aspirational_orphan", "stalled_subtree"):
+        if flag_type not in ("aspirational_orphan", "stalled_subtree",
+                             "direction_unserved"):
             raise ValueError(
                 f"upsert_drift_flag: invalid flag_type {flag_type!r}. "
-                "Allowed: 'aspirational_orphan', 'stalled_subtree'."
+                "Allowed: 'aspirational_orphan', 'stalled_subtree', "
+                "'direction_unserved'."
             )
         with self._get_connection() as conn:
             cur = conn.execute(
@@ -2756,7 +2807,15 @@ class MiniDatabase:
             return [dict(row) for row in cur.fetchall()]
 
     def get_drift_flagged_goals(self) -> list[dict]:
-        """Return active, unclaimed goals carrying at least one drift flag.
+        """Return active, unclaimed goals carrying at least one
+        STRUCTURAL-LANE drift flag (aspirational_orphan / stalled_subtree).
+
+        'direction_unserved' flags are deliberately excluded (GROUNDING
+        Part 2): an unserved direction is surfaced through a post-mortem
+        deliberation — a lane that terminates — rather than dispatching
+        structural cycles that correctly conclude "nothing structural to
+        do" every hour forever (the job-627421 shape). The flag row still
+        exists for context rendering and inspection.
 
         Each row carries goal fields plus aggregated flag_types (a
         comma-joined list) and the earliest first_flagged_at across the
@@ -2780,6 +2839,7 @@ class MiniDatabase:
                 JOIN goal_drift_flags f ON f.goal_id = g.id
                 WHERE g.status = 'active'
                   AND g.claimed_by IS NULL
+                  AND f.flag_type IN ('aspirational_orphan', 'stalled_subtree')
                 GROUP BY g.id
                 ORDER BY g.priority DESC, MIN(f.first_flagged_at) ASC
                 """
@@ -3193,6 +3253,24 @@ class MiniDatabase:
                 (title,),
             )
             return cur.fetchone() is not None
+
+    def latest_deliberation_with_title(self, title: str) -> Optional[dict]:
+        """Return the newest deliberation row carrying this exact title, or
+        None. Dedup anchor for RECURRING infrastructure-opened deliberations
+        (GROUNDING Part 2's unserved-direction surfacing): unlike the
+        once-ever ``deliberation_exists_with_title``, the caller needs the
+        latest row's status and concluded_at to decide whether a concluded
+        post-mortem is old enough to reopen (the condition is standing, so
+        "surfaced once ever" would be silently-parked-forever).
+        """
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                "SELECT * FROM deliberations WHERE title = ? "
+                "ORDER BY created_at DESC, id DESC LIMIT 1",
+                (title,),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
 
     def get_deliberation(self, deliberation_id: str) -> Optional[dict]:
         """Return one deliberation row, or None."""

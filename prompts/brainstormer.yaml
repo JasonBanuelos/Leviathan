@@ -952,6 +952,15 @@ structural_mode_addendum: |
       itself prevents progress and you should record the diagnosis and
       emit `terminal_status='failed'` so the next cycle rephrases.
       Drift flags say "look here," not "do X."
+      A third flag type, `direction_unserved`, marks a DIRECTION goal
+      with no deliverable activity under it — it never dispatches a
+      structural cycle (it routes through its own post-mortem
+      deliberation instead), but you may see it in the Drift flags
+      section. It means "nothing is advancing this direction", never
+      "close it": directions are exempt from stalled/orphan flags and
+      are not closable; the honest responses are spawning a destination
+      under it, linking existing work to it, or pausing it if Jason
+      holds that area.
 
   Whichever path put you here, the full DAG is loaded in your context
   section so you can see how the focus relates to its ancestors,

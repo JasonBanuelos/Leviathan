@@ -31,7 +31,7 @@ one-time items move to the log at the bottom instead of being re-run.*
    python3 test_write_guard.py && python3 test_stale_leaf_gate.py &&
    python3 test_deliberation.py && python3 test_locutus.py &&
    python3 test_rate_limiter.py && python3 test_matrix_device_persistence.py &&
-   python3 test_watchdog_heartbeat.py`
+   python3 test_watchdog_heartbeat.py && python3 test_direction_drift.py`
    Any failure here: stop and fix before booting.
 
 ## Phase 1 — One-time items for THIS deploy
@@ -59,6 +59,21 @@ next deploy.)*
    (dry-run first — it lists every open descendant — then --apply).
    Same treatment for task_248d82f4 if it shows the done-root +
    open-children shape.
+8b. **Type the legacy goals (GROUNDING Part 2)** — the drift-lane split
+   (directions exempt from stalled/orphan, served/not-served sensor
+   instead) only engages on goals carrying a `kind`. Report first:
+       python3 backfill_goal_kind.py
+   Rule-classified rows (the two Jason-confirmed directions
+   goal_argmax_jason_r + goal_dc072e53, the seeded meta-goals, any
+   declared-done_condition destinations) are written by:
+       python3 backfill_goal_kind.py --apply
+   Then judge each AMBIGUOUS goal in the report yourself — closable-once
+   on checkable evidence → destination; standing, never closable →
+   direction — and apply per goal:
+       python3 backfill_goal_kind.py --set-kind <goal_id> --kind <k> --apply
+   Ambiguous goals left untyped stay destination-shaped for the gates
+   (status quo), so there is no rush — but the direction lane doesn't
+   protect them until typed.
 9. **Availability-override check** — the old command left `$DB` undefined
    and just opened the sqlite CLI. Run it with the real path, from the
    checkout:
@@ -84,6 +99,12 @@ next deploy.)*
       prevented or a false positive to review.
     - 🕰️ stale-leaf lines — held leaves + at most one confirmation cycle
       per 6h per unchanged set.
+    - 🧭 direction lane (after step 8b): the standing stalled flags on
+      argmax/dc072e53 clear on the FIRST consolidator pass; hourly
+      🚩-structural cycles on direction goals should be GONE; expect at
+      most one [DIRECTION_UNSERVED] post-mortem per direction per 14d.
+      Direction-flagged structural cycles still firing = the split
+      didn't engage — check the goals actually carry kind='direction'.
     - The §53 list still applies: [RateLimit] in_flight <= 10, no 429s,
       no "Section not found", [RetrievalPath] noted for Opus.
 13. Within the first hour: `python3 verify_backup.py` (restore drill).
@@ -115,6 +136,8 @@ Next morning (from the checkout):
     sqlite3 data/cognitive_run.db "SELECT id, title, status FROM deliberations ORDER BY created_at DESC LIMIT 10;"
     sqlite3 data/cognitive_run.db "SELECT id, done_refusal_count FROM goals WHERE done_refusal_count > 0;"
     python3 sweep_ungrounded_done.py    # should trend toward clean
+    python3 backfill_goal_kind.py       # report-only; ambiguous list should shrink
+    python3 diagnose_retrieval.py       # read-only; the OPEN_ITEMS #4 verdict
 
 Good signal: 'stale_leaf_review' cycles present only when stale leaves
 exist; done closes carrying verified=1; refusal counts either 0 or paired

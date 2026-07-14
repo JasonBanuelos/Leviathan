@@ -17,7 +17,9 @@ the same batch will be reprocessed next iteration.
 """
 
 import json
+import os
 import traceback
+from datetime import datetime, timezone
 from typing import Optional
 
 from pydantic import BaseModel, model_validator
@@ -63,6 +65,46 @@ class ConsolidationResponse(BaseModel):
 # was slow."
 ORPHAN_THRESHOLD_CYCLES = 5
 STALLED_THRESHOLD_CYCLES = 10
+
+# GROUNDING Part 2: the direction drift lane. A direction (goals.kind=
+# 'direction') is exempt from both rules above — it is never 'stalled'
+# and never an 'orphan' because it is never going to complete anything
+# itself (§4: wrong question). Its replacement sensor asks the §5
+# question instead: is anything advancing this? Mechanically: has any
+# descendant task moved inside the unserved window? Wall-clock days,
+# not loop iterations — a direction's health changes on the timescale
+# of deliverables shipping, not 55-second polls (job 627421: the
+# iteration-clocked stalled flag re-fired every pass forever).
+# DIRECTION_RENOTIFY_DAYS bounds the surfacing lane: a direction that
+# STAYS unserved after its post-mortem concluded gets a fresh
+# post-mortem at most once per window — a slow, terminating heartbeat
+# instead of either the hourly structural no-op burn or silence.
+DIRECTION_UNSERVED_THRESHOLD_DAYS = float(
+    os.environ.get("LEVIATHAN_DIRECTION_UNSERVED_D", "7"))
+DIRECTION_RENOTIFY_DAYS = float(
+    os.environ.get("LEVIATHAN_DIRECTION_RENOTIFY_D", "14"))
+
+
+def _parse_ts(value) -> Optional[datetime]:
+    """Parse a SQLite timestamp string; None when absent/unparseable."""
+    if not value:
+        return None
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S",
+                "%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%dT%H:%M:%S.%f"):
+        try:
+            return datetime.strptime(str(value), fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _days_since(value, now: Optional[datetime] = None) -> Optional[float]:
+    """Days elapsed since a SQLite UTC timestamp; None when unparseable."""
+    ts = _parse_ts(value)
+    if ts is None:
+        return None
+    now = now or datetime.now(timezone.utc).replace(tzinfo=None)
+    return (now - ts).total_seconds() / 86400.0
 
 
 class ConsolidationEngine:
@@ -149,6 +191,17 @@ class ConsolidationEngine:
                 did_work = True
         except Exception as e:
             print(f"⚠️  Reactivation-cap surfacing error (non-fatal): "
+                  f"{type(e).__name__}: {e}")
+            traceback.print_exc()
+
+        # Unserved-direction surfacing (GROUNDING Part 2). Runs after
+        # _emit_drift_flags so it reads this pass's fresh flag state.
+        # Pure-SQL detection + at most a few cheap inserts; no LLM calls.
+        try:
+            if self._surface_unserved_directions() > 0:
+                did_work = True
+        except Exception as e:
+            print(f"⚠️  Unserved-direction surfacing error (non-fatal): "
                   f"{type(e).__name__}: {e}")
             traceback.print_exc()
 
@@ -261,16 +314,20 @@ class ConsolidationEngine:
 
     def _emit_drift_flags(self) -> tuple[int, int, int]:
         """Refresh per-goal drift state and emit/clear aspirational-orphan
-        and stalled-subtree flags per §1g item 5.
+        and stalled-subtree flags per §1g item 5, and direction-unserved
+        flags per GROUNDING Part 2.
 
         Steps per pass:
           1. Read the current main-loop iteration counter.
           2. For each active goal, refresh
              last_descendant_activity_{at, iteration} when descendant
              tasks have moved since the last refresh.
-          3. Apply the two detection rules. Flags are upserted while
-             conditions hold; flags whose conditions stopped holding are
-             cleared so the brainstormer never sees stale signals.
+          3. Apply the detection rules by goal kind: directions get the
+             served/not-served rule (wall-clock days since descendant
+             task activity); destinations and untyped goals get the two
+             original rules. Flags are upserted while conditions hold;
+             flags whose conditions stopped holding are cleared so the
+             brainstormer never sees stale signals.
 
         Returns (emitted_new, cleared, re_emitted). re_emitted is the
         count of flags that already existed and were refreshed because
@@ -332,6 +389,77 @@ class ConsolidationEngine:
             else:
                 baseline_iter = last_activity_iter
             cycles_since_activity = max(0, current_iter - baseline_iter)
+
+            # --- Direction lane (GROUNDING Part 2) ---
+            # A direction is exempt from BOTH destination rules below —
+            # "stalled" and "orphan" are destination questions (§4), and
+            # asking them of goal_argmax_jason_r-shaped goals is what
+            # manufactured the chronic false alarms of §55/§56 and job
+            # 627421 (the meta-goal exemption, done properly: by kind,
+            # not by a hardcoded id list). The exemption ships WITH its
+            # replacement sensor: served / not-served. A direction with
+            # no drift lane at all would be silently parked forever.
+            if (g.get("kind") or "") == "direction":
+                # Standing flags from before this goal was typed (or from
+                # a kind correction) are the wrong lane — clear them.
+                for legacy in ("aspirational_orphan", "stalled_subtree"):
+                    if (gid, legacy) in existing:
+                        if self.db.clear_drift_flag(gid, legacy):
+                            cleared += 1
+                            print(f"🧭 {legacy} on {gid} cleared: goal is a "
+                                  f"direction — wrong lane (GROUNDING §4).")
+
+                # Served = a descendant task moved inside the window.
+                # Freshest evidence wins: this pass's subtree MAX(updated_at),
+                # the denormalized column, else creation time (grace window
+                # for a direction with no deliverables under it yet).
+                candidates = [
+                    _parse_ts(max_at),
+                    _parse_ts(refreshed.get("last_descendant_activity_at")),
+                    _parse_ts(refreshed.get("created_at")),
+                ]
+                candidates = [c for c in candidates if c is not None]
+                unserved_key = (gid, "direction_unserved")
+                if candidates:
+                    days = _days_since(
+                        max(candidates).strftime("%Y-%m-%d %H:%M:%S"))
+                else:
+                    days = None
+                if days is None:
+                    # No parseable timestamp anywhere — same verdict the
+                    # stale-leaf gate gives an unparseable age: flag it.
+                    is_unserved = True
+                    reason = (
+                        f"direction with no parseable activity or creation "
+                        f"timestamp — treating as unserved (threshold "
+                        f"{DIRECTION_UNSERVED_THRESHOLD_DAYS:g}d)"
+                    )
+                else:
+                    is_unserved = days >= DIRECTION_UNSERVED_THRESHOLD_DAYS
+                    reason = (
+                        f"direction: no descendant task activity for "
+                        f"{days:.1f} days (threshold "
+                        f"{DIRECTION_UNSERVED_THRESHOLD_DAYS:g}d) — a "
+                        f"direction is measured by the deliverables flowing "
+                        f"under it (GROUNDING §5)"
+                    )
+                if is_unserved:
+                    if self.db.upsert_drift_flag(
+                            gid, "direction_unserved", reason):
+                        emitted_new += 1
+                    else:
+                        re_emitted += 1
+                elif unserved_key in existing:
+                    if self.db.clear_drift_flag(gid, "direction_unserved"):
+                        cleared += 1
+                continue
+
+            # A destination (or untyped goal) carrying a direction_unserved
+            # flag means its kind was corrected since the flag fired —
+            # clear the wrong-lane flag.
+            if (gid, "direction_unserved") in existing:
+                if self.db.clear_drift_flag(gid, "direction_unserved"):
+                    cleared += 1
 
             # --- Aspirational orphan rule ---
             # Active leaf (no descendants of either kind), N+ cycles since
@@ -490,6 +618,88 @@ class ConsolidationEngine:
             surfaced += 1
             print(f"🧭 Surfaced reactivation-capped root {root['id']} "
                   f"({root['incomplete_count']} incomplete) → {delib_id}")
+        return surfaced
+
+    def _surface_unserved_directions(self) -> int:
+        """Surface directions whose direction_unserved flag is standing
+        (GROUNDING Part 2 — the actuator half of the served/not-served
+        sensor, Law 5: an observation the system may ignore is not an
+        observation).
+
+        An unserved direction never enters structural dispatch (its flag
+        is excluded from get_drift_flagged_goals): the structural cycle's
+        vocabulary — decompose / rephrase / close — has nothing for "no
+        deliverable is advancing this", which is why job 627421 burned two
+        no-op structural cycles per hour forever. Instead each unserved
+        direction gets, per unserved stretch:
+
+          1. a post-mortem deliberation — the idle-slot deliberation lane
+             advances it, so the system THINKS about what deliverable the
+             direction needs (spawn a destination under it, link existing
+             work, pause it if Jason holds the area, or surface to Jason);
+          2. a [DIRECTION_UNSERVED] system message — chronicle, memory,
+             recent-messages context.
+
+        Dedup anchors on the deterministic title: an ACTIVE post-mortem
+        blocks re-surfacing outright; a CONCLUDED one blocks it for
+        DIRECTION_RENOTIFY_DAYS. A direction that stays unserved therefore
+        gets a fresh post-mortem at most once per renotify window — the
+        condition is standing, so once-ever dedup (the capped-root rule)
+        would be silently-parked-forever, which is the exact shape this
+        lane exists to prevent. Returns the number surfaced.
+        """
+        unserved = [f for f in self.db.get_drift_flags()
+                    if f["flag_type"] == "direction_unserved"]
+        surfaced = 0
+        for flag in unserved:
+            gid = flag["goal_id"]
+            goal = self.db.get_goal(gid)
+            if goal is None or goal.get("status") != "active":
+                # Stale flag (paused/closed goal) — the next emit pass
+                # sweeps it; not this lane's job.
+                continue
+            title = f"Unserved direction: {gid}"
+            prev = self.db.latest_deliberation_with_title(title)
+            if prev is not None:
+                if prev.get("status") == "active":
+                    continue
+                age_d = _days_since(
+                    prev.get("concluded_at") or prev.get("created_at"))
+                if age_d is not None and age_d < DIRECTION_RENOTIFY_DAYS:
+                    continue
+                # Unparseable age falls through to reopen: a garbage
+                # timestamp must not permanently disable the lane, and the
+                # new ACTIVE deliberation immediately blocks repeats.
+            desc = (goal.get("description") or "")[:200]
+            question = (
+                f"Direction {gid} ('{desc}') is unserved: "
+                f"{flag.get('reason') or 'no descendant task activity inside the unserved window'}. "
+                f"A direction is never 'done' and never 'stalled' — it is "
+                f"measured by the stream of verified deliverables beneath it "
+                f"(GROUNDING §5), and right now nothing is flowing. Decide "
+                f"the next move: (a) spawn a concrete destination goal or "
+                f"task under it, with a declared done_condition, that would "
+                f"actually advance it; (b) link existing active work to it "
+                f"via contributes_to edges if the work exists but the DAG "
+                f"doesn't show it; (c) if Jason has this area on hold, PAUSE "
+                f"the direction — the honest silencer; or (d) surface it to "
+                f"Jason with a recommendation. Conclude with a report."
+            )
+            delib_id = self.db.create_deliberation(
+                title=title, question=question, goal_id=gid,
+            )
+            self.db.save_message(
+                "system",
+                f"[DIRECTION_UNSERVED] Direction {gid} has had no descendant "
+                f"task activity inside the unserved window "
+                f"({DIRECTION_UNSERVED_THRESHOLD_DAYS:g}d). Directions never "
+                f"close and are exempt from stalled/orphan flags; this lane "
+                f"is their drift signal. Post-mortem deliberation {delib_id} "
+                f"opened to decide the next move — spawn a deliverable / "
+                f"link existing work / pause / escalate.",
+            )
+            surfaced += 1
+            print(f"🧭 Surfaced unserved direction {gid} → {delib_id}")
         return surfaced
 
     def _build_scratchpad_distillation_prompt(

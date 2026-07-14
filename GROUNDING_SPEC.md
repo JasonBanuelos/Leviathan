@@ -351,3 +351,72 @@ narrowing went unrecorded. Closed in the 2026-07-10 session below.
 - **Verification:** test_done_gate.py 54/54; test_grounding_fixes.py 42/42;
   full offline suite green; real-dispatcher smoke of the new actions; all
   live modules import clean (sandbox has pydantic/nio this time).
+
+### Part 2 — direction handling ✅ (shipped 2026-07-14, branch `claude/grounding-part2-directions-g6towd`)
+
+Designed against live evidence (job 627421, 2026-07-13): with no active
+project, `stalled_subtree` on the two confirmed direction goals
+(`goal_argmax_jason_r`, `goal_dc072e53`) re-fired every ~55s iteration; the
+§55 damper capped the damage at two no-op structural cycles per hour —
+forever. That shape is eliminated without losing the "this direction hasn't
+been served in N days" signal.
+
+**What landed:**
+- **Drift-lane split** (`consolidation._emit_drift_flags`): goals with
+  `kind='direction'` are exempt from `stalled_subtree` and
+  `aspirational_orphan` — destination questions, §4 — and standing
+  wrong-lane flags are cleared on the first pass after typing. The
+  replacement sensor is the §5 question made mechanical:
+  `direction_unserved` fires when no descendant task has moved for
+  `LEVIATHAN_DIRECTION_UNSERVED_D` (default 7) **wall-clock days** (not
+  loop iterations — a direction's health changes on the timescale of
+  deliverables shipping). Creation grace for young directions; an
+  unparseable timestamp flags (stale-leaf precedent); pausing a direction
+  sweeps its flag (the honest silencer covers this lane too). The
+  exemption deliberately does not ship without the sensor — a direction
+  with no drift lane at all is silently-parked-forever, worse than the
+  bounded burn it replaces.
+- **A lane that terminates, not the structural flywheel:**
+  `direction_unserved` is excluded from `get_drift_flagged_goals`, so
+  structural dispatch never fires on it (the structural vocabulary —
+  decompose/rephrase/close — has nothing for "nothing is advancing
+  this"). Instead `_surface_unserved_directions` opens, per unserved
+  stretch, one post-mortem deliberation (spawn a destination under it /
+  link existing work via edges / pause if Jason holds the area / escalate
+  to Jason) plus a `[DIRECTION_UNSERVED]` chronicle message. Dedup
+  anchors on the deterministic title: an active post-mortem blocks
+  outright; a concluded one blocks for `LEVIATHAN_DIRECTION_RENOTIFY_D`
+  (default 14) days — a still-unserved direction re-surfaces at most once
+  per window (once-ever dedup, the capped-root rule, would be
+  parked-forever here because the condition is standing). New
+  `db.latest_deliberation_with_title` supports the renotify check.
+- **Schema:** `goal_drift_flags` CHECK admits `'direction_unserved'`
+  (CREATE TABLE + one-time table-rebuild migration for legacy DBs; SQLite
+  can't alter a CHECK in place).
+- **Backfill tool** `backfill_goal_kind.py` (report by default, `--apply`
+  to write — the retire_task.py pattern; runbook Phase 1 step 8b):
+  mechanical classification only, per §11's "ambiguous → surface rather
+  than guess". Rule-classified: the two Jason-confirmed directions
+  (2026-07-13: `goal_argmax_jason_r`, `goal_dc072e53`), the seeded
+  meta-goal ids → direction — **which is the §55/§56 meta-goal exemption
+  done properly: by kind, not by a hardcoded id list in the sensor** —
+  and declared `done_condition` → destination. Everything else
+  active/paused is surfaced with structure hints and a ready-to-run
+  `--set-kind` command; terminal and sentinel goals are skipped.
+  `--set-kind` fills NULL only, never overwrites.
+- **Prompt:** the structural-mode addendum teaches the third flag type
+  (it never dispatches a structural cycle; it never means "close it" —
+  directions are not closable).
+
+**Verification:** test_direction_drift.py 45/45 (CHECK-rebuild migration
+with row survival; exemption + legacy-flag clearing; served/not-served
+incl. creation grace, fresh-activity clearing, pause sweep; structural-
+lane exclusion; surfacing dedup + renotify; backfill buckets, idempotent
+apply, set-kind refusal). Full offline suite green — 19 files, including
+done_gate 54/54 and reactivation_cap_drift 26/26 unchanged. All live
+modules import clean; brainstormer.yaml parses. Both CLI tools smoked
+end-to-end on a synthetic DB. **Expected live behaviour after the
+backfill runs (Phase 1 step 8b):** the standing stalled flags on
+argmax/dc072e53 clear on the first consolidator pass; if the directions
+are genuinely unserved, one post-mortem deliberation each replaces the
+hourly structural cycles.

@@ -47,15 +47,17 @@ that spawned it.
    empirically argued by the §54 incident ("the backup loop paid for
    itself on day one"). One session. *(§53 addendum 2; dropped from §57's
    list — restored here.)*
-4. **Retrieval global_fallback diagnosis** — [RetrievalPath] has been 100%
-   global_fallback every observed run; determine lineage-empty-of-data vs
-   broken, then fix or backfill goal_id on memories. Flagship VITALS
-   exhibit. *(§46; "first Opus item" per §54; dropped from §57's list —
-   restored here.)*
-5. **GROUNDING Part 2 typing** — backfill `kind` on existing goals
-   (ambiguous → surface, don't guess); split the drift lane (directions
-   get served/not-served, never stalled); the §55/§56 meta-goal exemption
-   properly. *(§57 item 5.)*
+4. **Retrieval global_fallback diagnosis → fix** — diagnosis script
+   shipped 2026-07-14 (`diagnose_retrieval.py`, strictly read-only:
+   sqlite URI mode=ro, deliberately no MiniDatabase so opening can never
+   fire migrations); run it on ARC against the live DB. Code-side
+   finding already recorded: `consolidation._store_entries` never passes
+   goal_id to create_memory_entry — only scratchpad distillation tags
+   memories — so lineage-empty-of-data is near-confirmed; the script
+   settles it against live data and prints the fix shape (stamp goal_id
+   at consolidation time from the batch's tasks, then backfill the
+   corpus). Flagship VITALS exhibit. *(§46; "first Opus item" per §54;
+   dropped from §57's list — restored here; script 2026-07-14.)*
 6. **Locutus Phase 2 salience-as-code** — altitude/dedup gate at the
    deliver() chokepoint: housekeeping never sends; similar-kind sends
    collapse into the living draft even with the door open. *(§57 item 7;
@@ -118,6 +120,24 @@ that spawned it.
 
 ## Done / killed log
 
+- 2026-07-14 — DONE: GROUNDING Part 2 direction handling (was item 5) —
+  drift lane split by kind: directions exempt from stalled/orphan
+  (standing wrong-lane flags cleared on the first pass after typing)
+  with the served/not-served sensor as the replacement
+  (direction_unserved: no descendant task activity for
+  LEVIATHAN_DIRECTION_UNSERVED_D wall-clock days, default 7). The flag
+  never enters structural dispatch — it opens a dedup-guarded
+  post-mortem deliberation + [DIRECTION_UNSERVED] message, re-notifying
+  at most once per LEVIATHAN_DIRECTION_RENOTIFY_D (14d) while still
+  unserved. Kills the job-627421 shape (two no-op structural cycles/hr,
+  forever) while keeping the day-scale drift signal. Typing the live
+  rows is backfill_goal_kind.py (runbook Phase 1 step 8b): two
+  Jason-confirmed directions (2026-07-13) + seeded meta-goals →
+  direction (the §55/§56 meta-goal exemption done by kind, not id
+  list); declared done_condition → destination; ambiguous surfaced with
+  structure hints + --set-kind, never guessed. goal_drift_flags CHECK
+  rebuilt by migration. test_direction_drift.py 45/45; full suite green
+  (19 files).
 - 2026-07-13 — DONE: GROUNDING_AUDIT F2 (cheapest slice) + F6 (was item
   2a) — every reviewer prompt now carries a mechanical artifact
   pre-check (paths extracted from the worker's deliverables, statted at
