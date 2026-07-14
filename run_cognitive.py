@@ -1155,6 +1155,100 @@ def _should_damp_flag_structural(db, goal, now=None) -> bool:
 # Brainstormer Cycle — unified invocation
 # =====================================================================
 
+# Terminal decide-modes a structural cycle may end on without actuation:
+# they claim nothing beyond "this cycle is over".
+_STRUCTURAL_INERT_TERMINALS = ("idle_ack", "structural_done")
+
+
+def _route_structural_terminal(bs_output, db, matrix, worker_runner,
+                               reviewer_runner, loader, cycle_id=None):
+    """Route a structural cycle's terminal decide-mode.
+
+    Structural cycles skip the project/task handler — the project modes
+    (decomposition, worker_prompt, new_project, project_complete,
+    switch_project, …) all assume a project-task root, and a structural
+    cycle holds a goal claim instead. Goal-graph mutations happen
+    mid-cycle via the mutation tools (set_goal, add_goal_edge,
+    set_decomposition_status, mark_goal_done, pause_goal, retire_task);
+    the terminal output carries only the terminal_status signal, which
+    release_decomposition has already consumed by the time we get here.
+
+    Two terminal modes ARE actuated:
+    - mark_goal_done → the same gated close every other path uses
+      (2026-07-13 fix; dropping it was an F4-class phantom actuator).
+    - needs_human → the ordinary needs_human handler (Locutus door,
+      routine urgency). Job 627421 ended two structural cycles this way
+      and both were silently eaten — an "I need Jason" that never
+      reaches Jason is the worst possible drop.
+
+    Everything else is refused LOUDLY: a [STRUCTURAL_DROP] log line plus
+    a system chronicle message, so the log reader sees the intent that
+    didn't happen and the next cycle's context tells the model its
+    terminal was not actuated. Job 627421 dropped 7×worker_prompt,
+    2×new_project and 1×project_complete silently over 18.5h — the model
+    re-planned the same work three times believing it had staffed it.
+    """
+    from handler import _handle_mark_goal_done, _handle_needs_human
+
+    mode = bs_output.mode
+    if mode in _STRUCTURAL_INERT_TERMINALS:
+        return
+
+    if mode == "mark_goal_done":
+        if bs_output.mark_goal_id:
+            print(f"🧠 Structural cycle ended with terminal "
+                  f"mode=mark_goal_done({bs_output.mark_goal_id}) — "
+                  f"routing it through the done-gate instead of "
+                  f"dropping it.")
+            try:
+                _handle_mark_goal_done(
+                    bs_output, db, matrix, worker_runner,
+                    reviewer_runner, loader, None,
+                )
+            except Exception as e:
+                print(f"⚠️  Gated close from structural terminal "
+                      f"failed: {type(e).__name__}: {e}")
+        else:
+            print("⚠️  Structural cycle ended with terminal "
+                  "mode=mark_goal_done but no mark_goal_id — "
+                  "nothing was closed.")
+        return
+
+    if mode == "needs_human":
+        print("🧠 Structural cycle ended with terminal mode=needs_human — "
+              "routing it through the needs_human handler (Locutus door) "
+              "instead of dropping it.")
+        try:
+            _handle_needs_human(
+                bs_output, db, matrix, worker_runner,
+                reviewer_runner, loader, None,
+            )
+        except Exception as e:
+            print(f"⚠️  needs_human from structural terminal failed: "
+                  f"{type(e).__name__}: {e}")
+        return
+
+    # A project/task mode with no project root: nothing here can honor
+    # it, and pretending otherwise (or dropping it silently) is the
+    # phantom-actuator shape. Refuse loudly, on both channels.
+    notice = (
+        f"[STRUCTURAL_DROP] Structural cycle {cycle_id or '?'} ended with "
+        f"terminal mode='{mode}', which the structural lane cannot "
+        f"actuate (project/task modes need a project root; a structural "
+        f"cycle has none). Nothing was dispatched — do not assume this "
+        f"work is staffed. The structural lane's verbs are its mid-cycle "
+        f"tools (set_goal, add_goal_edge, set_decomposition_status, "
+        f"mark_goal_done, pause_goal, retire_task); to get execution "
+        f"started, use needs_human to ask Jason."
+    )
+    print(f"⚠️  {notice}")
+    try:
+        db.save_message("system", notice)
+    except Exception as e:
+        print(f"⚠️  Failed to chronicle structural drop: "
+              f"{type(e).__name__}: {e}")
+
+
 def _run_brainstormer_cycle(
     brainstormer,
     context_builder,
@@ -1220,13 +1314,13 @@ def _run_brainstormer_cycle(
     Returns:
         HandlerResult or None if brainstormer failed (non-structural).
         For structural cycles, returns None — handler dispatch is
-        skipped (the existing modes assume a project root; structural
-        output handling lands with piece 1's prompt addendum), with one
-        exception: a terminal mode='mark_goal_done' is routed through
-        the gated close (see below) rather than silently dropped.
+        skipped and the terminal decide-mode goes through
+        _route_structural_terminal instead: mark_goal_done → gated
+        close, needs_human → Locutus door, project/task modes → loud
+        [STRUCTURAL_DROP] refusal (never a silent drop).
     """
     from agents import HandlerResult
-    from handler import handle_brainstormer_output, _handle_mark_goal_done
+    from handler import handle_brainstormer_output
 
     # Mark the cycle start so get_current_time can report live cycle-elapsed
     # (spec §4 Layer 3). Module global; cycles are serial in this process.
@@ -1811,39 +1905,15 @@ def _run_brainstormer_cycle(
 
     print(f"🧠 Brainstormer decided: mode={bs_output.mode}")
 
-    # Structural cycles skip the project/task handler — the existing
-    # modes (decomposition, worker_prompt, switch_project, …) all assume
-    # a project-task root. Goal-graph mutations happen mid-cycle via the
-    # explore-phase mutation tools wired above (set_goal, add_goal_edge,
-    # set_decomposition_status, mark_goal_done); the decide-mode output
-    # carries only the terminal_status signal, which the finally block
-    # above already mapped to release_decomposition's final_status.
-    #
-    # One exception: terminal mode='mark_goal_done'. The model can (and
-    # does) end a structural cycle with the decide-phase close instead of
-    # the mid-cycle tool; dropping it here made a phantom actuator of the
-    # F4 class — the goal never closed, no gate ran, the claim released
-    # 'satisfied', and the model believed it had acted. Route it through
-    # the same gated close every other path uses, loudly.
+    # Structural cycles skip the project/task handler — routing of the
+    # terminal decide-mode (gated close, needs_human, or a LOUD refusal
+    # for the project/task modes the lane can't actuate) lives in
+    # _route_structural_terminal above.
     if claim_goal_id is not None:
-        if bs_output.mode == "mark_goal_done":
-            if bs_output.mark_goal_id:
-                print(f"🧠 Structural cycle ended with terminal "
-                      f"mode=mark_goal_done({bs_output.mark_goal_id}) — "
-                      f"routing it through the done-gate instead of "
-                      f"dropping it.")
-                try:
-                    _handle_mark_goal_done(
-                        bs_output, db, matrix, worker_runner,
-                        reviewer_runner, loader, None,
-                    )
-                except Exception as e:
-                    print(f"⚠️  Gated close from structural terminal "
-                          f"failed: {type(e).__name__}: {e}")
-            else:
-                print("⚠️  Structural cycle ended with terminal "
-                      "mode=mark_goal_done but no mark_goal_id — "
-                      "nothing was closed.")
+        _route_structural_terminal(
+            bs_output, db, matrix, worker_runner,
+            reviewer_runner, loader, cycle_id=cycle_id,
+        )
         return None
 
     # Dump per-step reasoning traces to log so K2.6's internal

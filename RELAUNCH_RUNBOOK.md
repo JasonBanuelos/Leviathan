@@ -1,6 +1,6 @@
 # Relaunch Runbook
 
-**Current deploy branch: `claude/leviathan-v2-3-fixes-ha8gsz`** — update
+**Current deploy branch: `claude/grounding-part2-directions-g6towd`** — update
 this one line when a new branch becomes the deploy target; every step
 below says "the deploy branch" and means this.
 
@@ -31,7 +31,8 @@ one-time items move to the log at the bottom instead of being re-run.*
    python3 test_write_guard.py && python3 test_stale_leaf_gate.py &&
    python3 test_deliberation.py && python3 test_locutus.py &&
    python3 test_rate_limiter.py && python3 test_matrix_device_persistence.py &&
-   python3 test_watchdog_heartbeat.py && python3 test_direction_drift.py`
+   python3 test_watchdog_heartbeat.py && python3 test_direction_drift.py &&
+   python3 test_structural_terminal_modes.py`
    Any failure here: stop and fix before booting.
 
 ## Phase 1 — One-time items for THIS deploy
@@ -59,6 +60,11 @@ next deploy.)*
    (dry-run first — it lists every open descendant — then --apply).
    Same treatment for task_248d82f4 if it shows the done-root +
    open-children shape.
+   Job 627421 (the 07-13 warn soak) surfaced three more roots in that
+   shape, each at MAX_REACTIVATIONS and burning a ⏹️ breadcrumb every
+   ~10m forever: task_03d97f89, task_23b448e7, task_f567e586. Judge
+   each per §54's rule (children still worth doing → pause; superseded
+   → retire the subtree honestly).
 8b. **Type the legacy goals (GROUNDING Part 2)** — the drift-lane split
    (directions exempt from stalled/orphan, served/not-served sensor
    instead) only engages on goals carrying a `kind`. Report first:
@@ -90,6 +96,10 @@ next deploy.)*
     `(device: ... (reused))` — a `(NEW device)` on anything but the very
     first boot after the matrix fix means device persistence is broken —
     startup ping, boot structural drain. Clean -> Ctrl-C.
+    (Job 627421 was that first post-fix boot and minted device
+    `DqR4hgZiiC`; from now on `(reused)` with that id is the pass
+    condition. Part 2's goal_drift_flags CHECK rebuild will also show
+    as a migration line on this boot — expected once.)
 11. `sbatch run_cognitive.sh`; `tail -f logs/cognitive-<jobid>.log`.
 12. First-hour health checklist:
     - `[DONE_GATE:warn]` lines (while warn) — each is a close the gate
@@ -105,6 +115,11 @@ next deploy.)*
       most one [DIRECTION_UNSERVED] post-mortem per direction per 14d.
       Direction-flagged structural cycles still firing = the split
       didn't engage — check the goals actually carry kind='direction'.
+    - `[STRUCTURAL_DROP]` lines — each is a structural cycle that ended
+      on a project/task decide-mode the lane can't actuate (job 627421
+      dropped 10 of these silently; now they're loud + chronicled).
+      Occasional is fine; the same mode dropping repeatedly means the
+      model wants a verb the lane doesn't have (OPEN_ITEMS #19).
     - The §53 list still applies: [RateLimit] in_flight <= 10, no 429s,
       no "Section not found", [RetrievalPath] noted for Opus.
 13. Within the first hour: `python3 verify_backup.py` (restore drill).

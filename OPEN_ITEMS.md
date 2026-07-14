@@ -40,6 +40,21 @@ that spawned it.
    target validation; paused-dwell vital; fast-path task shape (includes
    F3's residue: batch classification instead of tail-only); weight-
    bump cap. Fix shapes written in the audit. *(GROUNDING_AUDIT.md.)*
+19. **Structural lane has no execution verb** — job 627421 (18.5h,
+   no active project): every one of the run's 62 brainstormer decisions
+   came from a structural cycle, and the lane silently dropped every
+   terminal mode except mark_goal_done — 7×worker_prompt, 2×new_project,
+   2×needs_human, 1×project_complete. The model designed three plausible
+   project trees (TDD, code review, RCA), could not staff any of them
+   (task dispatch lives in the project lane, which only wakes on a Jason
+   message), paused everything, asked for Jason twice, and was never
+   heard. Shipped 2026-07-14 as mitigation: needs_human now routes
+   through Locutus, all other drops are loud + chronicled
+   ([STRUCTURAL_DROP]). The remaining design decision is Jason's: give
+   the structural lane a bounded dispatch verb, or a no-project project
+   lane, or accept Jason-initiates as the contract (§58 addendum 2 says
+   the energy flow should invert the other way). *(Job 627421 log
+   review, 2026-07-14.)*
 
 3. **Offsite backup leg** — Drive via rclone, `drive.file` scope,
    piggybacking backup_db.py's hourly loop, env-gated
@@ -56,7 +71,9 @@ that spawned it.
    memories — so lineage-empty-of-data is near-confirmed; the script
    settles it against live data and prints the fix shape (stamp goal_id
    at consolidation time from the batch's tasks, then backfill the
-   corpus). Flagship VITALS exhibit. *(§46; "first Opus item" per §54;
+   corpus). Re-confirmed live on job 627421: 74/74 [RetrievalPath]
+   lines global_fallback, in_lineage=0 on every one. Flagship VITALS
+   exhibit. *(§46; "first Opus item" per §54;
    dropped from §57's list — restored here; script 2026-07-14.)*
 6. **Locutus Phase 2 salience-as-code** — altitude/dedup gate at the
    deliver() chokepoint: housekeeping never sends; similar-kind sends
@@ -120,6 +137,18 @@ that spawned it.
 
 ## Done / killed log
 
+- 2026-07-14 — DONE: structural terminal-mode drops made loud (job
+  627421 finding; the mitigation half of new item 19) — terminal
+  needs_human from a structural cycle now routes through the ordinary
+  handler to Locutus's door (routine urgency; "I need Jason" is never
+  eaten again), and every other unactuatable project/task terminal
+  (worker_prompt, new_project, project_complete, …) is refused loudly:
+  a [STRUCTURAL_DROP] log line plus a system chronicle message telling
+  the next cycle its intent was NOT actuated and which verbs the lane
+  owns. mark_goal_done routing (2026-07-13) preserved; idle_ack /
+  structural_done stay silent. Routing extracted to
+  _route_structural_terminal; test_structural_terminal_modes.py 23/23;
+  full offline suite green (20 files).
 - 2026-07-14 — DONE: GROUNDING Part 2 direction handling (was item 5) —
   drift lane split by kind: directions exempt from stalled/orphan
   (standing wrong-lane flags cleared on the first pass after typing)
