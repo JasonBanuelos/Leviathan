@@ -98,8 +98,16 @@ next deploy.)*
     startup ping, boot structural drain. Clean -> Ctrl-C.
     (Job 627421 was that first post-fix boot and minted device
     `DqR4hgZiiC`; from now on `(reused)` with that id is the pass
-    condition. Part 2's goal_drift_flags CHECK rebuild will also show
-    as a migration line on this boot — expected once.)
+    condition. Part 2's goal_drift_flags CHECK rebuild fires the FIRST
+    time new-branch code opens the DB — normally Phase 1 step 8b
+    (backfill_goal_kind.py opens via MiniDatabase), not this boot.
+    Expected exactly once, wherever it appears; this is why step 3's
+    snapshot precedes every Phase 1 script. Also expected once: the
+    boot drain may dispatch up to 2 last structural cycles on the
+    leftover direction stalled-flags — the drain runs before the first
+    consolidator pass, and the pass is what clears legacy flags on
+    newly-typed directions. One last pair at boot is fine; direction
+    cycles recurring after the first consolidator pass are not.)
 11. `sbatch run_cognitive.sh`; `tail -f logs/cognitive-<jobid>.log`.
 12. First-hour health checklist:
     - `[DONE_GATE:warn]` lines (while warn) — each is a close the gate
