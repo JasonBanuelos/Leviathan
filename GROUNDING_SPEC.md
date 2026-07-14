@@ -252,6 +252,18 @@ pattern; the `goals` table is `db.py:158`).
 - **Legacy `goals.kind` inference.** Heuristic: a goal with a checkable
   deliverable → destination; standing/aspirational language → direction;
   ambiguous → surface rather than guess.
+  *Resolution direction (2026-07-14, from the Part 2 backfill review):
+  surface-not-guess holds for the mechanically-obvious cases, but two
+  refinements — (1) an "ambiguous" goal that is consequential (high
+  priority / heavily-worked, e.g. `goal_0947f76a` "ace SWE-Bench")
+  should be typed by a **deliberation**, not a one-shot `--set-kind`
+  call; (2) `kind` must be **reclassifiable through a recorded,
+  evidence-anchored transition** (same discipline as the done-gate's
+  `verified`/`completion_evidence`) rather than frozen at first guess —
+  today `set_kind` fills NULL only and correcting it means raw SQL. Net
+  shape: surface → deliberate → record → reclassifiable. Tracked as
+  OPEN_ITEMS #20; its first live workload is the SWE-Bench goal's
+  framing, which is also OPEN_ITEMS #8.*
 - **Where the destination check runs.** An in-process predicate (row exists, file
   on path) vs. a worker-run check (code runs, test passes) for observables that
   are behavioral rather than structural.

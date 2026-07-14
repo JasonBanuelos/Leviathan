@@ -55,6 +55,25 @@ that spawned it.
    lane, or accept Jason-initiates as the contract (§58 addendum 2 says
    the energy flow should invert the other way). *(Job 627421 log
    review, 2026-07-14.)*
+20. **Changeable goal-kind + deliberation-determined classification** —
+   two coupled gaps the Part 2 backfill surfaced (2026-07-14 review).
+   (a) `set_kind` fills NULL only and refuses to overwrite ("correcting
+   a set kind is a design conversation, not a CLI flag") — so `kind` is
+   immutable except by raw SQL, which is backwards for a system whose
+   thesis is that judgments are revised from evidence. There should be a
+   recorded, evidence-anchored reclassification path (the done-gate's
+   verified / completion_evidence discipline), written by a deliberation
+   conclusion, not a silent UPDATE. (b) The "ambiguous → surface, human
+   picks with `--set-kind`" path is right for the obvious cases (the six
+   paused traps-build destinations, goal_11bdd6e5 + its five Parts) but
+   wrong for consequential goals: goal_0947f76a ("ace SWE-Bench", 97/146
+   tasks done — the single largest body of work in the DB) wants its
+   direction-vs-destination framing decided by a deliberation, not an
+   eyeball. Resolves GROUNDING_SPEC §11's "legacy kind inference" open
+   question toward surface → deliberate → record → reclassifiable. First
+   workload doubles as #8 (first live deliberation). Design-review-gated
+   before build; GROUNDING-Part-sized (spec §8, one part per session).
+   *(This session, 2026-07-14 backfill review.)*
 
 3. **Offsite backup leg** — Drive via rclone, `drive.file` scope,
    piggybacking backup_db.py's hourly loop, env-gated
