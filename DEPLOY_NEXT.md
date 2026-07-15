@@ -1,0 +1,154 @@
+# DEPLOY_NEXT — copy-paste sheet for the next redeploy
+
+*This is the concrete instantiation of RELAUNCH_RUNBOOK.md for the
+2026-07-14 redeploy (branch `claude/grounding-part2-directions-g6towd`).
+The runbook stays the permanent process; this file is throwaway — run it
+top to bottom, then delete or overwrite it next deploy. Every command is
+copy-pasteable; ⚠️ marks a judgment point that needs your eyes.*
+
+**What ships this boot:** GROUNDING Part 2 (direction handling) +
+structural terminal-mode routing + consolidation goal_id tagging +
+lineage-first retrieval, and the enforce flip is deliberately held to the
+*next* restart (see the end).
+
+**Already done on the live DB (skip — do NOT re-run):**
+- `backfill_goal_kind.py --apply` — the two directions + seeded meta-goals
+  are typed. Verify below, don't redo.
+- `sweep_ungrounded_done.py` — reports clean.
+- `retire_task.py task_6ca4083a --include-children --apply` — done.
+
+---
+
+## 0. Cancel jobs (watchdog FIRST)
+
+```bash
+squeue -u j23
+# scancel <jobid> for each — the watchdog before the pipeline
+```
+
+## 1. Pull the deploy branch
+
+```bash
+git fetch origin claude/grounding-part2-directions-g6towd
+git checkout claude/grounding-part2-directions-g6towd
+git pull
+```
+
+## 2. Snapshot the DB (before anything opens it)
+
+```bash
+cp data/cognitive_run.db data/cognitive_run.db.pre.$(date +%s)
+```
+
+## 3. Host sanity — full offline suite (all green expected)
+
+```bash
+python3 -c "import run_cognitive"
+for t in test_*.py; do python3 "$t" >/dev/null 2>&1 && echo "PASS $t" || echo "FAIL $t"; done
+```
+Any `FAIL`: stop and fix before booting.
+
+## 4. Confirm the directions are typed (should print `direction` twice)
+
+```bash
+sqlite3 data/cognitive_run.db "SELECT id, kind FROM goals WHERE id IN ('goal_argmax_jason_r','goal_dc072e53');"
+```
+
+## 5. ⚠️ Audit roots still open (judge each: pause if children worth doing, else retire)
+
+```bash
+# the three job-627421 reactivation-capped roots — inspect first
+sqlite3 data/cognitive_run.db "SELECT id, goal, status, reactivation_count FROM tasks WHERE id IN ('task_03d97f89','task_23b448e7','task_f567e586');"
+# task_248d82f4 — same done-root + open-children shape?
+python3 retire_task.py task_248d82f4                      # dry-run, lists open descendants
+# then, per your call:  python3 retire_task.py <id> --reason "<why>" --include-children --apply
+```
+
+## 6. Type the six paused traps-build goals (all destinations)
+
+```bash
+python3 backfill_goal_kind.py --set-kind goal_11bdd6e5 --kind destination --apply   # failure-memory store (parent)
+python3 backfill_goal_kind.py --set-kind goal_d7dec3bd --kind destination --apply   # Part 1 — mechanical capture
+python3 backfill_goal_kind.py --set-kind goal_46e0f96a --kind destination --apply   # Part 2 — traps store + table
+python3 backfill_goal_kind.py --set-kind goal_826cc2ff --kind destination --apply   # Part 3 — trap_query tool
+python3 backfill_goal_kind.py --set-kind goal_b042b18f --kind destination --apply   # Part 4 — trap injection gate
+python3 backfill_goal_kind.py --set-kind goal_0a4f27b7 --kind destination --apply   # Part 5 — trap_write tool
+# SWE-bench goal: a destination that serves the research direction
+python3 backfill_goal_kind.py --set-kind goal_0947f76a --kind destination --apply
+```
+
+## 7. Look at the goal graph (read-only; see the orphans + fragmentation)
+
+```bash
+python3 goal_graph_audit.py
+# writes goal_graph.mmd — view at https://mermaid.live or a ```mermaid block
+```
+⚠️ Expect `goal_argmax_jason_r` to show "NOTHING points at this direction",
+and the freshly-typed destinations to show as orphans. That's #4c — the
+missing destination→direction edges. Don't hand-wire them here; the
+self-direction deliberation (step 11) is what proposes and creates them.
+
+## 8. Availability-override check (empty = clean)
+
+```bash
+sqlite3 data/cognitive_run.db "SELECT * FROM system_state WHERE key LIKE '%avail%';"
+```
+
+## 9. Foreground smoke boot (WARN this boot — see the end for enforce)
+
+```bash
+# make sure the gate is warn for this boot:
+grep LEVIATHAN_DONE_GATE .env || echo 'LEVIATHAN_DONE_GATE=warn' >> .env
+set -a; source .env; set +a
+python3 run_cognitive.py
+```
+Watch for, in order: migration lines (the Part 2 CHECK rebuild fired at
+step 6 if it hadn't already — expected once total); Matrix
+`(device: DqR4hgZiiC (reused))` — a NEW device here = persistence broken,
+stop; startup ping; boot structural drain (≤2 last direction cycles is
+fine — see runbook). Clean → Ctrl-C.
+
+## 10. Submit + tail
+
+```bash
+sbatch run_cognitive.sh
+tail -f logs/cognitive-<jobid>.log
+```
+First hour: `[WRITE_GUARD]` zero; no 429s; `[RetrievalPath]` — should now
+start showing `path=lineage` as consolidation tags accrue, not 100%
+global_fallback; 🧭 direction stalled-flags clear on the first
+consolidator pass, no 🚩 cycles on the two directions; `[STRUCTURAL_DROP]`
+occasional-only. Then: `python3 verify_backup.py`.
+
+## 11. Once healthy — seed the self-direction deliberation (#8) + start watchdog
+
+```bash
+python3 seed_self_direction_deliberation.py            # dry-run: read the report spec
+python3 seed_self_direction_deliberation.py --apply    # create it
+sbatch watchdog.sh                                     # NEVER before healthy
+```
+It advances on idle cycles and delivers its report through Locutus on
+conclude. When it lands, the report should NAME the destination→direction
+edge it recommends — that's how the orphans from step 7 start getting
+wired (and the graph audit is the before/after).
+
+---
+
+## NEXT RESTART — flip enforce (not this boot)
+
+After ~24h of warn read and understood, on the next normal restart:
+
+```bash
+sed -i 's/^LEVIATHAN_DONE_GATE=.*/LEVIATHAN_DONE_GATE=enforce/' .env
+# (or delete the line — enforce is the default), then restart via steps 0–10.
+```
+Post-flip watch: the first `⛔ [DONE_GATE] refused` on a live goal, then a
+second refusal → the post-mortem deliberation opening (OPEN_ITEMS #2). If
+refusals pile up with no deliberation opening, that's a bug — capture the
+log.
+
+## If it goes sideways
+
+Rollback: watchdog → `~/leviathan_stable` + the step-2 snapshot. Gate
+panic: `LEVIATHAN_DONE_GATE=off` + `LEVIATHAN_WRITE_GUARD=off` in `.env`,
+restart. Don't hand-hotfix the live checkout — fix on a branch, redeploy.

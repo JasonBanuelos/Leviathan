@@ -28,9 +28,10 @@ renderer shows the real ID instead of renumbering by position.)
 
 ### 1 · Deploy the gate-hardening branch
 Boot `LEVIATHAN_DONE_GATE=warn`, run the done-sweep + goal_11bdd6e5
-reset, watch warn, flip to enforce. The full sequence is
-RELAUNCH_RUNBOOK.md. *(§57 items 1-4 + §58; the code is on this branch,
-the deploy is Jason-on-ARC.)*
+reset, watch warn, flip to enforce on the next restart. Permanent process
+is RELAUNCH_RUNBOOK.md; the concrete copy-paste sequence for *this*
+redeploy (with completed items marked) is **DEPLOY_NEXT.md**. *(§57 items
+1-4 + §58; the code is on this branch, the deploy is Jason-on-ARC.)*
 
 ### 2 · Watch the first live refused-close → post-mortem chain
 §58 / GROUNDING Part 3 minimal core — validates the zombie-goal exit
@@ -148,8 +149,11 @@ with #20/#8, not a retrieval change.
 
 Net: (a) plumbing + (b) lineage-first retrieval shipped and close the
 retrieval-code half of #4; (c) is a goal-graph judgment task that rides
-with the self-direction deliberation, not standalone work. Flagship
-VITALS exhibit. *(§46; "first Opus item" per §54; diagnosis 2026-07-14.)*
+with the self-direction deliberation, not standalone work. Visibility
+tool shipped 2026-07-14: `goal_graph_audit.py` (read-only) reports
+orphaned goals + per-direction descendant counts and writes a Mermaid
+diagram of the DAG — the before/after instrument for (c). Flagship VITALS
+exhibit. *(§46; "first Opus item" per §54; diagnosis 2026-07-14.)*
 
 ### 6 · Locutus Phase 2 salience-as-code
 Altitude/dedup gate at the deliver() chokepoint: housekeeping never
@@ -165,10 +169,18 @@ inverts the energy flow from Jason-initiates to Jason-reacts — the
 fatigue constraint's cheapest direction.)*
 
 ### 8 · First live deliberation as validation workload
-Candidate topic upgraded from abstract goals-thinking to "design the
-honest SWE-bench solver loop + its decomposition" (thesis item 1; the
-§55 blob ensemble's only 10/10 consensus was that the solver loop was
-never built). *(§53 item 2 + §57 career frame, merged.)*
+Reframed 2026-07-14 to the self-direction decision: "what should I be
+working on, and why?" — derived from the two confirmed directions,
+argued with evidence, concluded as a short report through Locutus.
+Broader than the earlier "design the SWE-bench solver loop" framing (that
+becomes a likely *output*, not the seed) so the run also validates
+self-direction, not just one pre-chosen topic. **Ready to seed:**
+`seed_self_direction_deliberation.py` (idempotent, dry-run default) carries
+the framing + a 6-point report spec baked into the deliberation question,
+including "name the contributes_to edge your recommendation implies" — so
+the report is also the first mechanism that wires the #4c orphans up to
+the directions. Run it post-healthy-boot (DEPLOY_NEXT.md step 11).
+*(§53 item 2 + §57 career frame, merged; reframed this session.)*
 
 ### 9 · VITALS Parts 1-3 then OUTCOME_SENSE Parts 1-3
 A session each, against live data. OUTCOME_SENSE is now also the

@@ -66,7 +66,8 @@ python3 test_rate_limiter.py && python3 test_matrix_device_persistence.py && \
 python3 test_watchdog_heartbeat.py && python3 test_direction_drift.py && \
 python3 test_structural_terminal_modes.py && \
 python3 test_consolidation_goal_tagging.py && \
-python3 test_retrieval_lineage_first.py
+python3 test_retrieval_lineage_first.py && \
+python3 test_goal_graph_audit.py
 ```
 
 ---
@@ -297,6 +298,7 @@ sqlite3 data/cognitive_run.db "SELECT id, done_refusal_count FROM goals WHERE do
 python3 sweep_ungrounded_done.py    # should trend toward clean
 python3 backfill_goal_kind.py       # report-only; ambiguous list should shrink
 python3 diagnose_retrieval.py       # read-only; the OPEN_ITEMS #4 verdict
+python3 goal_graph_audit.py         # read-only; orphans + Mermaid DAG (#4c)
 ```
 
 Good signal: 'stale_leaf_review' cycles present only when stale leaves
