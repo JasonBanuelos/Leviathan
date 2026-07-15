@@ -130,18 +130,26 @@ merges it into the candidate set *before* the empty-check and tier sort,
 so the goal's own record is always a candidate regardless of term
 overlap. test_retrieval_lineage_first.py.
 
-**(c) Graph fragmentation — OPEN, overlaps #20/#8.** goal_argmax_jason_r
-has NO outbound contributes_to/requires edges (lineage_size=1, "just the
-goal itself"); other roots' lineages are 3–7. Even with (a)+(b), a
-direction not edged into its work graph has a lineage of only itself, so
-its pool stays whatever is tagged directly to it. The goal DAG needs its
-edges built — the same linking #20 (destination → direction) and the #8
-self-direction deliberation both assume. This is the last layer before
-retrieval genuinely serves the directions.
+**(c) Destination→direction linkage — OPEN, judgment not code; #20/#8.**
+NOT a retrieval-code gap (corrected 2026-07-14): `get_goal_lineage` walks
+*outward* — a goal → what it contributes_to — so a top-level direction
+legitimately has lineage_size=1 (it serves nothing above it), and (a)+(b)
+already let a direction retrieve its own directly-tagged memories. The
+diagnose's ⚠️ on goal_argmax_jason_r's missing outbound edges was
+over-eager. The real gap points the other way: destinations aren't
+reliably edged UP to the directions they serve, so leaf work doesn't
+inherit direction-level context and a direction can't see its descendants
+(the served/not-served sensor, OUTCOME_SENSE). The tools already exist
+(`add_goal_edge`; `set_goal` takes edges) — what's missing is the
+judgment of which goal serves which direction, i.e. a `contributes_to`
+edge, i.e. exactly what the #8 self-direction deliberation produces. So
+this is edge backfill on existing goals + go-forward linkage, carried
+with #20/#8, not a retrieval change.
 
-Net: (a) plumbing + (b) lineage-first retrieval shipped; (c) the goal-graph
-edges is the remaining blocker. Flagship VITALS exhibit. *(§46; "first
-Opus item" per §54; diagnosis 2026-07-14.)*
+Net: (a) plumbing + (b) lineage-first retrieval shipped and close the
+retrieval-code half of #4; (c) is a goal-graph judgment task that rides
+with the self-direction deliberation, not standalone work. Flagship
+VITALS exhibit. *(§46; "first Opus item" per §54; diagnosis 2026-07-14.)*
 
 ### 6 · Locutus Phase 2 salience-as-code
 Altitude/dedup gate at the deliver() chokepoint: housekeeping never
