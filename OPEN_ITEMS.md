@@ -14,145 +14,185 @@ file in the same commit. An item leaves this file only by being DONE
 with why). Each item carries provenance back to the briefing section
 that spawned it.
 
+**Numbering:** the number on each item is a **stable ID** (for
+provenance and cross-reference), *not* a position. An item keeps its
+number as it moves between Now / Next / Holding; within a section the
+physical order is the rough priority. New items take the next free
+integer. (This is why the IDs look out of sequence — that's expected.
+Items are `###` headings, not a numbered list, precisely so the
+renderer shows the real ID instead of renumbering by position.)
+
 ---
 
 ## Now (deploy-blocking or next session)
 
-1. **Deploy the gate-hardening branch** — boot `LEVIATHAN_DONE_GATE=warn`,
-   run the done-sweep + goal_11bdd6e5 reset, watch warn, flip to enforce.
-   The full sequence is RELAUNCH_RUNBOOK.md. *(§57 items 1-4 + §58; the
-   code is on this branch, the deploy is Jason-on-ARC.)*
-2. **Watch the first live refused-close → post-mortem chain** (§58 /
-   GROUNDING Part 3 minimal core) — validates the zombie-goal exit lane
-   on real data. *(§57 fresh-eyes item 1.)*
+### 1 · Deploy the gate-hardening branch
+Boot `LEVIATHAN_DONE_GATE=warn`, run the done-sweep + goal_11bdd6e5
+reset, watch warn, flip to enforce. The full sequence is
+RELAUNCH_RUNBOOK.md. *(§57 items 1-4 + §58; the code is on this branch,
+the deploy is Jason-on-ARC.)*
+
+### 2 · Watch the first live refused-close → post-mortem chain
+§58 / GROUNDING Part 3 minimal core — validates the zombie-goal exit
+lane on real data. *(§57 fresh-eyes item 1.)*
+
+---
 
 ## Next (post-deploy, roughly in order)
 
-2a. **GROUNDING_AUDIT F2 shape (b) — reviewer with read-only tools** —
-   the mechanical pre-check (shipped 2026-07-13) verifies that claimed
-   files EXIST, not that their content is what the worker says; shape (b)
-   gives the reviewer `run_bash_readonly` and requires verification of
-   one claimed artifact before `passed=true`. Shape (c), real test
-   execution, is thesis item 1's eval substrate. *(GROUNDING_AUDIT.md;
-   renumbered from the original 2a when its cheapest slice shipped.)*
-2c. **GROUNDING_AUDIT F4+F5+F7-F10 batch** — resolved_task_ids hoist +
-   reason + scoping; supersession relatedness check; switch_project
-   target validation; paused-dwell vital; fast-path task shape (includes
-   F3's residue: batch classification instead of tail-only); weight-
-   bump cap. Fix shapes written in the audit. *(GROUNDING_AUDIT.md.)*
-19. **Structural lane has no execution verb** — job 627421 (18.5h,
-   no active project): every one of the run's 62 brainstormer decisions
-   came from a structural cycle, and the lane silently dropped every
-   terminal mode except mark_goal_done — 7×worker_prompt, 2×new_project,
-   2×needs_human, 1×project_complete. The model designed three plausible
-   project trees (TDD, code review, RCA), could not staff any of them
-   (task dispatch lives in the project lane, which only wakes on a Jason
-   message), paused everything, asked for Jason twice, and was never
-   heard. Shipped 2026-07-14 as mitigation: needs_human now routes
-   through Locutus, all other drops are loud + chronicled
-   ([STRUCTURAL_DROP]). The remaining design decision is Jason's: give
-   the structural lane a bounded dispatch verb, or a no-project project
-   lane, or accept Jason-initiates as the contract (§58 addendum 2 says
-   the energy flow should invert the other way). *(Job 627421 log
-   review, 2026-07-14.)*
-20. **Changeable goal-kind + deliberation-determined classification** —
-   two coupled gaps the Part 2 backfill surfaced (2026-07-14 review).
-   (a) `set_kind` fills NULL only and refuses to overwrite ("correcting
-   a set kind is a design conversation, not a CLI flag") — so `kind` is
-   immutable except by raw SQL, which is backwards for a system whose
-   thesis is that judgments are revised from evidence. There should be a
-   recorded, evidence-anchored reclassification path (the done-gate's
-   verified / completion_evidence discipline), written by a deliberation
-   conclusion, not a silent UPDATE. (b) The "ambiguous → surface, human
-   picks with `--set-kind`" path is right for the obvious cases (the six
-   paused traps-build destinations, goal_11bdd6e5 + its five Parts) but
-   wrong for consequential goals: goal_0947f76a ("ace SWE-Bench", 97/146
-   tasks done — the single largest body of work in the DB) wants its
-   direction-vs-destination framing decided by a deliberation, not an
-   eyeball. Resolves GROUNDING_SPEC §11's "legacy kind inference" open
-   question toward surface → deliberate → record → reclassifiable. First
-   workload doubles as #8 (first live deliberation). Design-review-gated
-   before build; GROUNDING-Part-sized (spec §8, one part per session).
-   *(This session, 2026-07-14 backfill review.)*
+### 2a · GROUNDING_AUDIT F2 shape (b) — reviewer with read-only tools
+The mechanical pre-check (shipped 2026-07-13) verifies that claimed
+files EXIST, not that their content is what the worker says; shape (b)
+gives the reviewer `run_bash_readonly` and requires verification of one
+claimed artifact before `passed=true`. Shape (c), real test execution,
+is thesis item 1's eval substrate. *(GROUNDING_AUDIT.md; renumbered from
+the original 2a when its cheapest slice shipped.)*
 
-3. **Offsite backup leg** — Drive via rclone, `drive.file` scope,
-   piggybacking backup_db.py's hourly loop, env-gated
-   `LEVIATHAN_OFFSITE_REMOTE`. Destination decided 2026-07-03 (§53);
-   empirically argued by the §54 incident ("the backup loop paid for
-   itself on day one"). One session. *(§53 addendum 2; dropped from §57's
-   list — restored here.)*
-4. **Retrieval global_fallback diagnosis → fix** — diagnosis script
-   shipped 2026-07-14 (`diagnose_retrieval.py`, strictly read-only:
-   sqlite URI mode=ro, deliberately no MiniDatabase so opening can never
-   fire migrations); run it on ARC against the live DB. Code-side
-   finding already recorded: `consolidation._store_entries` never passes
-   goal_id to create_memory_entry — only scratchpad distillation tags
-   memories — so lineage-empty-of-data is near-confirmed; the script
-   settles it against live data and prints the fix shape (stamp goal_id
-   at consolidation time from the batch's tasks, then backfill the
-   corpus). Re-confirmed live on job 627421: 74/74 [RetrievalPath]
-   lines global_fallback, in_lineage=0 on every one. Flagship VITALS
-   exhibit. *(§46; "first Opus item" per §54;
-   dropped from §57's list — restored here; script 2026-07-14.)*
-6. **Locutus Phase 2 salience-as-code** — altitude/dedup gate at the
-   deliver() chokepoint: housekeeping never sends; similar-kind sends
-   collapse into the living draft even with the door open. *(§57 item 7;
-   the relationship-contract altitude rule, currently prompt-discipline
-   only.)*
-7. **3-day report generator (Locutus Phase 3)** — first deliverable under
-   the §57 relationship contract; doubles as the research-writeup
-   pipeline. Consider hand-assembling report #1 first to set the format
-   bar. *(§57 item 8. Priority-bumped by §58 addendum 2: it inverts the
-   energy flow from Jason-initiates to Jason-reacts — the fatigue
-   constraint's cheapest direction.)*
-8. **First live deliberation as validation workload** — candidate topic
-   upgraded from abstract goals-thinking to "design the honest SWE-bench
-   solver loop + its decomposition" (thesis item 1; the §55 blob
-   ensemble's only 10/10 consensus was that the solver loop was never
-   built). *(§53 item 2 + §57 career frame, merged.)*
-9. **VITALS Parts 1-3** then **OUTCOME_SENSE Parts 1-3** — a session
-   each, against live data. OUTCOME_SENSE is now also the interlock that
-   grounds direction goals (GROUNDING §5). *(§53 items 4-5.)*
+### 2c · GROUNDING_AUDIT F4+F5+F7-F10 batch
+resolved_task_ids hoist + reason + scoping; supersession relatedness
+check; switch_project target validation; paused-dwell vital; fast-path
+task shape (includes F3's residue: batch classification instead of
+tail-only); weight-bump cap. Fix shapes written in the audit.
+*(GROUNDING_AUDIT.md.)*
+
+### 19 · Structural lane has no execution verb
+Job 627421 (18.5h, no active project): every one of the run's 62
+brainstormer decisions came from a structural cycle, and the lane
+silently dropped every terminal mode except mark_goal_done —
+7×worker_prompt, 2×new_project, 2×needs_human, 1×project_complete. The
+model designed three plausible project trees (TDD, code review, RCA),
+could not staff any of them (task dispatch lives in the project lane,
+which only wakes on a Jason message), paused everything, asked for Jason
+twice, and was never heard. Shipped 2026-07-14 as mitigation:
+needs_human now routes through Locutus, all other drops are loud +
+chronicled (`[STRUCTURAL_DROP]`). The remaining design decision is
+Jason's: give the structural lane a bounded dispatch verb, or a
+no-project project lane, or accept Jason-initiates as the contract (§58
+addendum 2 says the energy flow should invert the other way). *(Job
+627421 log review, 2026-07-14.)*
+
+### 20 · Changeable goal-kind + deliberation-determined classification
+Two coupled gaps the Part 2 backfill surfaced (2026-07-14 review).
+
+**(a)** `set_kind` fills NULL only and refuses to overwrite ("correcting
+a set kind is a design conversation, not a CLI flag") — so `kind` is
+immutable except by raw SQL, which is backwards for a system whose
+thesis is that judgments are revised from evidence. There should be a
+recorded, evidence-anchored reclassification path (the done-gate's
+`verified` / `completion_evidence` discipline), written by a
+deliberation conclusion, not a silent UPDATE.
+
+**(b)** The "ambiguous → surface, human picks with `--set-kind`" path is
+right for the obvious cases (the six paused traps-build destinations,
+goal_11bdd6e5 + its five Parts) but wrong for consequential goals:
+goal_0947f76a ("ace SWE-Bench", 97/146 tasks done — the single largest
+body of work in the DB) is best modelled as a **destination** (a
+checkable benchmark milestone) that `contributes_to` the research
+**direction** — and that framing call wants a deliberation, not an
+eyeball.
+
+Resolves GROUNDING_SPEC §11's "legacy kind inference" open question
+toward surface → deliberate → record → reclassifiable. First workload
+doubles as #8 (first live deliberation). Design-review-gated before
+build; GROUNDING-Part-sized (spec §8, one part per session). *(This
+session, 2026-07-14 backfill review.)*
+
+### 3 · Offsite backup leg
+Drive via rclone, `drive.file` scope, piggybacking backup_db.py's hourly
+loop, env-gated `LEVIATHAN_OFFSITE_REMOTE`. Destination decided
+2026-07-03 (§53); empirically argued by the §54 incident ("the backup
+loop paid for itself on day one"). One session. *(§53 addendum 2;
+dropped from §57's list — restored here.)*
+
+### 4 · Retrieval global_fallback diagnosis → fix
+Diagnosis script shipped 2026-07-14 (`diagnose_retrieval.py`, strictly
+read-only: sqlite URI mode=ro, deliberately no MiniDatabase so opening
+can never fire migrations); run it on ARC against the live DB. Code-side
+finding already recorded: `consolidation._store_entries` never passes
+goal_id to create_memory_entry — only scratchpad distillation tags
+memories — so lineage-empty-of-data is near-confirmed; the script
+settles it against live data and prints the fix shape (stamp goal_id at
+consolidation time from the batch's tasks, then backfill the corpus).
+Re-confirmed live on job 627421: 74/74 `[RetrievalPath]` lines
+global_fallback, in_lineage=0 on every one. Flagship VITALS exhibit.
+*(§46; "first Opus item" per §54; dropped from §57's list — restored
+here; script 2026-07-14.)*
+
+### 6 · Locutus Phase 2 salience-as-code
+Altitude/dedup gate at the deliver() chokepoint: housekeeping never
+sends; similar-kind sends collapse into the living draft even with the
+door open. *(§57 item 7; the relationship-contract altitude rule,
+currently prompt-discipline only.)*
+
+### 7 · 3-day report generator (Locutus Phase 3)
+First deliverable under the §57 relationship contract; doubles as the
+research-writeup pipeline. Consider hand-assembling report #1 first to
+set the format bar. *(§57 item 8. Priority-bumped by §58 addendum 2: it
+inverts the energy flow from Jason-initiates to Jason-reacts — the
+fatigue constraint's cheapest direction.)*
+
+### 8 · First live deliberation as validation workload
+Candidate topic upgraded from abstract goals-thinking to "design the
+honest SWE-bench solver loop + its decomposition" (thesis item 1; the
+§55 blob ensemble's only 10/10 consensus was that the solver loop was
+never built). *(§53 item 2 + §57 career frame, merged.)*
+
+### 9 · VITALS Parts 1-3 then OUTCOME_SENSE Parts 1-3
+A session each, against live data. OUTCOME_SENSE is now also the
+interlock that grounds direction goals (GROUNDING §5). *(§53 items 4-5.)*
+
+---
 
 ## Holding (needs Jason, or blocked on something above)
 
-10. **Operating Agreement doc** — falls out of the career/life
-    conversations; wires into Locutus + the done-gate + confirm triggers.
-    *(§57 item 9.)*
-11. **Notion journal ingestion** — rolling consolidation shape; the
-    evidence stream for the r-model / §6 bars. Parked until the comms
-    contract is running. *(§57.)*
-12. **Archive the 618486 log durably** — `a2745b56-cognitive618486.log`
-    is figure-1 case-study data ("the bug is the thesis") but lives only
-    where it was uploaded from. Cheap: commit it or push to the Drive leg
-    once #3 exists. *(§57 career frame; not in any open list until now.)*
-14. **GLM 5.2 cross-family experiments** — most interesting as
-    adversarial/fresh-eyes pressure, not a brainstormer swap. Hold until
-    the churn fixes have soaked. *(§55.)*
-15. **Deferred spec parts on observed signal** — morning-review cycle,
-    DAG-diff report visual, consolidator distillation of concluded
-    journals (the memory-integration seam). *(DELIBERATION_SPEC §7 via
-    §53 item 5.)*
-16. **Over-budget cycle starts** (−722/−2318 tok observed 617798) — needs
-    context-builder diagnosis against live manifests before changing
-    budget math. *(§55 item 5.)*
-17. **Draft read/rewrite tools** — "refine the held report before
-    morning" is impossible while the living draft is append-only.
-    *(§55; pairs with #6.)*
-18a. **Rotate the Matrix bot password** — it sat hardcoded in watchdog.sh
-    from creation until 2026-07-13 and remains readable in git history
-    until rotated (Jason: "I'll probably change it later"). The move-out
-    is done; rotation makes it stick. One password change + .env edit.
-    *(2026-07-13 session; precedent: the 2026-04-18 history purge noted
-    in run_cognitive.sh.)*
-18. **Post-ARC compute substrate plan** — "theoretically no end state"
-    (Jason, §58 addendum) but the entity lives on a lease that ends with
-    the PhD. Candidate paths: employer compute (IP-assignment /
-    acceptable-use hazard — an employer-hosted Leviathan can be owned or
-    killed by policy), own company, or owned hardware for the substrate
-    with inference rented as a commodity. Standing design discipline
-    starting now: keep identity in the data, model-family independence,
-    nothing ARC-specific load-bearing. *(§58 addendum.)*
+### 10 · Operating Agreement doc
+Falls out of the career/life conversations; wires into Locutus + the
+done-gate + confirm triggers. *(§57 item 9.)*
+
+### 11 · Notion journal ingestion
+Rolling consolidation shape; the evidence stream for the r-model / §6
+bars. Parked until the comms contract is running. *(§57.)*
+
+### 12 · Archive the 618486 log durably
+`a2745b56-cognitive618486.log` is figure-1 case-study data ("the bug is
+the thesis") but lives only where it was uploaded from. Cheap: commit it
+or push to the Drive leg once #3 exists. *(§57 career frame; not in any
+open list until now.)*
+
+### 14 · GLM 5.2 cross-family experiments
+Most interesting as adversarial/fresh-eyes pressure, not a brainstormer
+swap. Hold until the churn fixes have soaked. *(§55.)*
+
+### 15 · Deferred spec parts on observed signal
+Morning-review cycle, DAG-diff report visual, consolidator distillation
+of concluded journals (the memory-integration seam). *(DELIBERATION_SPEC
+§7 via §53 item 5.)*
+
+### 16 · Over-budget cycle starts
+(−722/−2318 tok observed 617798) — needs context-builder diagnosis
+against live manifests before changing budget math. *(§55 item 5.)*
+
+### 17 · Draft read/rewrite tools
+"Refine the held report before morning" is impossible while the living
+draft is append-only. *(§55; pairs with #6.)*
+
+### 18a · Rotate the Matrix bot password
+It sat hardcoded in watchdog.sh from creation until 2026-07-13 and
+remains readable in git history until rotated (Jason: "I'll probably
+change it later"). The move-out is done; rotation makes it stick. One
+password change + .env edit. *(2026-07-13 session; precedent: the
+2026-04-18 history purge noted in run_cognitive.sh.)*
+
+### 18 · Post-ARC compute substrate plan
+"Theoretically no end state" (Jason, §58 addendum) but the entity lives
+on a lease that ends with the PhD. Candidate paths: employer compute
+(IP-assignment / acceptable-use hazard — an employer-hosted Leviathan
+can be owned or killed by policy), own company, or owned hardware for
+the substrate with inference rented as a commodity. Standing design
+discipline starting now: keep identity in the data, model-family
+independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
+
+---
 
 ## Done / killed log
 
