@@ -104,19 +104,41 @@ loop, env-gated `LEVIATHAN_OFFSITE_REMOTE`. Destination decided
 loop paid for itself on day one"). One session. *(§53 addendum 2;
 dropped from §57's list — restored here.)*
 
-### 4 · Retrieval global_fallback diagnosis → fix
-Diagnosis script shipped 2026-07-14 (`diagnose_retrieval.py`, strictly
-read-only: sqlite URI mode=ro, deliberately no MiniDatabase so opening
-can never fire migrations); run it on ARC against the live DB. Code-side
-finding already recorded: `consolidation._store_entries` never passes
-goal_id to create_memory_entry — only scratchpad distillation tags
-memories — so lineage-empty-of-data is near-confirmed; the script
-settles it against live data and prints the fix shape (stamp goal_id at
-consolidation time from the batch's tasks, then backfill the corpus).
-Re-confirmed live on job 627421: 74/74 `[RetrievalPath]` lines
-global_fallback, in_lineage=0 on every one. Flagship VITALS exhibit.
-*(§46; "first Opus item" per §54; dropped from §57's list — restored
-here; script 2026-07-14.)*
+### 4 · Retrieval global_fallback — a three-layer fix
+`diagnose_retrieval.py` (read-only) run against the live DB 2026-07-14
+split the 100% global_fallback into three distinct causes:
+
+**(a) Plumbing — SHIPPED 2026-07-14.** `consolidation._store_entries`
+never passed goal_id, so 830/894 active memories (94%) were NULL-tagged;
+only scratchpad distillations carried a goal. Now a single-goal batch
+stamps its goal_id on the extracted entries (cross-goal / messages-only
+left NULL — the LLM extracts from merged batch text, so there is no
+honest per-entry attribution). Corpus heals forward; historical NULLs
+not backfilled (attribution already gone). `get_unconsolidated_tasks`
+now carries goal_id. test_consolidation_goal_tagging.py.
+
+**(b) Retrieval is FTS-first, lineage-second — OPEN, highest leverage.**
+`context._auto_retrieve_memories` runs the three weighted FTS sub-queries
+FIRST, then only re-ranks the *matched* set by lineage tier
+(context.py:915). A goal's own in-lineage memory is surfaced only if it
+also matches the current cycle's search vocabulary — so a non-empty
+tier-0 pool still returns global_fallback when the memory's words differ
+from the query's (diagnose shows roots with tier-0 pool=6 and =3, yet the
+soak logged 100% global_fallback). Fix shape: a lineage-first pass — pull
+the top-K in-lineage memories directly (weight/recency), then fill the
+rest with the FTS fusion — so the goal's own record is always in scope
+regardless of term overlap.
+
+**(c) Graph fragmentation — OPEN, overlaps #20/#8.** goal_argmax_jason_r
+has NO outbound contributes_to/requires edges (lineage_size=1, "just the
+goal itself"); other roots' lineages are 3–7. A direction not edged into
+its work graph reaches no memories however well-tagged the corpus is. The
+goal DAG needs its edges built — the same linking #20 (destination →
+direction) and the #8 self-direction deliberation both assume.
+
+Net: (a) was necessary but not sufficient; (b) is the next piece to build.
+Flagship VITALS exhibit. *(§46; "first Opus item" per §54; diagnosis
+2026-07-14.)*
 
 ### 6 · Locutus Phase 2 salience-as-code
 Altitude/dedup gate at the deliver() chokepoint: housekeeping never
@@ -196,6 +218,16 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-07-14 — DONE: consolidation goal_id tagging (OPEN_ITEMS #4
+  plumbing layer, part a) — `_store_entries` stamps a single-goal
+  batch's goal_id onto its extracted memory entries (cross-goal /
+  messages-only left NULL, no fabricated attribution);
+  `get_unconsolidated_tasks` now carries goal_id. Fixes the 94%-NULL
+  corpus going forward (heal-forward; historical NULLs not backfilled —
+  attribution is gone). The live diagnose surfaced two remaining #4
+  layers: FTS-first tiering (b, highest leverage) and goal-graph
+  fragmentation (c). test_consolidation_goal_tagging.py 9/9; full
+  offline suite green (21 files).
 - 2026-07-14 — DONE: structural terminal-mode drops made loud (job
   627421 finding; the mitigation half of new item 19) — terminal
   needs_human from a structural cycle now routes through the ordinary

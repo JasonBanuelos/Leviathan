@@ -895,8 +895,22 @@ class ConsolidationEngine:
             return None
 
     def _store_entries(self, entries: list[dict], batch: dict):
-        """Store extracted memory entries in the database."""
-        # Determine the source timestamp from the batch
+        """Store extracted memory entries in the database.
+
+        Entries are stamped with the batch's goal_id when — and only when —
+        the batch is unambiguously single-goal (every task in it shares one
+        non-NULL goal_id). A cross-goal or messages-only batch leaves
+        goal_id NULL: the consolidation LLM extracts each entry from the
+        merged batch text, so there is no honest per-entry attribution to
+        recover, and guessing one would poison context.py's lineage-tiered
+        retrieval (OPEN_ITEMS #4). Single-goal batches are the common case
+        while the system is heads-down on one project — exactly when
+        lineage-scoped recall matters — so this tags the memories retrieval
+        can actually use without fabricating the rest. Historical NULL
+        rows are left as-is (their source attribution is already gone); the
+        corpus heals forward.
+        """
+        # Determine the source timestamp from the batch (latest event in it)
         timestamps = []
         for msg in batch.get("messages", []):
             if msg.get("created_at"):
@@ -904,8 +918,21 @@ class ConsolidationEngine:
         for task in batch.get("tasks", []):
             if task.get("updated_at"):
                 timestamps.append(task["updated_at"])
-        # Use the midpoint of the batch as the source timestamp
         source_ts = max(timestamps) if timestamps else None
+
+        # Single-goal batch → stamp it; cross-goal or messages-only → NULL.
+        batch_goal_ids = {
+            t.get("goal_id") for t in batch.get("tasks", []) if t.get("goal_id")
+        }
+        batch_goal_id = (
+            next(iter(batch_goal_ids)) if len(batch_goal_ids) == 1 else None
+        )
+        if batch_goal_id:
+            print(f"   ↳ tagging entries to goal {batch_goal_id} "
+                  f"(single-goal batch)")
+        elif len(batch_goal_ids) > 1:
+            print(f"   ↳ batch spans {len(batch_goal_ids)} goals — entries left "
+                  f"goal-untagged (no honest per-entry attribution)")
 
         for entry in entries:
             try:
@@ -916,6 +943,7 @@ class ConsolidationEngine:
                     source_refs="consolidation",
                     source_timestamp=source_ts,
                     supersedes=entry.get("supersedes"),
+                    goal_id=batch_goal_id,
                 )
                 if result.get("is_duplicate"):
                     existing_id = result.get("existing_id")

@@ -3761,8 +3761,8 @@ class MiniDatabase:
         cursor_state = self.get_consolidation_cursor()
         with self._get_connection() as conn:
             cursor = conn.execute(
-                """SELECT id, goal, result_summary, reviewer_verdict, status,
-                          context_blob, updated_at
+                """SELECT id, goal, goal_id, result_summary, reviewer_verdict,
+                          status, context_blob, updated_at
                    FROM tasks
                    WHERE status IN ('done', 'failed', 'stuck')
                      AND updated_at > ?
