@@ -117,28 +117,31 @@ honest per-entry attribution). Corpus heals forward; historical NULLs
 not backfilled (attribution already gone). `get_unconsolidated_tasks`
 now carries goal_id. test_consolidation_goal_tagging.py.
 
-**(b) Retrieval is FTS-first, lineage-second — OPEN, highest leverage.**
-`context._auto_retrieve_memories` runs the three weighted FTS sub-queries
-FIRST, then only re-ranks the *matched* set by lineage tier
-(context.py:915). A goal's own in-lineage memory is surfaced only if it
-also matches the current cycle's search vocabulary — so a non-empty
-tier-0 pool still returns global_fallback when the memory's words differ
-from the query's (diagnose shows roots with tier-0 pool=6 and =3, yet the
-soak logged 100% global_fallback). Fix shape: a lineage-first pass — pull
-the top-K in-lineage memories directly (weight/recency), then fill the
-rest with the FTS fusion — so the goal's own record is always in scope
-regardless of term overlap.
+**(b) Retrieval was FTS-first, lineage-second — SHIPPED 2026-07-14.**
+`context._auto_retrieve_memories` built its candidate set from the three
+weighted FTS sub-queries, then only re-ranked the *matched* set by
+lineage tier — so a goal's own in-lineage memory surfaced only if it also
+matched the cycle's search vocabulary, and a non-empty tier-0 pool still
+read as global_fallback when the memory's words differed from the query's
+(diagnose showed roots with tier-0 pool=6 and =3 yet 100% global_fallback
+in the soak). Fixed with a lineage-first leg: `db.get_active_memories_for_goals`
+pulls the goal-lineage pool directly (weight/recency, no term match) and
+merges it into the candidate set *before* the empty-check and tier sort,
+so the goal's own record is always a candidate regardless of term
+overlap. test_retrieval_lineage_first.py.
 
 **(c) Graph fragmentation — OPEN, overlaps #20/#8.** goal_argmax_jason_r
 has NO outbound contributes_to/requires edges (lineage_size=1, "just the
-goal itself"); other roots' lineages are 3–7. A direction not edged into
-its work graph reaches no memories however well-tagged the corpus is. The
-goal DAG needs its edges built — the same linking #20 (destination →
-direction) and the #8 self-direction deliberation both assume.
+goal itself"); other roots' lineages are 3–7. Even with (a)+(b), a
+direction not edged into its work graph has a lineage of only itself, so
+its pool stays whatever is tagged directly to it. The goal DAG needs its
+edges built — the same linking #20 (destination → direction) and the #8
+self-direction deliberation both assume. This is the last layer before
+retrieval genuinely serves the directions.
 
-Net: (a) was necessary but not sufficient; (b) is the next piece to build.
-Flagship VITALS exhibit. *(§46; "first Opus item" per §54; diagnosis
-2026-07-14.)*
+Net: (a) plumbing + (b) lineage-first retrieval shipped; (c) the goal-graph
+edges is the remaining blocker. Flagship VITALS exhibit. *(§46; "first
+Opus item" per §54; diagnosis 2026-07-14.)*
 
 ### 6 · Locutus Phase 2 salience-as-code
 Altitude/dedup gate at the deliver() chokepoint: housekeeping never
@@ -218,6 +221,17 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-07-14 — DONE: lineage-first retrieval (OPEN_ITEMS #4b) —
+  `context._auto_retrieve_memories` was FTS-first / lineage-second, so a
+  goal's own memory surfaced only when it shared the query's vocabulary
+  (roots with tier-0 pools of 6 and 3 still logged 100% global_fallback).
+  New `db.get_active_memories_for_goals` pulls the lineage pool directly
+  (weight/recency, no term match); the retrieval merges it into the
+  candidate set before the empty-check + tier sort, so the goal's own
+  record is always a candidate. test_retrieval_lineage_first.py 10/10
+  (incl. the exact bug shape: a disjoint-vocabulary lineage memory now
+  retrieved, path=lineage; global_fallback + no_lineage paths intact).
+  Full offline suite green (22 files).
 - 2026-07-14 — DONE: consolidation goal_id tagging (OPEN_ITEMS #4
   plumbing layer, part a) — `_store_entries` stamps a single-goal
   batch's goal_id onto its extracted memory entries (cross-goal /

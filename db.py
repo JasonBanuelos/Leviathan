@@ -3680,6 +3680,34 @@ class MiniDatabase:
             print(f"⚠️  Memory search failed for '{clean_query}': {e}")
             return []
 
+    def get_active_memories_for_goals(
+        self, goal_ids, limit: int = 10
+    ) -> list[dict]:
+        """Active memories tagged with any goal in ``goal_ids``, best first.
+
+        Ordered by weight then recency — NOT by term match. This is the
+        lineage-first leg of context.py's tiered retrieval (OPEN_ITEMS #4b):
+        FTS search only surfaces a goal's own memories when they happen to
+        share vocabulary with the query, so a goal whose record is worded
+        differently reads as global_fallback despite having a non-empty
+        lineage pool. Pulling the pool directly guarantees the goal's own
+        memories are candidates regardless of term overlap; the caller
+        fuses them with the FTS results and lets the tier sort rank.
+        """
+        ids = [g for g in (goal_ids or []) if g]
+        if not ids:
+            return []
+        placeholders = ",".join("?" for _ in ids)
+        sql = f"""
+            SELECT * FROM memory_entries
+            WHERE status = 'active' AND goal_id IN ({placeholders})
+            ORDER BY weight DESC, COALESCE(source_timestamp, created_at) DESC
+            LIMIT ?
+        """
+        with self._get_connection() as conn:
+            cursor = conn.execute(sql, (*ids, limit))
+            return [dict(row) for row in cursor.fetchall()]
+
     def get_pinned_memories(self) -> list[dict]:
         """Get all pinned memory entries."""
         with self._get_connection() as conn:

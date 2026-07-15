@@ -885,6 +885,36 @@ class ContextBuilder:
                 slot[0] += rr
                 slot[2].add(label)
 
+        # -------------------------------------------------------------
+        # 2b. Lineage-first leg (OPEN_ITEMS #4b). The FTS fusion above only
+        #     finds a memory when it shares vocabulary with the query, so a
+        #     goal's own record — worded in its own terms — reads as
+        #     global_fallback even with a non-empty lineage pool. Pull that
+        #     pool directly (by weight/recency, no term match) and merge it
+        #     into `scored` so the tier sort below can prefer it. Merged
+        #     with a zero base score: an entry that ALSO matched the FTS
+        #     fusion keeps its earned score and leads within tier-0; a
+        #     purely-lineage entry sits at score 0 but still outranks every
+        #     out-of-lineage result on tier. Runs before the empty check so
+        #     a goal whose query matched nothing still surfaces its record.
+        # -------------------------------------------------------------
+        lineage: set = set()
+        if root_task and root_task.get("goal_id"):
+            try:
+                lineage = self.db.get_goal_lineage(root_task["goal_id"])
+            except Exception as e:
+                print(f"⚠️  goal lineage lookup failed: {e}")
+
+        if lineage:
+            try:
+                for entry in self.db.get_active_memories_for_goals(
+                    lineage, limit=max(limit * 2, 8)
+                ):
+                    # setdefault so an FTS-matched entry keeps its score/sources
+                    scored.setdefault(entry["id"], [0.0, entry, set()])
+            except Exception as e:
+                print(f"⚠️  lineage-first memory fetch failed: {e}")
+
         if not scored:
             return []
 
@@ -896,12 +926,6 @@ class ContextBuilder:
         #    an out-of-lineage goal sink to the last tier, used only if
         #    nothing else fills the slot.
         # -------------------------------------------------------------
-        lineage: set = set()
-        if root_task and root_task.get("goal_id"):
-            try:
-                lineage = self.db.get_goal_lineage(root_task["goal_id"])
-            except Exception as e:
-                print(f"⚠️  goal lineage lookup failed: {e}")
 
         def _tier(entry_goal_id):
             if not lineage:

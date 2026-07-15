@@ -64,7 +64,9 @@ python3 test_write_guard.py && python3 test_stale_leaf_gate.py && \
 python3 test_deliberation.py && python3 test_locutus.py && \
 python3 test_rate_limiter.py && python3 test_matrix_device_persistence.py && \
 python3 test_watchdog_heartbeat.py && python3 test_direction_drift.py && \
-python3 test_structural_terminal_modes.py
+python3 test_structural_terminal_modes.py && \
+python3 test_consolidation_goal_tagging.py && \
+python3 test_retrieval_lineage_first.py
 ```
 
 ---
