@@ -94,9 +94,12 @@ eyeball.
 
 Resolves GROUNDING_SPEC §11's "legacy kind inference" open question
 toward surface → deliberate → record → reclassifiable. First workload
-doubles as #8 (first live deliberation). Design-review-gated before
-build; GROUNDING-Part-sized (spec §8, one part per session). *(This
-session, 2026-07-16 backfill review.)*
+doubles as #8 (first live deliberation). **Design drafted 2026-07-16 →
+KIND_RECLASSIFICATION_SPEC.md, awaiting Jason's review** (transition
+table, single gated write path, deliberation-conclusion-only model
+access, classification-by-deliberation for consequential goals). Build
+is one session once signed off. *(This session, 2026-07-16 backfill
+review.)*
 
 ### 3 · Offsite backup leg
 Drive via rclone, `drive.file` scope, piggybacking backup_db.py's hourly
