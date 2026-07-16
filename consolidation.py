@@ -899,16 +899,28 @@ class ConsolidationEngine:
 
         Entries are stamped with the batch's goal_id when — and only when —
         the batch is unambiguously single-goal (every task in it shares one
-        non-NULL goal_id). A cross-goal or messages-only batch leaves
-        goal_id NULL: the consolidation LLM extracts each entry from the
-        merged batch text, so there is no honest per-entry attribution to
-        recover, and guessing one would poison context.py's lineage-tiered
-        retrieval (OPEN_ITEMS #4). Single-goal batches are the common case
-        while the system is heads-down on one project — exactly when
-        lineage-scoped recall matters — so this tags the memories retrieval
-        can actually use without fabricating the rest. Historical NULL
-        rows are left as-is (their source attribution is already gone); the
-        corpus heals forward.
+        non-NULL goal_id) AND carries no Jason messages. A cross-goal or
+        messages-only batch leaves goal_id NULL: the consolidation LLM
+        extracts each entry from the merged batch text, so there is no
+        honest per-entry attribution to recover, and guessing one would
+        poison context.py's lineage-tiered retrieval (OPEN_ITEMS #4).
+
+        The Jason-message guard exists because mis-tagging is WORSE than
+        not tagging: an out-of-lineage tagged memory ranks tier-2 — below
+        untagged (tier-1) — for every other goal, so a cross-cutting fact
+        from a Jason message (a preference, life context) stamped with
+        whatever project happened to dominate the batch gets actively
+        buried for the rest of the graph. Jason's words are not
+        goal-scoped; only the system's own task record is. System-sender
+        chronicle messages don't block the stamp — they narrate the same
+        goal-scoped work the tasks are.
+
+        Single-goal task batches are the common case while the system is
+        heads-down on one project — exactly when lineage-scoped recall
+        matters — so this tags the memories retrieval can actually use
+        without fabricating the rest. Historical NULL rows are left as-is
+        (their source attribution is already gone); the corpus heals
+        forward.
         """
         # Determine the source timestamp from the batch (latest event in it)
         timestamps = []
@@ -920,16 +932,26 @@ class ConsolidationEngine:
                 timestamps.append(task["updated_at"])
         source_ts = max(timestamps) if timestamps else None
 
-        # Single-goal batch → stamp it; cross-goal or messages-only → NULL.
+        # Single-goal batch with no Jason messages → stamp it; anything
+        # else → NULL (see docstring for why mis-tagging is worse than
+        # not tagging).
         batch_goal_ids = {
             t.get("goal_id") for t in batch.get("tasks", []) if t.get("goal_id")
         }
+        has_jason_msgs = any(
+            m.get("sender") == "jason" for m in batch.get("messages", [])
+        )
         batch_goal_id = (
-            next(iter(batch_goal_ids)) if len(batch_goal_ids) == 1 else None
+            next(iter(batch_goal_ids))
+            if len(batch_goal_ids) == 1 and not has_jason_msgs
+            else None
         )
         if batch_goal_id:
             print(f"   ↳ tagging entries to goal {batch_goal_id} "
                   f"(single-goal batch)")
+        elif len(batch_goal_ids) == 1 and has_jason_msgs:
+            print("   ↳ batch carries Jason message(s) — entries left "
+                  "goal-untagged (Jason's words are not goal-scoped)")
         elif len(batch_goal_ids) > 1:
             print(f"   ↳ batch spans {len(batch_goal_ids)} goals — entries left "
                   f"goal-untagged (no honest per-entry attribution)")

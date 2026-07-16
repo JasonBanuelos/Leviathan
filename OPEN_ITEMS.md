@@ -114,9 +114,13 @@ never passed goal_id, so 830/894 active memories (94%) were NULL-tagged;
 only scratchpad distillations carried a goal. Now a single-goal batch
 stamps its goal_id on the extracted entries (cross-goal / messages-only
 left NULL — the LLM extracts from merged batch text, so there is no
-honest per-entry attribution). Corpus heals forward; historical NULLs
-not backfilled (attribution already gone). `get_unconsolidated_tasks`
-now carries goal_id. test_consolidation_goal_tagging.py.
+honest per-entry attribution). Tightened same day after review: a batch
+carrying JASON messages never stamps — his words aren't goal-scoped, and
+a mis-tagged memory ranks tier-2 (below untagged) for every other goal,
+so mis-tagging buries cross-cutting facts; system-sender chronicles
+don't block. Corpus heals forward; historical NULLs not backfilled
+(attribution already gone). `get_unconsolidated_tasks` now carries
+goal_id. test_consolidation_goal_tagging.py 11/11.
 
 **(b) Retrieval was FTS-first, lineage-second — SHIPPED 2026-07-14.**
 `context._auto_retrieve_memories` built its candidate set from the three

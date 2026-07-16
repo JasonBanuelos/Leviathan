@@ -9,16 +9,21 @@ retrieval fell to global_fallback: with the corpus almost entirely
 NULL-tagged, a goal's lineage pool is near-empty.
 
 The fix stamps a batch's goal_id onto its extracted entries, but ONLY when
-the batch is unambiguously single-goal — the consolidation LLM extracts
-each entry from the merged batch text, so a cross-goal batch has no honest
-per-entry attribution and is left NULL rather than guessed.
+the batch is unambiguously single-goal AND carries no Jason messages — the
+consolidation LLM extracts each entry from the merged batch text, so a
+cross-goal batch has no honest per-entry attribution, and a fact from a
+Jason message (not goal-scoped) stamped with the batch's project would
+rank tier-2 (below untagged) for every other goal. Mis-tagging is worse
+than not tagging; both shapes are left NULL rather than guessed.
 
 Under test:
   1. get_unconsolidated_tasks carries goal_id into the batch
   2. single-goal batch → entries stamped with that goal_id
   3. cross-goal batch → entries left NULL (no fabricated attribution)
   4. messages-only / untagged-task batch → entries left NULL
-  5. distillation path still tags (unchanged) — regression guard
+  5. single-goal batch with a NULL-goal task mixed in → still stamps
+  6. Jason message in the batch → blocks the stamp; a system-sender
+     chronicle message does NOT block it
 
 Run: python3 test_consolidation_goal_tagging.py
 """
@@ -174,6 +179,29 @@ batch = {
 }
 gids = _store_and_collect(db, [_entry(7)], batch)
 check("one non-null goal in batch → stamped", gids == ["goal_mix01"])
+os.unlink(path)
+
+
+# ---------------------------------------------------------------------------
+print("\n[6] Jason messages block the stamp; system chronicles don't")
+db, path = make_db()
+_insert_goal(db, "goal_chat01")
+task = {"id": "task_a", "goal_id": "goal_chat01",
+        "updated_at": "2026-07-14 10:00:00"}
+# single-goal tasks + a Jason message → NULL (his words aren't goal-scoped)
+batch = {"messages": [{"id": 1, "sender": "jason",
+                       "content": "btw I prefer terse reports",
+                       "created_at": "2026-07-14 10:30:00"}],
+         "tasks": [task]}
+gids = _store_and_collect(db, [_entry(8)], batch)
+check("Jason message present → entry left NULL", gids == [None])
+# same batch shape but the message is a system chronicle → stamp proceeds
+batch = {"messages": [{"id": 2, "sender": "system",
+                       "content": "[DONE_GATE] refused ...",
+                       "created_at": "2026-07-14 10:30:00"}],
+         "tasks": [task]}
+gids = _store_and_collect(db, [_entry(9)], batch)
+check("system chronicle only → still stamped", gids == ["goal_chat01"])
 os.unlink(path)
 
 
