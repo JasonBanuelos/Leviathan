@@ -617,11 +617,33 @@ def _handle_switch_project(output, db, matrix, worker_runner, reviewer_runner, l
             print(f"⚠️  Failed to get other projects: {e}")
             return HandlerResult.NO_ACTION
     
+    # GROUNDING_AUDIT F7: validate the target BEFORE touching the current
+    # project. The old order paused the active root first, so a bogus or
+    # terminal target id left NO active project while reporting SWITCHED —
+    # the actuator lied about success and stranded the loop. A done /
+    # failed_resolved root must go through the reactivation machinery,
+    # not be re-activated by a switch.
+    try:
+        target = db.get_task(target_id)
+    except Exception as e:
+        print(f"⚠️  switch_project: target lookup failed: {e}")
+        return HandlerResult.NO_ACTION
+    if target is None:
+        print(f"⚠️  [SWITCH_REFUSED] switch_project: no task with id "
+              f"{target_id} — nothing switched.")
+        return HandlerResult.NO_ACTION
+    if target.get("status") not in ("active", "paused", "pending"):
+        print(f"⚠️  [SWITCH_REFUSED] switch_project: {target_id} is "
+              f"'{target.get('status')}' — a terminal root is not "
+              f"switchable; reactivation (or retire_task) is the honest "
+              f"path.")
+        return HandlerResult.NO_ACTION
+
     try:
         # Pause current project
         if active_root:
             db.update_task_status(active_root["id"], "paused")
-        
+
         # Activate target project
         db.update_task_status(target_id, "active")
 

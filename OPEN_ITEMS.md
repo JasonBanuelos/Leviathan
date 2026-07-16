@@ -49,12 +49,19 @@ claimed artifact before `passed=true`. Shape (c), real test execution,
 is thesis item 1's eval substrate. *(GROUNDING_AUDIT.md; renumbered from
 the original 2a when its cheapest slice shipped.)*
 
-### 2c · GROUNDING_AUDIT F4+F5+F7-F10 batch
-resolved_task_ids hoist + reason + scoping; supersession relatedness
-check; switch_project target validation; paused-dwell vital; fast-path
-task shape (includes F3's residue: batch classification instead of
-tail-only); weight-bump cap. Fix shapes written in the audit.
-*(GROUNDING_AUDIT.md.)*
+### 2c · GROUNDING_AUDIT F4+F5+F9 remainder
+Was the F4+F5+F7-F10 batch; F7+F10 shipped 2026-07-16 (see done log) and
+F8 rides with VITALS Part 1 per the audit's own note. Remaining, fix
+shapes written in the audit:
+- **F4 (P1)** resolved_task_ids — hoist into handle_brainstormer_output
+  (all modes, not just worker_prompt), require a reason to
+  result_summary, scope to active-root descendants, one chronicle line
+  per batch.
+- **F5 (P1)** supersession relatedness check — similarity(old, new)
+  above threshold or store WITHOUT silencing + contradiction note.
+- **F9 (P2)** fast-path task shape — full message into goal, classify
+  the batch (F3 residue), success-criteria template demanding one
+  observable. *(GROUNDING_AUDIT.md.)*
 
 ### 19 · Structural lane has no execution verb
 Job 627421 (18.5h, no active project): every one of the run's 62
@@ -249,6 +256,17 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-07-16 — DONE: GROUNDING_AUDIT F7 + F10 (first slice of #2c) —
+  F7: switch_project now validates its target BEFORE touching the
+  current project (the old order paused the active root first, so a
+  bogus/terminal target stranded the loop with NO active project while
+  reporting SWITCHED); target must exist with status ∈
+  active/paused/pending, terminal roots refused loudly
+  ([SWITCH_REFUSED]) toward the reactivation path. F10:
+  bump_memory_weight caps repetition-driven growth at 3.0 (repetition
+  is not evidence — Law 1); deliberately-high weights never reduced.
+  test_audit_f7_f10.py 13/13; full offline suite green (24 files).
+  F4/F5/F9 remain as the slimmed #2c.
 - 2026-07-16 — DONE: engineering-practice review + CI adoption —
   ENGINEERING_PRACTICE.md records the audit (what we already do by its
   industry name, what we adopt, what we deliberately skip and why;

@@ -3754,12 +3754,23 @@ class MiniDatabase:
             )
             conn.commit()
 
-    def bump_memory_weight(self, mem_id: str, amount: float = 0.5):
-        """Increase weight of a memory entry (e.g., when re-extracted from chronicle)."""
+    def bump_memory_weight(self, mem_id: str, amount: float = 0.5,
+                           cap: float = 3.0):
+        """Increase weight of a memory entry (e.g., when re-extracted from
+        chronicle), capped.
+
+        GROUNDING_AUDIT F10: the duplicate path bumps +0.5 per re-emission,
+        so a false fact the consolidator keeps re-deriving climbs the
+        retrieval ranking by repetition alone — repetition is not evidence
+        (Law 1). The cap bounds repetition-driven growth (default 3.0 ≈
+        four bumps from baseline); weights above the cap (set deliberately,
+        e.g. seeded memories) are left where they are, never reduced.
+        """
         with self._get_connection() as conn:
             conn.execute(
-                "UPDATE memory_entries SET weight = weight + ? WHERE id = ?",
-                (amount, mem_id)
+                "UPDATE memory_entries SET weight = MIN(weight + ?, MAX(weight, ?)) "
+                "WHERE id = ?",
+                (amount, cap, mem_id)
             )
             conn.commit()
 
