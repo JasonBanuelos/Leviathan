@@ -84,6 +84,22 @@ def main(argv=None):
               f"  (idempotent — nothing to do)")
         return 0
 
+    # Surface what's already active: the direction_unserved surfacing
+    # likely opened per-direction post-mortems on this same theme, and the
+    # idle lane paces across ALL active deliberations. This script bypasses
+    # the tool-layer active cap (2) by design — but say so, don't be sly.
+    try:
+        active = db.get_active_deliberations()
+    except Exception:
+        active = []
+    if active:
+        print(f"⚠️  {len(active)} deliberation(s) already active — the idle "
+              f"lane will pace across all of them (tool-layer cap is 2; "
+              f"this seed bypasses it knowingly):")
+        for d in active:
+            print(f"     {d['id']} [{d.get('phase')}] {d['title'][:70]}")
+        print()
+
     print(f"TITLE:\n  {TITLE}\n")
     print(f"QUESTION:\n{QUESTION}")
     if not args.apply:

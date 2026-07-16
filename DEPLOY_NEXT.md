@@ -97,8 +97,9 @@ sqlite3 data/cognitive_run.db "SELECT * FROM system_state WHERE key LIKE '%avail
 ## 9. Foreground smoke boot (WARN this boot — see the end for enforce)
 
 ```bash
-# make sure the gate is warn for this boot:
-grep LEVIATHAN_DONE_GATE .env || echo 'LEVIATHAN_DONE_GATE=warn' >> .env
+# make sure the gate is warn for this boot (checks the VALUE, not just
+# that the var exists; appending last wins under `source`):
+grep -q '^LEVIATHAN_DONE_GATE=warn' .env || echo 'LEVIATHAN_DONE_GATE=warn' >> .env
 set -a; source .env; set +a
 python3 run_cognitive.py
 ```
@@ -122,8 +123,24 @@ occasional-only. Then: `python3 verify_backup.py`.
 
 ## 11. Once healthy — seed the self-direction deliberation (#8) + start watchdog
 
+⚠️ First check what deliberations the boot itself opened — if the two
+directions are genuinely unserved (>7d without descendant task activity,
+which is likely true), the first consolidator pass opens up to two
+`[DIRECTION_UNSERVED]` post-mortems asking the per-direction version of
+this same question:
+
 ```bash
-python3 seed_self_direction_deliberation.py            # dry-run: read the report spec
+sqlite3 data/cognitive_run.db "SELECT id, title, phase, status FROM deliberations WHERE status='active';"
+```
+
+Seeding on top of those is fine but exceeds the active cap of 2 (the seed
+script bypasses the tool-layer cap by design, and warns) — the idle lane
+paces across ALL active deliberations, so each advances more slowly. Your
+call: seed anyway (the global question integrates the per-direction ones),
+or let the post-mortems conclude first.
+
+```bash
+python3 seed_self_direction_deliberation.py            # dry-run: report spec + active-count warning
 python3 seed_self_direction_deliberation.py --apply    # create it
 sbatch watchdog.sh                                     # NEVER before healthy
 ```
