@@ -252,7 +252,7 @@ pattern; the `goals` table is `db.py:158`).
 - **Legacy `goals.kind` inference.** Heuristic: a goal with a checkable
   deliverable → destination; standing/aspirational language → direction;
   ambiguous → surface rather than guess.
-  *Resolution direction (2026-07-14, from the Part 2 backfill review):
+  *Resolution direction (2026-07-16, from the Part 2 backfill review):
   surface-not-guess holds for the mechanically-obvious cases, but two
   refinements — (1) an "ambiguous" goal that is consequential (high
   priority / heavily-worked, e.g. `goal_0947f76a` "ace SWE-Bench")

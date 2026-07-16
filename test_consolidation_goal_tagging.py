@@ -1,6 +1,6 @@
 """Tests for consolidation goal_id tagging (OPEN_ITEMS #4, plumbing half).
 
-Live evidence (diagnose_retrieval.py against the job-627421 DB, 2026-07-14):
+Live evidence (diagnose_retrieval.py against the job-627421 DB, 2026-07-16):
 894 active memories, only 51 (5.7%) carry a goal_id — and all 51 come from
 scratchpad distillation. The 830 `consolidation`-sourced entries were all
 NULL-tagged, because `_store_entries` never passed goal_id to

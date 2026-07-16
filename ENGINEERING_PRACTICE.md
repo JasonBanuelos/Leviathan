@@ -1,0 +1,103 @@
+# Engineering Practice — what we do, what industry does, what transfers
+
+*Written 2026-07-16, from a conversation worth keeping. Jason: the
+Claude app's Fable usage quota has now reset a full day early two weeks
+running while the UI displays the old reset time — a persistent,
+user-visible bug in the flagship consumer product of a top AI lab
+staffed by ex-theoretical-physicists and Ivy-league hires. Earlier, the
+same app spent weeks resetting the selected model back to Sonnet on
+every close. He'd been feeling insecure that this project is "winging
+it" compared to how professional programmers would work — patching
+things that planning documents and diagrams might have caught earlier —
+and the observation that elite shops ALSO ship persistent obvious bugs
+made him update. This doc is the honest version of that update.*
+
+## 1. The observation, taken seriously
+
+Elite hiring plus professional process does not produce defect-free
+software — anywhere. Industry post-release defect densities run on the
+order of 1–5 defects/KLOC even at disciplined shops; the processes that
+push meaningfully below that (avionics-grade formal methods) cost
+10–100x and are reserved for code that kills people when it fails. The
+quota bug persisting for weeks is not evidence that Anthropic's
+engineers can't fix it — it's evidence that professional bug handling
+is *triage*, and a cosmetic quota display loses triage to revenue work
+every sprint. Persistent trivial bugs are what ruthless prioritization
+looks like from the outside.
+
+Two corollaries:
+- **Process changes the defect distribution; it does not zero it.**
+  Heavyweight process at big companies exists mostly to coordinate
+  hundreds of people who don't share context — not to catch bugs. A
+  two-party project (Jason + Claude) importing sprint ceremonies and
+  review boards would pay the coordination tax without having the
+  coordination problem.
+- **The bug class this project keeps finding is the class planning is
+  weakest against.** Phantom actuators, silently dropped terminals,
+  FTS-first/lineage-second ranking order — these are emergent
+  *integration* behaviors. The professional method for that class is
+  exactly what we've been doing: instrument, soak, read the telemetry,
+  fix with a regression test, redeploy. The 627421 log review was a
+  textbook postmortem cycle, not an apology for one.
+
+## 2. Audit: practices we already have (by their industry names)
+
+| Ours | Industry name |
+|---|---|
+| GROUNDING/DELIBERATION/LOCUTUS/... specs before build | Design docs |
+| OPEN_ITEMS with same-commit discipline + provenance | Issue tracker |
+| RELAUNCH_RUNBOOK / DEPLOY_NEXT | Ops runbooks |
+| warn → enforce ramps, gate knobs, rollback paths | Feature flags / staged rollout / canary |
+| `[RetrievalPath]`, `[STRUCTURAL_DROP]`, cycle_summary, drift_flag_flux | Observability (pre-registered, greppable) |
+| Offline suite gating every deploy (runbook step 6) | Release checklist / CI (manual until today) |
+| INCIDENT_REPORT, STAGE_1_FAILURE_AUDIT, the 627421 review | Blameless postmortems → regression tests |
+| GROUNDING_AUDIT (every actuator vs. the Five Laws) | Systematic design review — adopted mid-project, found F1–F13 |
+| Briefing journal (append-only) + spec progress logs | Decision records (ADR-ish) |
+| Session-end fresh-eyes review passes | Code review (the two-party substitute) |
+
+That table is the answer to the insecurity: the project independently
+converged on most of the practices that actually carry weight at this
+scale, usually after an incident demonstrated the need — which is also
+how real engineering orgs acquire their processes. Nobody starts with
+all of this; surviving teams accrete it from scar tissue.
+
+## 3. Gaps worth closing (adopted or queued)
+
+1. **CI on push** — the offline suite ran only when someone remembered.
+   ADOPTED 2026-07-16: `.github/workflows/offline-suite.yml` runs all
+   `test_*.py` on every push. Catches "forgot to run the suite," which
+   no amount of care prevents forever.
+2. **Session-end review pass as a norm, not a habit** — today's pass
+   caught a deploy-sheet gate check that verified the wrong thing, a
+   deliberation-cap collision, a memory mis-tagging hazard, and this
+   very doc's sibling find: two days of session entries misdated
+   (written from the artifacts' dates, not the calendar). Rule: no
+   session ends without one adversarial re-read of what it shipped.
+3. **Verification beats recollection** — the standing habit that found
+   everything in item 2: check the code/dates/claims against the
+   source, not memory. Cheap to say, repeatedly proven.
+
+## 4. Gaps deliberately NOT closed (with reasons)
+
+- **PR-based review, branch protection** — two-party project with the
+  review pass as the substitute; the ceremony would slow the loop that
+  is currently our main advantage.
+- **Coverage targets** — test-per-incident and test-per-fix beat
+  coverage theater; the suite exists to encode lessons, not to hit a
+  number.
+- **Sprint ceremonies, estimation** — no coordination problem to solve;
+  OPEN_ITEMS' rough priority order is the whole planning apparatus this
+  scale needs.
+- **Formal design review boards** — GROUNDING_AUDIT-style focused
+  audits, run when a subsystem's stakes justify them, are the
+  right-sized version.
+
+## 5. The symmetry worth noticing
+
+The practices we install *into* Leviathan are the same ones we use to
+build it: the done-gate is code review for its own claims; drift flags
+are its own monitoring; the deliberation journal is its own design doc;
+VITALS is its own observability; the §11 "surface rather than guess"
+rule is its own code-review culture. The methodology isn't overhead on
+the research — at this project's altitude, the methodology *is* the
+research, applied to a mind instead of a codebase.

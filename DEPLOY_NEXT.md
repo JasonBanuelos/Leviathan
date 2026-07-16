@@ -1,7 +1,7 @@
 # DEPLOY_NEXT — copy-paste sheet for the next redeploy
 
 *This is the concrete instantiation of RELAUNCH_RUNBOOK.md for the
-2026-07-14 redeploy (branch `claude/grounding-part2-directions-g6towd`).
+2026-07-16 redeploy (branch `claude/grounding-part2-directions-g6towd`).
 The runbook stays the permanent process; this file is throwaway — run it
 top to bottom, then delete or overwrite it next deploy. Every command is
 copy-pasteable; ⚠️ marks a judgment point that needs your eyes.*

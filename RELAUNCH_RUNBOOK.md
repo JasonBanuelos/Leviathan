@@ -10,7 +10,7 @@ current one). Split into the EVERY-DEPLOY core and the ONE-TIME backlog,
 because the two had grown together: half of old Phase 0/1 was
 this-deploy-only work that read as a permanent checklist. Completed
 one-time items move to the log at the bottom instead of being re-run.
-Reformatted 2026-07-14: each step is a heading (so `8b` renders as
+Reformatted 2026-07-16: each step is a heading (so `8b` renders as
 itself, not renumbered) and every command is in a fenced block.*
 
 ---
@@ -96,7 +96,7 @@ Repeat per part-goal the report flags (same command, same `--to paused`).
 Any OTHER ungrounded done goal: judge per §54's rule — leave what was
 legitimately done elsewhere, reset what is phantom.
 
-*(2026-07-14 note: on the current DB this reports clean — the sweep is
+*(2026-07-16 note: on the current DB this reports clean — the sweep is
 done. It stays here as the should-stay-clean check, not as pending work.)*
 
 ### Step 8 · Neutralize the remaining §55 audit root(s)
@@ -125,7 +125,7 @@ retire the subtree honestly):
 sqlite3 data/cognitive_run.db "SELECT id, goal, status, reactivation_count FROM tasks WHERE id IN ('task_03d97f89','task_23b448e7','task_f567e586');"
 ```
 
-*(2026-07-14: `task_6ca4083a` retired with `--include-children` — its
+*(2026-07-16: `task_6ca4083a` retired with `--include-children` — its
 three children were already terminal, so it retired cleanly.)*
 
 ### Step 8b · Type the legacy goals (GROUNDING Part 2)
@@ -339,7 +339,7 @@ rclone copy data/backups/ <remote>:leviathan-backups/
 
 ## Completed one-time items (log — don't re-run)
 
-- 2026-07-14 — task_6ca4083a retired via retire_task.py
+- 2026-07-16 — task_6ca4083a retired via retire_task.py
   `--include-children` (children already terminal; clean retire). Phase 1
   step 8 done for this deploy.
 - 2026-07-13 — task_c9aa7054 retired via retire_task.py (empty task

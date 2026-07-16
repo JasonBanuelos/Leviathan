@@ -64,16 +64,16 @@ silently dropped every terminal mode except mark_goal_done —
 model designed three plausible project trees (TDD, code review, RCA),
 could not staff any of them (task dispatch lives in the project lane,
 which only wakes on a Jason message), paused everything, asked for Jason
-twice, and was never heard. Shipped 2026-07-14 as mitigation:
+twice, and was never heard. Shipped 2026-07-16 as mitigation:
 needs_human now routes through Locutus, all other drops are loud +
 chronicled (`[STRUCTURAL_DROP]`). The remaining design decision is
 Jason's: give the structural lane a bounded dispatch verb, or a
 no-project project lane, or accept Jason-initiates as the contract (§58
 addendum 2 says the energy flow should invert the other way). *(Job
-627421 log review, 2026-07-14.)*
+627421 log review, 2026-07-16.)*
 
 ### 20 · Changeable goal-kind + deliberation-determined classification
-Two coupled gaps the Part 2 backfill surfaced (2026-07-14 review).
+Two coupled gaps the Part 2 backfill surfaced (2026-07-16 review).
 
 **(a)** `set_kind` fills NULL only and refuses to overwrite ("correcting
 a set kind is a design conversation, not a CLI flag") — so `kind` is
@@ -96,7 +96,7 @@ Resolves GROUNDING_SPEC §11's "legacy kind inference" open question
 toward surface → deliberate → record → reclassifiable. First workload
 doubles as #8 (first live deliberation). Design-review-gated before
 build; GROUNDING-Part-sized (spec §8, one part per session). *(This
-session, 2026-07-14 backfill review.)*
+session, 2026-07-16 backfill review.)*
 
 ### 3 · Offsite backup leg
 Drive via rclone, `drive.file` scope, piggybacking backup_db.py's hourly
@@ -106,10 +106,10 @@ loop paid for itself on day one"). One session. *(§53 addendum 2;
 dropped from §57's list — restored here.)*
 
 ### 4 · Retrieval global_fallback — a three-layer fix
-`diagnose_retrieval.py` (read-only) run against the live DB 2026-07-14
+`diagnose_retrieval.py` (read-only) run against the live DB 2026-07-16
 split the 100% global_fallback into three distinct causes:
 
-**(a) Plumbing — SHIPPED 2026-07-14.** `consolidation._store_entries`
+**(a) Plumbing — SHIPPED 2026-07-16.** `consolidation._store_entries`
 never passed goal_id, so 830/894 active memories (94%) were NULL-tagged;
 only scratchpad distillations carried a goal. Now a single-goal batch
 stamps its goal_id on the extracted entries (cross-goal / messages-only
@@ -120,9 +120,13 @@ a mis-tagged memory ranks tier-2 (below untagged) for every other goal,
 so mis-tagging buries cross-cutting facts; system-sender chronicles
 don't block. Corpus heals forward; historical NULLs not backfilled
 (attribution already gone). `get_unconsolidated_tasks` now carries
-goal_id. test_consolidation_goal_tagging.py 11/11.
+goal_id. test_consolidation_goal_tagging.py 11/11. Refinement path if
+post-deploy diagnose shows healing too slow (chatty periods never
+stamp): per-entry source attribution by the consolidation LLM itself —
+the batch prompt marks which source each entry came from. Not built;
+only matters on live evidence.
 
-**(b) Retrieval was FTS-first, lineage-second — SHIPPED 2026-07-14.**
+**(b) Retrieval was FTS-first, lineage-second — SHIPPED 2026-07-16.**
 `context._auto_retrieve_memories` built its candidate set from the three
 weighted FTS sub-queries, then only re-ranked the *matched* set by
 lineage tier — so a goal's own in-lineage memory surfaced only if it also
@@ -136,7 +140,7 @@ so the goal's own record is always a candidate regardless of term
 overlap. test_retrieval_lineage_first.py.
 
 **(c) Destination→direction linkage — OPEN, judgment not code; #20/#8.**
-NOT a retrieval-code gap (corrected 2026-07-14): `get_goal_lineage` walks
+NOT a retrieval-code gap (corrected 2026-07-16): `get_goal_lineage` walks
 *outward* — a goal → what it contributes_to — so a top-level direction
 legitimately has lineage_size=1 (it serves nothing above it), and (a)+(b)
 already let a direction retrieve its own directly-tagged memories. The
@@ -154,10 +158,10 @@ with #20/#8, not a retrieval change.
 Net: (a) plumbing + (b) lineage-first retrieval shipped and close the
 retrieval-code half of #4; (c) is a goal-graph judgment task that rides
 with the self-direction deliberation, not standalone work. Visibility
-tool shipped 2026-07-14: `goal_graph_audit.py` (read-only) reports
+tool shipped 2026-07-16: `goal_graph_audit.py` (read-only) reports
 orphaned goals + per-direction descendant counts and writes a Mermaid
 diagram of the DAG — the before/after instrument for (c). Flagship VITALS
-exhibit. *(§46; "first Opus item" per §54; diagnosis 2026-07-14.)*
+exhibit. *(§46; "first Opus item" per §54; diagnosis 2026-07-16.)*
 
 ### 6 · Locutus Phase 2 salience-as-code
 Altitude/dedup gate at the deliver() chokepoint: housekeeping never
@@ -173,7 +177,7 @@ inverts the energy flow from Jason-initiates to Jason-reacts — the
 fatigue constraint's cheapest direction.)*
 
 ### 8 · First live deliberation as validation workload
-Reframed 2026-07-14 to the self-direction decision: "what should I be
+Reframed 2026-07-16 to the self-direction decision: "what should I be
 working on, and why?" — derived from the two confirmed directions,
 argued with evidence, concluded as a short report through Locutus.
 Broader than the earlier "design the SWE-bench solver loop" framing (that
@@ -245,7 +249,15 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
-- 2026-07-14 — DONE: lineage-first retrieval (OPEN_ITEMS #4b) —
+- 2026-07-16 — DONE: engineering-practice review + CI adoption —
+  ENGINEERING_PRACTICE.md records the audit (what we already do by its
+  industry name, what we adopt, what we deliberately skip and why;
+  origin: the app-quota-bug conversation). First adoption shipped:
+  `.github/workflows/offline-suite.yml` runs every test_*.py on every
+  push — the suite previously ran only when someone remembered. Same
+  review pass caught and fixed two days of misdated session entries
+  (07-14 → 07-16) across OPEN_ITEMS/runbook/spec/deploy-sheet.
+- 2026-07-16 — DONE: lineage-first retrieval (OPEN_ITEMS #4b) —
   `context._auto_retrieve_memories` was FTS-first / lineage-second, so a
   goal's own memory surfaced only when it shared the query's vocabulary
   (roots with tier-0 pools of 6 and 3 still logged 100% global_fallback).
@@ -256,7 +268,7 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
   (incl. the exact bug shape: a disjoint-vocabulary lineage memory now
   retrieved, path=lineage; global_fallback + no_lineage paths intact).
   Full offline suite green (22 files).
-- 2026-07-14 — DONE: consolidation goal_id tagging (OPEN_ITEMS #4
+- 2026-07-16 — DONE: consolidation goal_id tagging (OPEN_ITEMS #4
   plumbing layer, part a) — `_store_entries` stamps a single-goal
   batch's goal_id onto its extracted memory entries (cross-goal /
   messages-only left NULL, no fabricated attribution);
@@ -266,7 +278,7 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
   layers: FTS-first tiering (b, highest leverage) and goal-graph
   fragmentation (c). test_consolidation_goal_tagging.py 9/9; full
   offline suite green (21 files).
-- 2026-07-14 — DONE: structural terminal-mode drops made loud (job
+- 2026-07-16 — DONE: structural terminal-mode drops made loud (job
   627421 finding; the mitigation half of new item 19) — terminal
   needs_human from a structural cycle now routes through the ordinary
   handler to Locutus's door (routine urgency; "I need Jason" is never

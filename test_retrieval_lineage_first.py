@@ -1,6 +1,6 @@
 """Tests for lineage-first retrieval (OPEN_ITEMS #4b).
 
-Live evidence (diagnose_retrieval.py, 2026-07-14): retrieval was
+Live evidence (diagnose_retrieval.py, 2026-07-16): retrieval was
 FTS-first / lineage-second — context._auto_retrieve_memories built its
 candidate set from three weighted FTS sub-queries, then only re-ranked
 the *matched* set by lineage tier. A goal's own memory surfaced only if
