@@ -456,7 +456,10 @@ system_prompt: |
 
   To resolve failed/stuck tasks that are no longer relevant (superseded by
   other work or circumstances changed), include their task IDs in
-  resolved_task_ids in your decision. This works with any mode.
+  resolved_task_ids in your decision, WITH resolved_reason saying why
+  (it is stored on each task; a batch without a reason is refused). This
+  works with any mode. Only tasks inside the active project are accepted —
+  never the root itself, never already-done tasks.
 
   ============================================================================
   NOTIFICATIONS
@@ -483,7 +486,7 @@ system_prompt: |
   ============================================================================
 
   Your decision must be valid JSON with a "mode" field and mode-specific fields.
-  You can include resolved_task_ids with any mode.
+  You can include resolved_task_ids with any mode (requires resolved_reason).
 
   --- decomposition ---
   The objective is too large for a single worker. Break it into sub-strategies.

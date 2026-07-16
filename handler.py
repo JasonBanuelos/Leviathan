@@ -327,7 +327,18 @@ def handle_brainstormer_output(
     if handler is None:
         print(f"⚠️  Unknown mode '{output.mode}', treating as idle_ack")
         handler = _handle_idle_ack
-    
+
+    # GROUNDING_AUDIT F4: resolved_task_ids is honored on EVERY mode —
+    # matching what the prompt has always advertised — through one gated
+    # path (reason required, scoped to the active root's descendants).
+    # Runs before mode dispatch so a mode handler crash can't half-apply
+    # the batch invisibly.
+    try:
+        _resolve_tasks(output, db, active_root)
+    except Exception as e:
+        print(f"⚠️  resolved_task_ids handling failed: "
+              f"{type(e).__name__}: {e}")
+
     return handler(output, db, matrix, worker_runner, reviewer_runner, loader, active_root)
 
 
@@ -788,14 +799,99 @@ def _handle_restart_system(output, db, matrix, worker_runner, reviewer_runner, l
     return HandlerResult.NO_ACTION
 
 
-def _resolve_tasks(task_ids: list[str], db: MiniDatabase):
-    """Mark tasks as resolved (failed_resolved status)."""
-    for task_id in task_ids:
+def _root_of(db: MiniDatabase, task_id: str, max_hops: int = 100):
+    """Walk parent_id up to the root task id (bounded; None on miss)."""
+    seen = 0
+    current = task_id
+    while seen < max_hops:
+        t = db.get_task(current)
+        if t is None:
+            return None
+        parent = t.get("parent_id")
+        if not parent:
+            return current
+        current = parent
+        seen += 1
+    return None
+
+
+def _resolve_tasks(output, db: MiniDatabase, active_root):
+    """Mark tasks failed_resolved — gated (GROUNDING_AUDIT F4).
+
+    The old shape was an ungated bulk silencer: any task id, any project,
+    no reason recorded, honored only in worker_prompt mode while the
+    prompt advertised it on every mode (phantom actuator elsewhere).
+    Now, honored on every mode via handle_brainstormer_output, and gated:
+
+    - requires output.resolved_reason (Law 4 — the WHY lands in each
+      task's result_summary, retire_task's [RETIRED] pattern);
+    - scoped to strict descendants of the active root (resolving the
+      root itself, another project's tasks, or with no active project is
+      refused — retire_task.py is the audited tool for those);
+    - terminal tasks (done / failed_resolved) refused — rewriting a
+      done task's status is history falsification, not resolution;
+    - one chronicle line per batch so the next cycle sees what actually
+      happened, including refusals.
+    """
+    ids = list(output.resolved_task_ids or [])
+    if not ids:
+        return
+    reason = (output.resolved_reason or "").strip()
+
+    def _chronicle(text):
+        print(f"⚠️  {text}" if "[RESOLVE_REFUSED]" in text else f"✅ {text}")
         try:
+            db.save_message("system", text)
+        except Exception:
+            pass
+
+    if not reason:
+        _chronicle(
+            f"[RESOLVE_REFUSED] resolved_task_ids ({', '.join(ids[:10])}) "
+            f"ignored: no resolved_reason given. Resolution requires the "
+            f"WHY — resend with resolved_reason (what superseded them or "
+            f"what changed).")
+        return
+    if not active_root:
+        _chronicle(
+            f"[RESOLVE_REFUSED] resolved_task_ids ({', '.join(ids[:10])}) "
+            f"ignored: no active project to scope them to. Use retire_task "
+            f"for out-of-project cleanup.")
+        return
+
+    resolved, refused = [], []
+    for task_id in ids:
+        try:
+            t = db.get_task(task_id)
+            if t is None:
+                refused.append(f"{task_id} (not found)")
+                continue
+            if t.get("status") in ("done", "failed_resolved"):
+                refused.append(f"{task_id} (already terminal "
+                               f"'{t.get('status')}')")
+                continue
+            if task_id == active_root["id"]:
+                refused.append(f"{task_id} (is the active root — "
+                               f"use project_complete/retire_task)")
+                continue
+            if _root_of(db, task_id) != active_root["id"]:
+                refused.append(f"{task_id} (outside the active project)")
+                continue
             db.update_task_status(task_id, "failed_resolved")
+            db.update_task_result(
+                task_id, result_summary=f"[RESOLVED] {reason}")
+            resolved.append(task_id)
             print(f"✅ Resolved task: {task_id}")
         except Exception as e:
-            print(f"⚠️  Failed to resolve task {task_id}: {e}")
+            refused.append(f"{task_id} ({type(e).__name__}: {e})")
+
+    summary = (f"[RESOLVED] {len(resolved)} task(s) under "
+               f"{active_root['id']}: {', '.join(resolved) or '—'} — "
+               f"{reason}")
+    if refused:
+        summary += (f" | [RESOLVE_REFUSED] {len(refused)}: "
+                    f"{'; '.join(refused)}")
+    _chronicle(summary)
 
 
 def execute_and_review(
@@ -814,11 +910,10 @@ def execute_and_review(
     if not active_root:
         print("⚠️  Cannot execute worker: no active project")
         return HandlerResult.NO_ACTION
-    
-    # Resolve any tasks if specified
-    if output.resolved_task_ids:
-        _resolve_tasks(output.resolved_task_ids, db)
-    
+
+    # resolved_task_ids is handled centrally in handle_brainstormer_output
+    # (GROUNDING_AUDIT F4) — every mode, one gated path, not here.
+
     # Fetch recent conversation context
     context_blob = ""
     try:

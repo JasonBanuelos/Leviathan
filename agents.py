@@ -584,7 +584,15 @@ class BrainstormerOutput(BaseModel):
     # --- Universal: task resolution ---
     resolved_task_ids: list[str] = Field(
         default_factory=list,
-        description="Task IDs of failed/stuck tasks that are now resolved."
+        description="Task IDs of failed/stuck tasks that are now resolved. "
+                    "Requires resolved_reason; only descendants of the "
+                    "active project are accepted."
+    )
+    resolved_reason: Optional[str] = Field(
+        default=None,
+        description="WHY the resolved_task_ids are resolved (superseded by "
+                    "what, or what changed). Required when resolved_task_ids "
+                    "is non-empty; stored to each task's result_summary."
     )
 
 
