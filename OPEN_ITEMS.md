@@ -252,6 +252,21 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-07-16 — DONE: retire_task.py terminal-root silent no-op (found
+  live, job 631343 first-hour log) — an already-'done' root returned
+  "(already 'done' — nothing to retire)" exit 0 BEFORE the
+  --include-children logic ran, so DEPLOY_NEXT step 5's retirement of
+  the three job-627421 capped roots never wrote a row while reading as
+  success (the ⏹️ MAX_REACTIVATIONS breadcrumbs every 10m were the
+  tell). Now: --include-children on a terminal root retires the open
+  subtree and leaves the root's terminal status untouched (no history
+  rewrite, F4 discipline); without the flag it refuses loudly (exit 1)
+  instead of reporting success; terminal + nothing open stays a no-op
+  exit 0 (idempotent re-runs). The open-descendant refusal also scans
+  the full subtree now, not just direct children (an open grandchild
+  under a done child used to slip through). Live-DB re-run queued —
+  DEPLOY_NEXT step 5 correction block. test_retire_task.py 21/21;
+  suite green (28 files).
 - 2026-07-16 — DONE: Matrix client closed on pipeline shutdown — Ctrl-C
   on a foreground boot warned "unclosed client session/connector" at
   teardown because nothing ever called the client's close(). The entry

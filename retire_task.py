@@ -14,10 +14,18 @@ evidence) and lands in result_summary where post-mortems will find it.
 
 Report-only by default. Nothing is modified without --apply.
 
-A task with open children is refused by default (retiring the parent
+A task with open descendants is refused by default (retiring the parent
 would strand them under a resolved root — the §54 resurrection shape).
 --include-children retires the whole open subtree with it, each child
 carrying the shared reason plus its lineage.
+
+An ALREADY-terminal root with open descendants (the job-627421
+reactivation-capped shape: root left 'done' with an incomplete subtree)
+is handled the same way: --include-children retires the open subtree,
+while the root's own terminal status is left untouched — history is not
+rewritten (F4 discipline). Until 2026-07-16 this shape silently no-oped
+("already 'done' — nothing to retire", exit 0), which let a deploy step
+report retirements that never happened.
 
 Usage:
   python3 retire_task.py task_c9aa7054 --reason "empty task shell" # dry-run
@@ -87,40 +95,64 @@ def main() -> int:
         ).fetchall()
     open_children = [c for c in children if c["status"] not in TERMINAL_STATUSES]
 
+    open_desc = open_descendants(db, t["id"])
+    root_terminal = t["status"] in TERMINAL_STATUSES
+
     print(f"task {t['id']}: status={t['status']} parent={t.get('parent_id')} "
           f"goal_id={t.get('goal_id')}")
     print(f"  goal: {(t.get('goal') or '')[:160]!r}")
     print(f"  worker_prompt: {'set' if (t.get('worker_prompt') or '').strip() else 'EMPTY'}"
           f" | result_summary: {'set' if (t.get('result_summary') or '').strip() else 'EMPTY'}"
-          f" | children: {len(children)} ({len(open_children)} open)")
+          f" | children: {len(children)} ({len(open_children)} open)"
+          f" | open descendants (full subtree): {len(open_desc)}")
 
-    if t["status"] in TERMINAL_STATUSES:
-        print(f"  (already '{t['status']}' — nothing to retire)")
+    if root_terminal and not open_desc:
+        print(f"  (already '{t['status']}' with no open descendants — "
+              f"nothing to retire)")
         return 0
 
     to_retire_first = []
     if args.include_children:
-        to_retire_first = open_descendants(db, t["id"])
+        to_retire_first = open_desc
         for d in to_retire_first:
             print(f"  ↳ open descendant {d['id']} [{d['status']}]: "
                   f"{(d.get('goal') or '')[:100]!r}")
-    elif open_children:
+    elif root_terminal:
+        # The capped-root shape: the root is honestly terminal, but its
+        # open subtree still trips every incompleteness sensor (the ⏹️
+        # breadcrumb fires each iteration). Refusing loudly beats the old
+        # silent "nothing to retire" exit 0 — the operator believed the
+        # subtree was retired when nothing was written.
+        print(f"❌ root is already '{t['status']}' but {len(open_desc)} open "
+              f"descendant(s) remain stranded under it — re-run with "
+              f"--include-children to retire them (the root's terminal "
+              f"status is left untouched): "
+              f"{', '.join(d['id'] for d in open_desc)}")
+        return 1
+    elif open_desc:
         # Retiring a parent doesn't orphan rows, but it DOES strand open
-        # children under a resolved parent — the §54 resurrection shape.
-        # Retire (or finish) the children first, or pass --include-children
-        # to take the whole open subtree honestly.
-        print(f"❌ refusing: {len(open_children)} open child task(s) would be "
-              f"stranded under a retired parent — resolve them first or "
+        # descendants under a resolved parent — the §54 resurrection shape.
+        # Retire (or finish) them first, or pass --include-children to
+        # take the whole open subtree honestly.
+        print(f"❌ refusing: {len(open_desc)} open descendant task(s) would "
+              f"be stranded under a retired parent — resolve them first or "
               f"re-run with --include-children: "
-              f"{', '.join(c['id'] for c in open_children)}")
+              f"{', '.join(d['id'] for d in open_desc)}")
         return 1
 
     if not args.apply:
-        extra = (f" plus {len(to_retire_first)} open descendant(s) listed above"
-                 if to_retire_first else "")
-        print(f"DRY-RUN: would set status='failed_resolved' with "
-              f"result_summary='[RETIRED] {args.reason}'{extra} "
-              f"(re-run with --apply to write)")
+        if root_terminal:
+            print(f"DRY-RUN: root already '{t['status']}' (left as-is); "
+                  f"would set {len(to_retire_first)} open descendant(s) to "
+                  f"'failed_resolved' with result_summary="
+                  f"'[RETIRED] {args.reason} (retired with parent {t['id']})' "
+                  f"(re-run with --apply to write)")
+        else:
+            extra = (f" plus {len(to_retire_first)} open descendant(s) "
+                     f"listed above" if to_retire_first else "")
+            print(f"DRY-RUN: would set status='failed_resolved' with "
+                  f"result_summary='[RETIRED] {args.reason}'{extra} "
+                  f"(re-run with --apply to write)")
         return 0
 
     # Same two writes the stale-leaf gate's retire_task action makes.
@@ -136,13 +168,18 @@ def main() -> int:
         )
         print(f"✅ {d['id']} status='{d['status']}' -> 'failed_resolved' "
               f"(with parent {t['id']})")
-    db.update_task_status(t["id"], "failed_resolved")
-    db.update_task_result(
-        t["id"],
-        result_summary=f"[RETIRED] {args.reason}",
-    )
-    print(f"✅ {t['id']} status='{t['status']}' -> 'failed_resolved' "
-          f"([RETIRED] {args.reason})")
+    if root_terminal:
+        print(f"ℹ️  root {t['id']} left '{t['status']}' — terminal history "
+              f"is not rewritten; {len(to_retire_first)} open descendant(s) "
+              f"retired out from under it")
+    else:
+        db.update_task_status(t["id"], "failed_resolved")
+        db.update_task_result(
+            t["id"],
+            result_summary=f"[RETIRED] {args.reason}",
+        )
+        print(f"✅ {t['id']} status='{t['status']}' -> 'failed_resolved' "
+              f"([RETIRED] {args.reason})")
     return 0
 
 

@@ -64,6 +64,29 @@ python3 retire_task.py task_248d82f4                      # dry-run, lists open 
 # then, per your call:  python3 retire_task.py <id> --reason "<why>" --include-children --apply
 ```
 
+**⚠️ CORRECTION (job 631343 first-hour log, 2026-07-16):** the three
+capped roots were believed retired, but retire_task.py silently no-oped
+on them — an already-'done' root hit the "nothing to retire" early
+return (exit 0) BEFORE the `--include-children` logic ran, so the open
+subtrees were never written. The ⏹️ MAX_REACTIVATIONS breadcrumbs every
+10m in the log are the tell. Fixed (+ test_retire_task.py) on branch
+`claude/mid-deploy-grounding-part2-23ruic`; the fixed tool retires the
+open subtree and leaves the root's terminal status untouched. Re-run:
+
+```bash
+git fetch origin claude/mid-deploy-grounding-part2-23ruic
+# take just the fixed offline tool into the working tree — no pipeline
+# code changes, the running job is untouched:
+git checkout origin/claude/mid-deploy-grounding-part2-23ruic -- retire_task.py test_retire_task.py
+for r in task_03d97f89 task_23b448e7 task_f567e586; do
+  python3 retire_task.py "$r" --reason "job-627421 capped root — remainder judged not worth doing (step 5)" --include-children --apply
+done
+# verify (expect 0; the ⏹️ lines also stop immediately):
+sqlite3 data/cognitive_run.db "WITH RECURSIVE sub(id) AS (SELECT id FROM tasks WHERE parent_id IN ('task_03d97f89','task_23b448e7','task_f567e586') UNION ALL SELECT t.id FROM tasks t JOIN sub s ON t.parent_id=s.id) SELECT COUNT(*) FROM tasks WHERE id IN (SELECT id FROM sub) AND status IN ('pending','active','failed','stuck');"
+# task_248d82f4: cheap re-confirm with the fixed tool (dry-run):
+python3 retire_task.py task_248d82f4
+```
+
 ## 6. Type the six paused traps-build goals (all destinations)
 
 ```bash
