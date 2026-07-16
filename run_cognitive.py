@@ -49,7 +49,13 @@ import locutus
 # =====================================================================
 # Configuration
 # =====================================================================
-DB_PATH = os.environ.get("MINI_DB_PATH", "cognitive_run.db")
+# Default matches run_cognitive.sh / watchdog.sh ($SUBMIT_DIR/data/...).
+# The old bare "cognitive_run.db" default made a foreground smoke from the
+# checkout root silently create-and-boot a FRESH empty DB (2026-07-16
+# deploy, caught at step 9) — the smoke validated nothing DB-side while
+# looking healthy. Relative to CWD is still imperfect; set MINI_DB_PATH
+# absolutely in .env for belt-and-braces.
+DB_PATH = os.environ.get("MINI_DB_PATH", "data/cognitive_run.db")
 PROMPTS_DIR = os.environ.get("MINI_PROMPTS_DIR", "prompts")
 ENABLE_MATRIX = os.environ.get("MINI_ENABLE_MATRIX", "true").lower() == "true"
 SLURM_WALLTIME = int(os.environ.get("MINI_SLURM_WALLTIME", "172800"))

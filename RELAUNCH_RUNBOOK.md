@@ -196,12 +196,17 @@ timestamp needs clearing.
 
 ### Step 10 · Foreground smoke
 Export `.env` into the shell first (run_cognitive.py does NOT read `.env`
-itself), then run in the foreground:
+itself) and make sure `MINI_DB_PATH` is set ABSOLUTELY in `.env` — the
+2026-07-16 deploy showed a smoke without it creating and booting a fresh
+empty DB in the CWD (looked healthy, validated nothing DB-side). Then:
 
 ```bash
+grep -q '^MINI_DB_PATH=' .env || echo "MINI_DB_PATH=$PWD/data/cognitive_run.db" >> .env
 set -a; source .env; set +a
 python3 run_cognitive.py
 ```
+Fresh-DB migration lines (`added reactivation_count` / `added goal_id` /
+`built messages_fts`) during a smoke = you are on a wrong/empty DB; stop.
 
 Watch for, in order:
 

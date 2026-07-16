@@ -102,17 +102,24 @@ FUTURE timestamp you didn't intend needs clearing:
 ## 9. Foreground smoke boot (WARN this boot — see the end for enforce)
 
 ```bash
+# pin the DB path (the code default was a bare ./cognitive_run.db until
+# 2026-07-16 — a smoke from the repo root created and booted a FRESH
+# empty DB; absolute path makes the smoke CWD-proof):
+grep -q '^MINI_DB_PATH=' .env || echo "MINI_DB_PATH=$PWD/data/cognitive_run.db" >> .env
 # make sure the gate is warn for this boot (checks the VALUE, not just
 # that the var exists; appending last wins under `source`):
 grep -q '^LEVIATHAN_DONE_GATE=warn' .env || echo 'LEVIATHAN_DONE_GATE=warn' >> .env
 set -a; source .env; set +a
 python3 run_cognitive.py
 ```
-Watch for, in order: migration lines (the Part 2 CHECK rebuild fired at
-step 6 if it hadn't already — expected once total); Matrix
-`(device: DqR4hgZiiC (reused))` — a NEW device here = persistence broken,
-stop; startup ping; boot structural drain (≤2 last direction cycles is
-fine — see runbook). Clean → Ctrl-C.
+Watch for, in order: **migration lines — expect NONE on the real DB**
+(the only new-branch migration, `rebuilt goal_drift_flags`, fired at
+step 6's first open; the fresh-DB trio `added reactivation_count` /
+`added goal_id` / `built messages_fts` means you booted a WRONG/EMPTY
+DB — stop, check MINI_DB_PATH); Matrix `(device: DqR4hgZiiC (reused))`
+— a NEW device here = persistence broken, stop; startup ping; boot
+structural drain (≤2 last direction cycles is fine — see runbook).
+Clean → Ctrl-C.
 
 ## 10. Submit + tail
 
