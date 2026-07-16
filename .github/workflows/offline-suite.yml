@@ -1,0 +1,33 @@
+# Offline test suite on every push (ENGINEERING_PRACTICE.md §3 item 1).
+# Mirrors RELAUNCH_RUNBOOK step 6 / the sandbox invocation exactly: every
+# test_*.py is a standalone script exiting non-zero on failure. No API
+# keys, no network calls — the suite is offline by design.
+name: offline-suite
+on:
+  push:
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: pip install pydantic matrix-nio openai pyyaml
+      - name: Run offline suite
+        run: |
+          fails=0
+          for f in test_*.py; do
+            if timeout 300 python3 "$f" > /tmp/test-out.log 2>&1; then
+              echo "PASS $f"
+            else
+              echo "FAIL $f"
+              tail -40 /tmp/test-out.log
+              fails=1
+            fi
+          done
+          exit $fails
