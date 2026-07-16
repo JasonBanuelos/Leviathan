@@ -106,6 +106,11 @@ STRUCTURAL_FLAG_COOLDOWN_S = int(
 # Set in main(); referenced by walltime helpers in cycle helpers.
 _PROCESS_START_TIME: Optional[float] = None
 
+# Set in main() once the Matrix client exists; the entry point's finally
+# closes it on ANY exit (Ctrl-C, consecutive-errors sys.exit, walltime),
+# so nio's aiohttp session/connector don't warn at interpreter teardown.
+_MATRIX_FOR_SHUTDOWN = None
+
 # Set at the top of each brainstormer cycle; lets get_current_time report how
 # long the *current* cycle has been deliberating (the static Work-timing anchor
 # is ~0 at build, so the live read is the staleness fix — spec §4 Layer 3).
@@ -399,7 +404,7 @@ def _execute_existing_task(task, db, matrix, loader, worker_runner, reviewer_run
 # =====================================================================
 
 def main():
-    global _PROCESS_START_TIME
+    global _PROCESS_START_TIME, _MATRIX_FOR_SHUTDOWN
     start_time = time.time()
     _PROCESS_START_TIME = start_time
     print("🚀 Cognitive Pipeline v2.3 starting up...")
@@ -421,6 +426,7 @@ def main():
             matrix = MockMatrixClient()
     else:
         matrix = MockMatrixClient()
+    _MATRIX_FOR_SHUTDOWN = matrix
 
     # --- Crash recovery ---
     db.reset_stale_active_tasks()
@@ -3282,3 +3288,11 @@ if __name__ == "__main__":
         print(f"\n💥 Unhandled startup exception: {e}")
         traceback.print_exc()
         sys.exit(1)
+    finally:
+        # SystemExit passes through here before the process dies, so this
+        # also covers the sys.exit paths above and inside main().
+        if _MATRIX_FOR_SHUTDOWN is not None:
+            try:
+                _MATRIX_FOR_SHUTDOWN.close()
+            except Exception:
+                pass

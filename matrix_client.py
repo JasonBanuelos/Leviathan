@@ -710,16 +710,33 @@ The bot tried to enable encryption automatically but doesn't have sufficient per
         return self._run_async(self._get_new_messages_async(timeout_ms))
 
     def close(self):
-        """Close the client connection and event loop."""
-        if self._client:
+        """Close the client connection and event loop.
+
+        A Ctrl-C usually lands inside run_until_complete (the long-poll
+        sync), leaving that half-run task on the persistent loop — cancel
+        such stragglers before closing, or loop.close() trades the
+        "unclosed client session" warning for "Task was destroyed but it
+        is pending!".
+        """
+        if self._loop and not self._loop.is_closed():
             try:
-                self._loop.run_until_complete(self._client.close())
+                pending = [t for t in asyncio.all_tasks(self._loop)
+                           if not t.done()]
+                for t in pending:
+                    t.cancel()
+                if pending:
+                    self._loop.run_until_complete(
+                        asyncio.gather(*pending, return_exceptions=True))
             except Exception:
                 pass
-            self._client = None
-        if self._loop and not self._loop.is_closed():
+            if self._client:
+                try:
+                    self._loop.run_until_complete(self._client.close())
+                except Exception:
+                    pass
             self._loop.close()
-            self._loop = None
+        self._client = None
+        self._loop = None
 
     def __enter__(self):
         return self
@@ -765,3 +782,7 @@ class MockMatrixClient:
             "content": content,
             "timestamp": int(time.time() * 1000),
         })
+
+    def close(self):
+        """No-op; matches SimpleMatrixClient's shutdown interface."""
+        pass

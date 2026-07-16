@@ -252,6 +252,17 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-07-16 — DONE: Matrix client closed on pipeline shutdown — Ctrl-C
+  on a foreground boot warned "unclosed client session/connector" at
+  teardown because nothing ever called the client's close(). The entry
+  point now closes it in a finally (covers KeyboardInterrupt and every
+  sys.exit path, incl. the consecutive-errors shutdown);
+  SimpleMatrixClient.close() first cancels any half-run task the
+  interrupt left on the persistent loop (else loop.close() trades the
+  warning for "Task was destroyed but it is pending!");
+  MockMatrixClient gains the matching no-op close(). Note-grade, queued
+  2026-07-16, not soak-blocking. test_matrix_close.py 11/11; suite
+  green (27 files).
 - 2026-07-16 — DONE: GROUNDING_AUDIT F4 (resolved_task_ids gated, all
   modes) — was honored only in worker_prompt while the prompt said
   "works with any mode" (phantom elsewhere), unscoped, reasonless. Now
