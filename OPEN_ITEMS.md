@@ -49,16 +49,14 @@ claimed artifact before `passed=true`. Shape (c), real test execution,
 is thesis item 1's eval substrate. *(GROUNDING_AUDIT.md; renumbered from
 the original 2a when its cheapest slice shipped.)*
 
-### 2c · GROUNDING_AUDIT F4+F5+F9 remainder
-Was the F4+F5+F7-F10 batch; F7+F10 shipped 2026-07-16 (see done log) and
+### 2c · GROUNDING_AUDIT F4+F9 remainder
+Was the F4+F5+F7-F10 batch; F7+F10 and F5 shipped 2026-07-16 (done log);
 F8 rides with VITALS Part 1 per the audit's own note. Remaining, fix
 shapes written in the audit:
 - **F4 (P1)** resolved_task_ids — hoist into handle_brainstormer_output
   (all modes, not just worker_prompt), require a reason to
   result_summary, scope to active-root descendants, one chronicle line
   per batch.
-- **F5 (P1)** supersession relatedness check — similarity(old, new)
-  above threshold or store WITHOUT silencing + contradiction note.
 - **F9 (P2)** fast-path task shape — full message into goal, classify
   the batch (F3 residue), success-criteria template demanding one
   observable. *(GROUNDING_AUDIT.md.)*
@@ -256,6 +254,14 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-07-16 — DONE: GROUNDING_AUDIT F5 (supersession relatedness) —
+  create_memory_entry(supersedes=X) silenced ANY memory id with zero
+  relatedness check (the true-memory-silencer, corruption-worse-than-
+  loss case). Silencing now requires Jaccard ≥ 0.3 over significant
+  words between old and new content; below threshold — or target
+  missing/inactive — the new entry stores WITHOUT silencing, loudly
+  ([SUPERSEDE_REFUSED]), contradiction left visible. Vitals counter
+  waits on VITALS Part 1. test_audit_f5.py 7/7; suite green (25 files).
 - 2026-07-16 — DONE: GROUNDING_AUDIT F7 + F10 (first slice of #2c) —
   F7: switch_project now validates its target BEFORE touching the
   current project (the old order paused the active root first, so a

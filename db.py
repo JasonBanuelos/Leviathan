@@ -3629,6 +3629,38 @@ class MiniDatabase:
 
         mem_id = make_id("mem")
 
+        # GROUNDING_AUDIT F5: supersession is a true-memory silencer — the
+        # writer (the consolidator, with a documented record of false
+        # facts, §49) could name ANY memory id and flip it retrieval-
+        # invisible. Silencing now requires overlap evidence: the new
+        # content must actually be about the same thing as the old
+        # (Jaccard over significant words ≥ 0.3). Below threshold — or the
+        # old entry missing/inactive — the new entry is stored WITHOUT
+        # silencing the old, loudly: two contradicting memories coexisting
+        # is recoverable; a true memory silenced by an unrelated one is
+        # the corruption-worse-than-loss case (§58 addendum).
+        if supersedes:
+            old = self.get_memory_entry(supersedes)
+            if old is None or old.get("status") != "active":
+                print(f"⚠️  [SUPERSEDE_REFUSED] {supersedes} "
+                      f"{'not found' if old is None else 'not active'} — "
+                      f"storing new entry without silencing anything.")
+                supersedes = None
+            else:
+                w_old = set(re.findall(r"\b[a-zA-Z0-9]{3,}\b",
+                                       (old.get("content") or "").lower()))
+                w_new = set(re.findall(r"\b[a-zA-Z0-9]{3,}\b",
+                                       content.lower()))
+                union = w_old | w_new
+                sim = (len(w_old & w_new) / len(union)) if union else 0.0
+                if sim < 0.3:
+                    print(f"⚠️  [SUPERSEDE_REFUSED] {supersedes}: content "
+                          f"overlap {sim:.2f} < 0.30 — the new entry does "
+                          f"not appear to be about the same thing. Storing "
+                          f"it WITHOUT silencing the old; both now coexist "
+                          f"(contradiction left visible on purpose).")
+                    supersedes = None
+
         with self._get_connection() as conn:
             conn.execute(
                 """INSERT INTO memory_entries
