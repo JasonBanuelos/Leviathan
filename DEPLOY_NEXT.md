@@ -88,11 +88,16 @@ and the freshly-typed destinations to show as orphans. That's #4c — the
 missing destination→direction edges. Don't hand-wire them here; the
 self-direction deliberation (step 11) is what proposes and creates them.
 
-## 8. Availability-override check (empty = clean)
+## 8. Availability-override check
 
 ```bash
 sqlite3 data/cognitive_run.db "SELECT * FROM system_state WHERE key LIKE '%avail%';"
 ```
+Pass = empty output OR a `locutus_available_until` timestamp in the
+PAST (locutus honors it only while it's in the future — `_active_until`;
+the row outlives the effect, so expired residue is normal). Only a
+FUTURE timestamp you didn't intend needs clearing:
+`DELETE FROM system_state WHERE key='locutus_available_until';`
 
 ## 9. Foreground smoke boot (WARN this boot — see the end for enforce)
 

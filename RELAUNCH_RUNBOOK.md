@@ -185,7 +185,10 @@ undefined and just opened the sqlite CLI):
 sqlite3 data/cognitive_run.db "SELECT * FROM system_state WHERE key LIKE '%avail%';"
 ```
 
-Empty output = no stuck override (it self-expires 9am anyway).
+Pass = empty output OR a timestamp in the PAST — locutus honors the
+override only while it's in the future; the row outlives the effect, so
+expired residue is normal (seen 2026-07-16). Only an unintended FUTURE
+timestamp needs clearing.
 
 ---
 
