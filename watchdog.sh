@@ -821,6 +821,18 @@ health_check() {
     fi
 
     # ── Check 2: Is the pipeline responsive? ──
+    # Message recency stopped being a liveness signal once no-work-means-
+    # no-cycles became the intended state (the 617798/618459/627421 fixes):
+    # an idle pipeline writes no messages indefinitely while its heartbeat
+    # stays fresh. OPEN_ITEMS #21 (job 631343, first idle-by-design boot):
+    # alerting "may be stuck" on that shape is a false alarm that trains
+    # alert-deafness. The silence alert is therefore gated on the heartbeat
+    # verdict already in hand from Check 1.6 — fresh heartbeat + old
+    # messages = idle, not stuck (log only, no alert); indeterminate
+    # (locked DB) = no verdict either way this pass; the alert still fires
+    # when there is NO heartbeat to vouch for the process (legacy DBs,
+    # status 2). A STALE heartbeat never reaches this check — it took the
+    # status-1 exit above.
     local msg_age
     msg_age=$(get_last_message_age_seconds)
 
@@ -833,22 +845,28 @@ health_check() {
     elif [[ $watchdog_uptime -lt $BOOT_GRACE ]]; then
         log "  Within boot grace period ($watchdog_uptime/${BOOT_GRACE}s) — skipping staleness check"
     elif [[ "$msg_age" -gt 3600 ]]; then
-        log_warn "Pipeline appears stale — last message was ${msg_age}s ago"
-        # Don't increment crash counter for staleness — it might just be idle
-        # But notify if it's been a very long time (with dedup / backoff)
-        if [[ "$msg_age" -gt 7200 ]]; then
-            if [[ $SILENCE_NOTIFIED_AT -eq 0 ]]; then
-                # First silence alert
-                notify_matrix "⚠️ [ctOS] Pipeline has been silent for $(( msg_age / 3600 )) hours. It may be stuck."
-                SILENCE_NOTIFIED_AT=$msg_age
-                notify_db "⚠️ Pipeline has been silent for $(( msg_age / 3600 )) hours. It may be stuck."
-            elif [[ $msg_age -ge $(( SILENCE_NOTIFIED_AT + SILENCE_NOTIFY_INTERVAL )) ]]; then
-                # Silence has grown substantially — escalate
-                notify_matrix "⚠️ [ctOS] Pipeline still silent ($(( msg_age / 3600 )) hours now). Previous alert was at $(( SILENCE_NOTIFIED_AT / 3600 ))h."
-                SILENCE_NOTIFIED_AT=$msg_age
-                notify_db "⚠️ Pipeline still silent ($(( msg_age / 3600 )) hours now). Previous alert was at $(( SILENCE_NOTIFIED_AT / 3600 ))h."
-                # Double the interval so alerts taper off (2h → 4h → 8h …)
-                SILENCE_NOTIFY_INTERVAL=$(( SILENCE_NOTIFY_INTERVAL * 2 ))
+        if [[ $heartbeat_status -eq 0 ]]; then
+            log "  Last message ${msg_age}s ago but heartbeat is fresh — idle by design (no work → no messages), not stuck"
+        elif [[ $heartbeat_status -eq 3 ]]; then
+            log_warn "  Last message ${msg_age}s ago, heartbeat indeterminate this pass — no silence verdict, will re-check"
+        else
+            log_warn "Pipeline appears stale — last message was ${msg_age}s ago (no heartbeat to vouch for it)"
+            # Don't increment crash counter for staleness — it might just be idle
+            # But notify if it's been a very long time (with dedup / backoff)
+            if [[ "$msg_age" -gt 7200 ]]; then
+                if [[ $SILENCE_NOTIFIED_AT -eq 0 ]]; then
+                    # First silence alert
+                    notify_matrix "⚠️ [ctOS] Pipeline has been silent for $(( msg_age / 3600 )) hours. It may be stuck."
+                    SILENCE_NOTIFIED_AT=$msg_age
+                    notify_db "⚠️ Pipeline has been silent for $(( msg_age / 3600 )) hours. It may be stuck."
+                elif [[ $msg_age -ge $(( SILENCE_NOTIFIED_AT + SILENCE_NOTIFY_INTERVAL )) ]]; then
+                    # Silence has grown substantially — escalate
+                    notify_matrix "⚠️ [ctOS] Pipeline still silent ($(( msg_age / 3600 )) hours now). Previous alert was at $(( SILENCE_NOTIFIED_AT / 3600 ))h."
+                    SILENCE_NOTIFIED_AT=$msg_age
+                    notify_db "⚠️ Pipeline still silent ($(( msg_age / 3600 )) hours now). Previous alert was at $(( SILENCE_NOTIFIED_AT / 3600 ))h."
+                    # Double the interval so alerts taper off (2h → 4h → 8h …)
+                    SILENCE_NOTIFY_INTERVAL=$(( SILENCE_NOTIFY_INTERVAL * 2 ))
+                fi
             fi
         fi
     else

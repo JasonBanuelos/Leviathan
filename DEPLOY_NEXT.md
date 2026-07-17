@@ -219,7 +219,10 @@ sed -i 's/^LEVIATHAN_DONE_GATE=.*/LEVIATHAN_DONE_GATE=enforce/' .env
 Matrix graceful close, OPEN_ITEMS #21 note) **plus the #20 build**
 (KIND_RECLASSIFICATION_SPEC: goal_kind_transitions table +
 reclassify_goal_kind + the conclude_deliberation payload +
-backfill_goal_kind --reclassify/--open-deliberation). Deploying from the
+backfill_goal_kind --reclassify/--open-deliberation) **and the #21 fix**
+(watchdog silence alert gated on heartbeat freshness — resubmit the
+watchdog from this branch too, or the idle-boot "may be stuck" false
+alarms continue). Deploying from the
 old `claude/grounding-part2-directions-g6towd` loses all of it. The new
 table CREATEs silently on first open (no migration line — step 9's
 "expect NONE" guidance still holds). Post-boot, #20's first live
