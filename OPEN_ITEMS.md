@@ -189,6 +189,25 @@ the directions. Run it post-healthy-boot (DEPLOY_NEXT.md step 11).
 A session each, against live data. OUTCOME_SENSE is now also the
 interlock that grounds direction goals (GROUNDING §5). *(§53 items 4-5.)*
 
+### 21 · Watchdog staleness check false-positives on designed idle
+Observed first idle-by-design boot (job 631343, 2026-07-16): "⚠️
+Pipeline appears stale — last message was 279474s ago" (~3.2 days — the
+age of the last `messages` row, which predates the boot). The check
+(watchdog.sh health_check Check 2) measures MESSAGE recency as
+"responsiveness", which stopped being a liveness signal once
+no-work-means-no-cycles became the intended state (the 617798/618459/
+627421 fixes) — an idle pipeline writes no messages indefinitely.
+Harmless to the pipeline (the staleness branch deliberately never
+touches the crash counter; the heartbeat is the real liveness check and
+stays fresh) but past 2h it Matrix-alerts "may be stuck" with
+escalating repeats — false alarms that train alert-deafness. Fix shape:
+gate the silence alert on heartbeat freshness (fresh heartbeat + old
+messages = idle, not stuck — skip or reword), or replace message age
+with heartbeat age as the responsiveness input; keep the alert for the
+heartbeat-stale case. Small; watchdog.sh only; test in
+test_watchdog_heartbeat.py style. Not urgent — noise, not damage.
+*(Job 631343 watchdog log, 2026-07-16.)*
+
 ---
 
 ## Holding (needs Jason, or blocked on something above)
