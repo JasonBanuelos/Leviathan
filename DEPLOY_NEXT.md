@@ -87,6 +87,24 @@ sqlite3 data/cognitive_run.db "WITH RECURSIVE sub(id) AS (SELECT id FROM tasks W
 python3 retire_task.py task_248d82f4
 ```
 
+**⚠️ SECOND CORRECTION (same evening):** the first fixed run still left
+two 'pending' rows under task_03d97f89 that its private BFS walk missed
+while the sensor's recursive query counted them — the ⏹️ loop persisted.
+The tool now (a) walks via `db.get_scoped_project_state` itself, the
+sensor's own query, so the two views are identical by construction, and
+(b) after --apply re-reads the sensor's scope and prints a loud
+post-check PASS/FAIL — it exits 1 rather than claim a success the
+breadcrumb would contradict. Re-pull the tool and re-run (idempotent);
+if the post-check still FAILS, capture the printed row ids plus:
+
+```bash
+sqlite3 data/cognitive_run.db "SELECT id, parent_id, status, created_at, updated_at, substr(goal,1,60) FROM tasks WHERE status IN ('pending','active','failed','stuck');"
+```
+
+— created_at newer than the retire run means something is RE-CREATING
+tasks under a capped root (a different bug, worth the log); old
+timestamps mean a walk/keying quirk to chase with the row ids in hand.
+
 ## 6. Type the six paused traps-build goals (all destinations)
 
 ```bash

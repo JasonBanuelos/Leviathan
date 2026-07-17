@@ -40,28 +40,26 @@ from db import MiniDatabase
 
 TERMINAL_STATUSES = ("done", "failed_resolved")
 
+# The exact incompleteness predicate the ⏹️ capped-root breadcrumb and the
+# reactivation scan apply (db.get_active_root_task). The post-apply check
+# below verifies against THIS set, not ours: the tool's success claim must
+# mean the sensor goes quiet.
+SENSOR_INCOMPLETE = ("pending", "active", "failed", "stuck")
+
 
 def open_descendants(db: MiniDatabase, task_id: str) -> list[dict]:
-    """All non-terminal descendants of task_id, parents before children."""
-    found = []
-    frontier = [task_id]
-    seen = {task_id}
-    with db._get_connection() as conn:
-        while frontier:
-            placeholders = ",".join("?" * len(frontier))
-            rows = [dict(r) for r in conn.execute(
-                f"SELECT * FROM tasks WHERE parent_id IN ({placeholders})",
-                frontier,
-            ).fetchall()]
-            frontier = []
-            for r in rows:
-                if r["id"] in seen:
-                    continue  # defensive: a parent_id cycle would loop forever
-                seen.add(r["id"])
-                frontier.append(r["id"])
-                if r["status"] not in TERMINAL_STATUSES:
-                    found.append(r)
-    return found
+    """All non-terminal descendants of task_id.
+
+    Reads db.get_scoped_project_state — the SAME recursive query the
+    incompleteness sensors read — rather than maintaining a parallel
+    walk. A private BFS here once disagreed with the sensor on the live
+    DB (2026-07-16: two 'pending' rows survived a retirement the tool
+    reported clean, and the ⏹️ breadcrumb kept firing); sharing the
+    sensor's query makes 'what the tool retires' and 'what pages the
+    operator' the same set by construction.
+    """
+    return [r for r in db.get_scoped_project_state(task_id)
+            if r["id"] != task_id and r["status"] not in TERMINAL_STATUSES]
 
 
 def main() -> int:
@@ -180,6 +178,23 @@ def main() -> int:
         )
         print(f"✅ {t['id']} status='{t['status']}' -> 'failed_resolved' "
               f"([RETIRED] {args.reason})")
+
+    # Post-apply parity check: re-read the scoped state (the sensor's own
+    # query) and confirm nothing incomplete remains. If rows survived —
+    # a walk divergence, or something re-creating tasks mid-run — say so
+    # and exit nonzero instead of reporting a success the ⏹️ breadcrumb
+    # will contradict 90 seconds later.
+    leftover = [r for r in db.get_scoped_project_state(t["id"])
+                if r["id"] != t["id"] and r["status"] in SENSOR_INCOMPLETE]
+    if leftover:
+        print(f"❌ post-check FAILED: {len(leftover)} row(s) still "
+              f"incomplete in the sensor's scope after retirement: "
+              + ", ".join(f"{r['id']}[{r['status']}]" for r in leftover)
+              + " — something re-created or shielded them; inspect before "
+                "trusting this retirement.")
+        return 1
+    print(f"✅ post-check: scoped subtree clear — no incomplete rows remain "
+          f"under {t['id']} (the ⏹️ breadcrumb predicate is now false).")
     return 0
 
 

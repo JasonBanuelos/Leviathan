@@ -265,7 +265,13 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
   exit 0 (idempotent re-runs). The open-descendant refusal also scans
   the full subtree now, not just direct children (an open grandchild
   under a done child used to slip through). Live-DB re-run queued —
-  DEPLOY_NEXT step 5 correction block. test_retire_task.py 21/21;
+  DEPLOY_NEXT step 5 correction block. Same evening, round 2: the
+  tool's private BFS walk still missed two live 'pending' rows the
+  sensor counted; the walk now reads db.get_scoped_project_state (the
+  sensor's own recursive query — one view by construction) and --apply
+  ends with a loud post-check that re-reads the sensor's scope and
+  exits 1 if anything incomplete survived, instead of reporting a
+  success the ⏹️ breadcrumb contradicts. test_retire_task.py 22/22;
   suite green (28 files).
 - 2026-07-16 — DONE: Matrix client closed on pipeline shutdown — Ctrl-C
   on a foreground boot warned "unclosed client session/connector" at

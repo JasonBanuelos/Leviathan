@@ -77,6 +77,7 @@ def test_terminal_root_with_open_subtree():
     _insert_task(db, "child_open", "root", "pending")
     _insert_task(db, "child_done", "root", "done")
     _insert_task(db, "grandchild_open", "child_done", "failed")
+    _insert_task(db, "child_await", "root", "awaiting_human")
 
     rc = run_tool(path, "root")
     check("without --include-children: refuses loudly (exit 1, not silent 0)",
@@ -100,6 +101,8 @@ def test_terminal_root_with_open_subtree():
     check("root's terminal status untouched (no history rewrite)",
           st["root"] == "done")
     check("terminal child untouched", st["child_done"] == "done")
+    check("awaiting_human child (non-terminal, outside the sensor set) retired too",
+          statuses(db, ["child_await"])["child_await"] == "failed_resolved")
     rs = (db.get_task("child_open") or {}).get("result_summary") or ""
     check("retired child carries [RETIRED] reason + lineage",
           rs.startswith("[RETIRED] offline test") and "root" in rs)
