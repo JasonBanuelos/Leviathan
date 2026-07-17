@@ -65,34 +65,6 @@ no-project project lane, or accept Jason-initiates as the contract (§58
 addendum 2 says the energy flow should invert the other way). *(Job
 627421 log review, 2026-07-16.)*
 
-### 20 · Changeable goal-kind + deliberation-determined classification
-Two coupled gaps the Part 2 backfill surfaced (2026-07-16 review).
-
-**(a)** `set_kind` fills NULL only and refuses to overwrite ("correcting
-a set kind is a design conversation, not a CLI flag") — so `kind` is
-immutable except by raw SQL, which is backwards for a system whose
-thesis is that judgments are revised from evidence. There should be a
-recorded, evidence-anchored reclassification path (the done-gate's
-`verified` / `completion_evidence` discipline), written by a
-deliberation conclusion, not a silent UPDATE.
-
-**(b)** The "ambiguous → surface, human picks with `--set-kind`" path is
-right for the obvious cases (the six paused traps-build destinations,
-goal_11bdd6e5 + its five Parts) but wrong for consequential goals:
-goal_0947f76a ("ace SWE-Bench", 97/146 tasks done — the single largest
-body of work in the DB) is best modelled as a **destination** (a
-checkable benchmark milestone) that `contributes_to` the research
-**direction** — and that framing call wants a deliberation, not an
-eyeball.
-
-Resolves GROUNDING_SPEC §11's "legacy kind inference" open question
-toward surface → deliberate → record → reclassifiable. First workload
-doubles as #8 (first live deliberation). Design drafted 2026-07-16 →
-KIND_RECLASSIFICATION_SPEC.md; **SIGNED OFF by Jason 2026-07-16 as
-spec'd** (incl. the deliberation-conclusion-only model access decision).
-Build unblocked — one session. *(This session, 2026-07-16 backfill
-review; sign-off same evening.)*
-
 ### 3 · Offsite backup leg
 Drive via rclone, `drive.file` scope, piggybacking backup_db.py's hourly
 loop, env-gated `LEVIATHAN_OFFSITE_REMOTE`. Destination decided
@@ -263,6 +235,39 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-07-17 — DONE: #20 changeable goal-kind + deliberation-determined
+  classification (KIND_RECLASSIFICATION_SPEC, signed off 2026-07-16;
+  built as spec'd). goals.kind now has exactly ONE sanctioned writer,
+  db.reclassify_goal_kind: every write — first typing included — records
+  a goal_kind_transitions row (from/to, reason, evidence, source), and
+  the transition row + kind update + wrong-lane drift-flag sweep are one
+  transaction (a fresh direction never carries dispatchable stalled/
+  orphan flags, not even for a pass), with one [KIND_RECLASS] line
+  printed and chronicled. Invariants at the actuator (Law 2): no-op
+  refused; direction→destination requires a parseable done_condition
+  (creation-gate parity — the parser is now literally shared,
+  db.parse_done_condition); retyping a 'done' goal to direction refused.
+  The system's only route is a deliberation's CONCLUSION: the new
+  kind_reclassification payload on conclude_deliberation, applied BEFORE
+  the conclude — a refused payload refuses the whole conclude so it can
+  be corrected (concluding with the payload dropped would be an F4-shape
+  phantom actuator); source='deliberation:<id>', the report stored as
+  the evidence. LEVIATHAN_KIND_RECLASS=off is the panic knob (that path
+  only; CLI/backfill unaffected — knob-off concludes go through with a
+  loud NOT-applied note). backfill_goal_kind.py reroutes its rule /
+  --set-kind writes through the same writer (sources 'backfill_rule' /
+  'jason_cli') and gains --reclassify (recorded change of a SET kind)
+  and --open-deliberation (classification-by-deliberation: §11 test +
+  structure hints + payload instruction baked into the question, dedup-
+  guarded on the deterministic title); the ambiguous report now steers
+  consequential goals (≥20 done tasks or priority ≥90, spec §6) to the
+  deliberation instead of a snap --set-kind. Resolves GROUNDING_SPEC
+  §11's "legacy kind inference" open question: surface → deliberate →
+  record → reclassifiable. First live workload — classifying
+  goal_0947f76a — merges with #8 per spec §6 (don't open two
+  deliberations about one goal; check the #8 report first). Rides the
+  enforce restart. test_kind_reclassification.py 107 checks; suite
+  green (30 files).
 - 2026-07-16 — DONE: GROUNDING_AUDIT F9 (closes item 2c — the audit
   batch F4/F5/F7/F9/F10 is complete) — the fast path was lossy three
   ways: CLEAR_TASK/COMPLEX truncated the task goal to latest_msg[:200]

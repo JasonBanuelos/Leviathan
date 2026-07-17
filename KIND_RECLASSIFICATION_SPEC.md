@@ -4,8 +4,8 @@
 as spec'd** — including the §5 decision that the system's only write
 path is a deliberation's conclusion. Resolves GROUNDING_SPEC §11's
 "legacy kind inference" open question toward: surface → deliberate →
-record → reclassifiable. GROUNDING-Part-sized; build unblocked, not yet
-built.*
+record → reclassifiable. GROUNDING-Part-sized; **BUILT as spec'd
+2026-07-17 (§9)**.*
 
 ## 1. The gap (from the 2026-07-16 backfill review)
 
@@ -128,3 +128,40 @@ Full suite stays green.
 - Retroactive rewriting of past gate verdicts made under the old kind —
   history stands; the transition row explains it.
 - Any change to Part 2's drift-lane semantics.
+
+## 9. Progress log
+
+- 2026-07-17 — **Built as spec'd** (branch
+  `claude/grounding-part2-deploy-cont-pkc83o`). Notes against the spec:
+  - `goal_kind_transitions` lands via `initialize_schema`'s
+    `CREATE TABLE IF NOT EXISTS` — runs on every open, so the legacy-DB
+    migration is the CREATE TABLE itself (§3 as written; no migration
+    print line on the live DB's first boot).
+  - §4's "parseable" is now literally the creation gate's parser:
+    `db.parse_done_condition` is shared by `run_cognitive`'s
+    `_parse_done_condition` and the direction→destination check, so
+    parity holds by construction.
+  - §4 point 5's sweep is inside the SAME transaction as the kind
+    update — no window at all.
+  - §5 deliberation path: the payload rides `conclude_deliberation` and
+    is applied BEFORE the conclude; a refused payload refuses the whole
+    conclude (a concluded deliberation can't be re-concluded to fix it,
+    and concluding with the payload dropped would be an F4-shape phantom
+    actuator). Exception: the `LEVIATHAN_KIND_RECLASS=off` panic knob —
+    the conclude proceeds with a loud NOT-applied note, since the
+    operator disabled the path deliberately. The payload also carries an
+    optional `done_condition` (needed to satisfy §4's
+    direction→destination invariant from a conclusion).
+  - `reclassify_goal_kind` grew `dry_run=True` so the CLI's report-only
+    default runs every invariant check without writing.
+  - Retyping ANY 'done' goal to direction is refused (§4 named
+    destination→direction; NULL-typed done goals are treated as
+    destinations everywhere, so the same rationale covers them).
+  - §6: `--open-deliberation` seeds the classify question (§11 test +
+    structure hints + payload instruction), dedup-guarded on the
+    deterministic title; the backfill's ambiguous report steers
+    consequential goals (≥20 done tasks or priority ≥90) there. The
+    goal_0947f76a workload itself is a live-DB step — merged with #8 per
+    this section, not run at build time.
+  - §7 verification: test_kind_reclassification.py (107 checks), full
+    offline suite green (30 files).

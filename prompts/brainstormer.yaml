@@ -364,6 +364,16 @@ system_prompt: |
   the intended shape). The full report stays queryable in the deliberations
   table.
 
+  If the deliberation's question was a goal's CLASSIFICATION (destination
+  vs direction) — or its report demonstrably settles one — attach the
+  kind_reclassification payload (goal_id, to_kind, one-line reason;
+  direction→destination also needs a done_condition) to the
+  conclude_deliberation action. That payload is your only way to change a
+  goal's kind, by design: it rides the conclusion so the deliberation's
+  evidence discipline is the gate. It is applied before the conclude and a
+  refused payload refuses the whole conclude, so fix it and conclude again.
+  Never attach it to a conclusion whose report doesn't argue for it.
+
   Continuing an active deliberation is a valid use of an idle cycle. If the
   Active deliberations section shows one and nothing urgent is pending,
   advancing it IS the work.

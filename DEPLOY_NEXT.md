@@ -212,6 +212,22 @@ After ~24h of warn read and understood, on the next normal restart:
 sed -i 's/^LEVIATHAN_DONE_GATE=.*/LEVIATHAN_DONE_GATE=enforce/' .env
 # (or delete the line — enforce is the default), then restart via steps 0–10.
 ```
+
+**⚠️ BRANCH for that restart (updated 2026-07-17):** deploy from
+`claude/grounding-part2-deploy-cont-pkc83o` — it contains
+`claude/mid-deploy-grounding-part2-23ruic` (the retire_task fixes, F9,
+Matrix graceful close, OPEN_ITEMS #21 note) **plus the #20 build**
+(KIND_RECLASSIFICATION_SPEC: goal_kind_transitions table +
+reclassify_goal_kind + the conclude_deliberation payload +
+backfill_goal_kind --reclassify/--open-deliberation). Deploying from the
+old `claude/grounding-part2-directions-g6towd` loses all of it. The new
+table CREATEs silently on first open (no migration line — step 9's
+"expect NONE" guidance still holds). Post-boot, #20's first live
+workload is classifying goal_0947f76a — but check the #8 self-direction
+report FIRST (spec §6: if it already settles the framing, apply it via
+`--reclassify` citing the report instead of opening a second
+deliberation about the same goal; otherwise
+`python3 backfill_goal_kind.py --open-deliberation goal_0947f76a --apply`).
 Post-flip watch: the first `⛔ [DONE_GATE] refused` on a live goal, then a
 second refusal → the post-mortem deliberation opening (OPEN_ITEMS #2). If
 refusals pile up with no deliberation opening, that's a bug — capture the

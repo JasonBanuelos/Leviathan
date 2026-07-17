@@ -160,6 +160,35 @@ class GoalEdge(BaseModel):
 StructuralRelation = Literal["contributes_to", "requires"]
 
 
+class KindReclassification(BaseModel):
+    """Optional payload on action='conclude_deliberation'
+    (KIND_RECLASSIFICATION_SPEC §5): the system's ONLY route to changing a
+    goal's kind. Routing it through the conclusion makes the deliberation's
+    diverge/adversarial/converge discipline the gate — a mid-cycle hunch
+    cannot flip a drift lane. The report itself is recorded as the
+    evidence."""
+    goal_id: str = Field(
+        description="The goal whose kind this deliberation's conclusion "
+        "reclassifies."
+    )
+    to_kind: Literal["destination", "direction"] = Field(
+        description="The kind the evidence argues for: 'destination' = "
+        "closable once, on checkable evidence; 'direction' = standing, "
+        "never closable."
+    )
+    reason: str = Field(
+        description="One-sentence WHY, stated so a later reader can check "
+        "it (the full report is attached as evidence automatically)."
+    )
+    done_condition: Optional[str] = Field(
+        default=None,
+        description="Required when reclassifying a direction TO destination "
+        "(creation-gate parity): JSON object naming the observables that "
+        'will prove it done — any of "files" (paths), "tables" (DB table '
+        'names), "min_done_tasks" (int).'
+    )
+
+
 class BrainstormerAction(BaseModel):
     """One step of the brainstormer's explore/decide loop."""
     thought_process: str = Field(
@@ -328,6 +357,16 @@ class BrainstormerAction(BaseModel):
         "and why the losers lost, open questions only Jason can answer. "
         "If abandoning, say so and why — abandonment is a concluded "
         "deliberation whose report explains it."
+    )
+    kind_reclassification: Optional[KindReclassification] = Field(
+        default=None,
+        description="Only with action='conclude_deliberation', and only "
+        "when the deliberation's question WAS a goal's classification (or "
+        "its report demonstrably settles one): retype that goal's kind as "
+        "part of concluding. This is the sole way you can change a goal's "
+        "kind — it is applied before the conclude, and a refused payload "
+        "refuses the whole conclude so you can correct it. Never attach it "
+        "to an unrelated conclusion."
     )
 
     # --- Structural-mode mutation fields (§19 item 2 piece 2) ---
@@ -1380,11 +1419,16 @@ class AgentRunner:
         elif action == "conclude_deliberation":
             did = parsed.deliberation_id or ""
             report = parsed.deliberation_report or ""
+            kr = parsed.kind_reclassification
             print(f"      [ConcludeDeliberation]: {did} "
-                  f"report={len(report)} chars")
+                  f"report={len(report)} chars"
+                  + (f" kind_reclassification={kr.goal_id}→{kr.to_kind}"
+                     if kr is not None else ""))
             if not did:
                 return '{"error": "conclude_deliberation requires deliberation_id"}'
             if "conclude_deliberation" in tools:
+                if kr is not None:
+                    return tools["conclude_deliberation"](did, report, kr)
                 return tools["conclude_deliberation"](did, report)
             return '{"error": "No conclude_deliberation tool available"}'
 

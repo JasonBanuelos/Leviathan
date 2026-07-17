@@ -81,6 +81,51 @@ def goal_creation_gate_mode() -> str:
     ).strip().lower()
 
 
+def kind_reclass_enabled() -> bool:
+    """KIND_RECLASSIFICATION_SPEC §5 panic knob. ``LEVIATHAN_KIND_RECLASS=off``
+    disables the DELIBERATION-CONCLUSION write path only — the system's one
+    route to goals.kind. Jason's CLI and the backfill rules keep working
+    (human judgment is attached to those). Read per-call, not cached, so
+    tests and a live flip behave predictably (goal_creation_gate_mode
+    discipline)."""
+    return os.environ.get(
+        "LEVIATHAN_KIND_RECLASS", "on").strip().lower() != "off"
+
+
+def parse_done_condition(done_condition, field_name: str = "done_condition"):
+    """Parse a done_condition into a dict; None/blank passes through as None.
+    Raises ValueError with a correctable message naming ``field_name``.
+
+    The single definition of "parseable" — the creation gate
+    (run_cognitive._parse_done_condition delegates here) and the
+    direction→destination reclassification gate (KIND_RECLASSIFICATION_SPEC
+    §4) share it, so creation-gate parity holds by construction rather than
+    by two parsers staying accidentally in sync."""
+    if done_condition is None or (isinstance(done_condition, str)
+                                  and not done_condition.strip()):
+        return None
+    if isinstance(done_condition, dict):
+        dc = done_condition
+    else:
+        try:
+            dc = json.loads(done_condition)
+        except Exception:
+            raise ValueError(
+                f"{field_name} must be a JSON object, e.g. "
+                '{"files": ["path"], "tables": ["name"], "min_done_tasks": 2}'
+            )
+    if not isinstance(dc, dict):
+        raise ValueError(f"{field_name} must be a JSON object")
+    recognized = {"files", "tables", "min_done_tasks"}
+    if not (recognized & set(dc.keys())):
+        raise ValueError(
+            f"{field_name} names no recognized observable — use any of "
+            '"files" (list of paths), "tables" (list of DB table names), '
+            '"min_done_tasks" (int)'
+        )
+    return dc
+
+
 # GROUNDING Part 3 minimal core — the refused-close exit lane. After this many
 # consecutive done-gate refusals on the same goal, the gate opens a dedup-
 # guarded post-mortem deliberation (the idle-slot deliberation lane advances
@@ -309,6 +354,32 @@ class MiniDatabase:
             PRIMARY KEY (from_goal, to_goal),
             CHECK (from_goal != to_goal)
         );
+
+        -- =================================================================
+        -- GOAL KIND TRANSITIONS (KIND_RECLASSIFICATION_SPEC §3)
+        -- =================================================================
+        -- Append-only record of every goals.kind write: reclassification is
+        -- a transition, not an overwrite — who changed it, why, on what
+        -- evidence, from what to what (DELIBERATION_SPEC's append-only
+        -- principle applied to typing). Written ONLY by
+        -- reclassify_goal_kind, the single sanctioned writer of goals.kind.
+        -- from_kind NULL = first typing. source is 'jason_cli',
+        -- 'backfill_rule', or 'deliberation:<delib_id>' (the system's one
+        -- route — a conclusion, never a mid-cycle hunch). Additive only;
+        -- IF NOT EXISTS doubles as the legacy-DB migration (CREATE TABLE
+        -- only, spec §3).
+        CREATE TABLE IF NOT EXISTS goal_kind_transitions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            goal_id TEXT NOT NULL REFERENCES goals(id),
+            from_kind TEXT,
+            to_kind TEXT NOT NULL CHECK(to_kind IN ('destination', 'direction')),
+            reason TEXT NOT NULL,
+            evidence TEXT,
+            source TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_goal_kind_transitions_goal_id
+            ON goal_kind_transitions(goal_id);
 
         -- =================================================================
         -- SCRATCHPADS (new in v2.3 - sub-stage 1b)
@@ -1879,6 +1950,180 @@ class MiniDatabase:
         except Exception as e:
             print(f"⚠️  refused-close deliberation open failed (non-fatal): {e}")
             return refusals, None
+
+    def reclassify_goal_kind(self, goal_id: str, to_kind: str, reason: str,
+                             evidence: Optional[str] = None,
+                             source: str = "jason_cli",
+                             done_condition=None,
+                             dry_run: bool = False) -> dict:
+        """The ONLY sanctioned writer of goals.kind (KIND_RECLASSIFICATION_SPEC
+        §4). Every write — first typing included — records a transition row:
+        who, why, on what evidence, from what to what.
+
+        Invariants (checked here, at the actuator — Law 2):
+        - no-op (to_kind == current kind) and unknown goals are refused;
+        - direction→destination requires a parseable ``done_condition``
+          argument (creation-gate parity: a destination minted by
+          reclassification must not dodge the §7 forcing function);
+        - reclassifying a 'done' goal to direction is refused (a closed
+          destination is history; directions are never done — reopening is
+          a different, existing path);
+        - the deliberation-conclusion source is disabled by
+          ``LEVIATHAN_KIND_RECLASS=off`` (panic knob; CLI/backfill unaffected).
+
+        The transition row, the kind update, and the wrong-lane drift-flag
+        sweep happen in ONE transaction — no window where a fresh direction
+        still carries dispatchable stalled/orphan flags (§4 point 5).
+
+        Returns a verdict dict: ``{"ok", "error", "goal_id", "from_kind",
+        "to_kind", "source", "swept_flags", "transition_id", "dry_run"}``.
+        Judgment refusals come back as ok=False dicts (callers surface them);
+        caller contract violations (invalid kind/source, empty reason) raise
+        ValueError. ``dry_run=True`` runs every check and reports the verdict
+        without writing, printing, or chronicling.
+        """
+        if to_kind not in ("destination", "direction"):
+            raise ValueError(
+                f"reclassify_goal_kind: invalid to_kind {to_kind!r} — use "
+                f"'destination' or 'direction'."
+            )
+        if not (reason or "").strip():
+            raise ValueError(
+                "reclassify_goal_kind: reason is required — the WHY is the "
+                "point of the transition record (spec §3)."
+            )
+        source = (source or "").strip()
+        if not (source in ("jason_cli", "backfill_rule")
+                or (source.startswith("deliberation:")
+                    and len(source) > len("deliberation:"))):
+            raise ValueError(
+                f"reclassify_goal_kind: invalid source {source!r} — use "
+                f"'jason_cli', 'backfill_rule', or 'deliberation:<delib_id>'."
+            )
+        reason = reason.strip()
+
+        def _refuse(err: str) -> dict:
+            if not dry_run:
+                print(f"⛔ [KIND_RECLASS] refused {goal_id} → {to_kind} "
+                      f"(source={source}): {err}")
+            return {"ok": False, "error": err, "goal_id": goal_id,
+                    "from_kind": None, "to_kind": to_kind, "source": source,
+                    "swept_flags": [], "transition_id": None,
+                    "dry_run": dry_run}
+
+        if source.startswith("deliberation:") and not kind_reclass_enabled():
+            return _refuse(
+                "LEVIATHAN_KIND_RECLASS=off — the deliberation-conclusion "
+                "write path is disabled (panic knob, spec §5). The report "
+                "stands; Jason can apply it via backfill_goal_kind.py "
+                "--reclassify."
+            )
+
+        goal = self.get_goal(goal_id)
+        if goal is None:
+            return _refuse(f"no goal with id {goal_id}")
+        from_kind = goal.get("kind")
+        if from_kind == to_kind:
+            return _refuse(
+                f"no-op: kind is already {to_kind!r}. A reclassification is "
+                f"a change of judgment; re-recording the same judgment adds "
+                f"nothing."
+            )
+
+        dc = None
+        if done_condition is not None:
+            if to_kind != "destination":
+                return _refuse(
+                    "done_condition only applies when reclassifying TO "
+                    "destination — a direction declares no closing "
+                    "observable."
+                )
+            try:
+                dc = parse_done_condition(done_condition)
+            except ValueError as e:
+                return _refuse(str(e))
+        if from_kind == "direction" and to_kind == "destination" and dc is None:
+            return _refuse(
+                "direction→destination requires a parseable done_condition "
+                "(creation-gate parity, spec §4: a destination minted by "
+                "reclassification must declare its observable — any of "
+                '"files"/"tables"/"min_done_tasks" — not dodge the forcing '
+                "function)."
+            )
+        if to_kind == "direction" and goal.get("status") == "done":
+            return _refuse(
+                "goal is 'done' — a closed goal is history and a direction "
+                "is never closable; retyping it to direction would falsify "
+                "the close. Reopening is a different, existing path (spec §4)."
+            )
+
+        # Which standing flags are now the wrong lane (the same clearing the
+        # Part 2 consolidator pass does, but synchronous)?
+        wrong_lane = (("aspirational_orphan", "stalled_subtree")
+                      if to_kind == "direction"
+                      else ("direction_unserved",))
+        swept = [f["flag_type"] for f in self.get_drift_flags(goal_id)
+                 if f["flag_type"] in wrong_lane]
+
+        if dry_run:
+            return {"ok": True, "error": None, "goal_id": goal_id,
+                    "from_kind": from_kind, "to_kind": to_kind,
+                    "source": source, "swept_flags": swept,
+                    "transition_id": None, "dry_run": True}
+
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                """INSERT INTO goal_kind_transitions
+                       (goal_id, from_kind, to_kind, reason, evidence, source)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (goal_id, from_kind, to_kind, reason,
+                 (evidence[:4000] if evidence else None), source),
+            )
+            transition_id = cur.lastrowid
+            if dc is not None:
+                conn.execute(
+                    "UPDATE goals SET kind = ?, done_condition = ?, "
+                    "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (to_kind, json.dumps(dc), goal_id),
+                )
+            else:
+                # destination→direction keeps done_condition — inert, for
+                # the record (spec §4 point 3).
+                conn.execute(
+                    "UPDATE goals SET kind = ?, "
+                    "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (to_kind, goal_id),
+                )
+            if swept:
+                conn.execute(
+                    "DELETE FROM goal_drift_flags WHERE goal_id = ? "
+                    "AND flag_type IN (%s)"
+                    % ",".join("?" * len(wrong_lane)),
+                    (goal_id, *wrong_lane),
+                )
+            conn.commit()
+
+        line = (f"[KIND_RECLASS] {goal_id}: {from_kind or 'NULL'} → {to_kind} "
+                f"(source={source}) — {reason[:160]}"
+                + (f" | swept wrong-lane flags: {', '.join(swept)}"
+                   if swept else ""))
+        print(f"🔀 {line}")
+        self.save_message("system", line)
+        return {"ok": True, "error": None, "goal_id": goal_id,
+                "from_kind": from_kind, "to_kind": to_kind, "source": source,
+                "swept_flags": swept, "transition_id": transition_id,
+                "dry_run": False}
+
+    def get_goal_kind_transitions(self, goal_id: str) -> list[dict]:
+        """A goal's kind history, oldest first (the record of changing one's
+        mind — the valuable part, spec §2)."""
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                "SELECT * FROM goal_kind_transitions WHERE goal_id = ? "
+                "ORDER BY id ASC",
+                (goal_id,),
+            )
+            return [dict(row) for row in cur.fetchall()]
 
     def update_goal_description(self, goal_id: str, description: str):
         # No sentinel guard here: editing the description is cosmetic

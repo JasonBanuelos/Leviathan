@@ -2361,31 +2361,12 @@ def _goal_creation_gate_mode() -> str:
 
 def _parse_done_condition(done_condition):
     """Parse the model-supplied done_condition JSON string; None passes
-    through. Returns a dict or raises ValueError with a correctable message."""
-    import json
-    if done_condition is None or (isinstance(done_condition, str)
-                                  and not done_condition.strip()):
-        return None
-    if isinstance(done_condition, dict):
-        dc = done_condition
-    else:
-        try:
-            dc = json.loads(done_condition)
-        except Exception:
-            raise ValueError(
-                "goal_done_condition must be a JSON object, e.g. "
-                '{"files": ["path"], "tables": ["name"], "min_done_tasks": 2}'
-            )
-    if not isinstance(dc, dict):
-        raise ValueError("goal_done_condition must be a JSON object")
-    recognized = {"files", "tables", "min_done_tasks"}
-    if not (recognized & set(dc.keys())):
-        raise ValueError(
-            "goal_done_condition names no recognized observable — use any of "
-            '"files" (list of paths), "tables" (list of DB table names), '
-            '"min_done_tasks" (int)'
-        )
-    return dc
+    through. Returns a dict or raises ValueError with a correctable message.
+    Delegates to db.parse_done_condition — the same parser the
+    reclassification gate uses, so "parseable" means one thing (#20)."""
+    from db import parse_done_condition
+    return parse_done_condition(done_condition,
+                                field_name="goal_done_condition")
 
 
 def _goal_creation_gate_error(kind, done_condition):
@@ -2831,7 +2812,8 @@ def _make_deliberation_tools(db, brainstormer) -> dict:
                     "transition is legible later.",
         })
 
-    def conclude_deliberation(deliberation_id: str, report: str) -> str:
+    def conclude_deliberation(deliberation_id: str, report: str,
+                              kind_reclassification=None) -> str:
         if not (report or "").strip():
             return json.dumps({
                 "error": "conclude_deliberation requires the report. If "
@@ -2839,16 +2821,79 @@ def _make_deliberation_tools(db, brainstormer) -> dict:
                          "abandonment is a concluded deliberation whose "
                          "report explains it.",
             })
+
+        # KIND_RECLASSIFICATION_SPEC §5: the system's ONLY route to
+        # goals.kind is a deliberation's conclusion — this payload. It is
+        # applied BEFORE the conclude and a refused payload refuses the
+        # whole conclude: concluding anyway with the payload dropped would
+        # be a phantom actuator (F4 shape — the model believes it retyped
+        # the goal; nothing happened), and a concluded deliberation can
+        # never be re-concluded to fix it. The knob-off case is the one
+        # exception: the operator disabled the path deliberately, so the
+        # conclude proceeds with a loud NOT-applied note in the result.
+        reclass_result = None
+        if kind_reclassification is not None:
+            kr = (kind_reclassification
+                  if isinstance(kind_reclassification, dict)
+                  else kind_reclassification.model_dump())
+            delib = db.get_deliberation(deliberation_id)
+            if delib is None or delib["status"] != "active":
+                return json.dumps({
+                    "ok": False, "changed": False,
+                    "error": f"no active deliberation with id "
+                             f"{deliberation_id} (unknown id, or already "
+                             f"concluded).",
+                })
+            try:
+                reclass_result = db.reclassify_goal_kind(
+                    goal_id=(kr.get("goal_id") or "").strip(),
+                    to_kind=(kr.get("to_kind") or "").strip(),
+                    reason=(kr.get("reason") or "").strip(),
+                    evidence=report,
+                    source=f"deliberation:{deliberation_id}",
+                    done_condition=kr.get("done_condition"),
+                )
+            except ValueError as e:
+                reclass_result = {"ok": False, "error": str(e)}
+            except Exception as e:
+                reclass_result = {"ok": False,
+                                  "error": f"{type(e).__name__}: {e}"}
+            from db import kind_reclass_enabled
+            knob_off = not kind_reclass_enabled()
+            if not reclass_result["ok"] and not knob_off:
+                return json.dumps({
+                    "ok": False, "changed": False,
+                    "error": "kind_reclassification refused — NOT concluded: "
+                             + (reclass_result.get("error") or ""),
+                    "hint": "Fix the payload (goal_id / to_kind / reason; "
+                            "direction→destination also needs "
+                            "done_condition) and conclude again, or "
+                            "conclude without the payload if the "
+                            "reclassification no longer follows from the "
+                            "report.",
+                })
+
         try:
             changed = db.conclude_deliberation(deliberation_id, report)
         except Exception as e:
             return json.dumps({"error": f"{type(e).__name__}: {e}"})
         if not changed:
-            return json.dumps({
+            out = {
                 "ok": False, "changed": False,
                 "error": f"no active deliberation with id {deliberation_id} "
                          "(unknown id, or already concluded).",
-            })
+            }
+            if reclass_result is not None and reclass_result.get("ok"):
+                # Shouldn't happen (active status was checked before the
+                # reclassify) — but if it does, say so: the kind change IS
+                # written and its transition row stands.
+                out["kind_reclassification"] = {
+                    "applied": True,
+                    "goal_id": reclass_result["goal_id"],
+                    "from_kind": reclass_result["from_kind"],
+                    "to_kind": reclass_result["to_kind"],
+                }
+            return json.dumps(out)
         # §57 cheap-fix: this hint used to be unconditional and louder than
         # the model's own salience judgment — 618486 sent three structurally
         # identical post-mortem summaries in ~20 minutes, the third over the
@@ -2885,11 +2930,28 @@ def _make_deliberation_tools(db, brainstormer) -> dict:
                     f"do. Internal housekeeping (post-mortems, cleanup "
                     f"conclusions) never sends. The full report stays "
                     f"readable via database_query.")
-        return json.dumps({
+        out = {
             "ok": True, "deliberation_id": deliberation_id,
             "status": "concluded", "report_chars": len(report),
             "hint": hint,
-        })
+        }
+        if reclass_result is not None:
+            if reclass_result["ok"]:
+                out["kind_reclassification"] = {
+                    "applied": True,
+                    "goal_id": reclass_result["goal_id"],
+                    "from_kind": reclass_result["from_kind"],
+                    "to_kind": reclass_result["to_kind"],
+                    "swept_flags": reclass_result["swept_flags"],
+                }
+            else:
+                # Only the knob-off refusal reaches here (every other
+                # refusal blocked the conclude above). Loud, not silent.
+                out["kind_reclassification"] = {
+                    "applied": False,
+                    "error": reclass_result.get("error"),
+                }
+        return json.dumps(out)
 
     return {
         "start_deliberation": start_deliberation,
