@@ -49,13 +49,6 @@ claimed artifact before `passed=true`. Shape (c), real test execution,
 is thesis item 1's eval substrate. *(GROUNDING_AUDIT.md; renumbered from
 the original 2a when its cheapest slice shipped.)*
 
-### 2c · GROUNDING_AUDIT F9 remainder
-Was the F4+F5+F7-F10 batch; F7+F10, F5 and F4 shipped 2026-07-16 (done
-log); F8 rides with VITALS Part 1 per the audit's own note. Remaining:
-- **F9 (P2)** fast-path task shape — full message into goal, classify
-  the batch (F3 residue), success-criteria template demanding one
-  observable. *(GROUNDING_AUDIT.md.)*
-
 ### 19 · Structural lane has no execution verb
 Job 627421 (18.5h, no active project): every one of the run's 62
 brainstormer decisions came from a structural cycle, and the lane
@@ -94,12 +87,11 @@ eyeball.
 
 Resolves GROUNDING_SPEC §11's "legacy kind inference" open question
 toward surface → deliberate → record → reclassifiable. First workload
-doubles as #8 (first live deliberation). **Design drafted 2026-07-16 →
-KIND_RECLASSIFICATION_SPEC.md, awaiting Jason's review** (transition
-table, single gated write path, deliberation-conclusion-only model
-access, classification-by-deliberation for consequential goals). Build
-is one session once signed off. *(This session, 2026-07-16 backfill
-review.)*
+doubles as #8 (first live deliberation). Design drafted 2026-07-16 →
+KIND_RECLASSIFICATION_SPEC.md; **SIGNED OFF by Jason 2026-07-16 as
+spec'd** (incl. the deliberation-conclusion-only model access decision).
+Build unblocked — one session. *(This session, 2026-07-16 backfill
+review; sign-off same evening.)*
 
 ### 3 · Offsite backup leg
 Drive via rclone, `drive.file` scope, piggybacking backup_db.py's hourly
@@ -252,6 +244,20 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-07-16 — DONE: GROUNDING_AUDIT F9 (closes item 2c — the audit
+  batch F4/F5/F7/F9/F10 is complete) — the fast path was lossy three
+  ways: CLEAR_TASK/COMPLEX truncated the task goal to latest_msg[:200]
+  (the requirement record kept a fragment); only the LAST unread
+  message informed classification while the whole batch was already
+  marked read at fetch (F3 residue — "requirements + go ahead" batches
+  acted on "go ahead" alone); and the default success_criteria ("...or
+  Jason confirms satisfaction") was unfalsifiable, so F2's reviewer
+  graded mush. Now the full joined batch goes into goal AND worker
+  prompt on both branches, the classifier sees the batch (tail-biased
+  1500-char cap so the newest content survives), and the criteria
+  template demands one NAMED verifiable observable the artifact
+  pre-check/reviewer can check. Rides the enforce restart.
+  test_audit_f9.py 20/20; suite green (29 files).
 - 2026-07-16 — DONE: retire_task.py terminal-root silent no-op (found
   live, job 631343 first-hour log) — an already-'done' root returned
   "(already 'done' — nothing to retire)" exit 0 BEFORE the

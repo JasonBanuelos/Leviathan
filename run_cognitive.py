@@ -152,20 +152,30 @@ def classify_and_route(
 
     if not unread_messages:
         return None
-    
-    # Get the latest message content
-    latest_msg = unread_messages[-1].get("content", "").strip()
-    if not latest_msg:
+
+    # GROUNDING_AUDIT F9: the whole unread batch drives the fast path, not
+    # just the tail message. get_unread_messages already flipped read=1 at
+    # fetch, so anything not carried into the classification and the task
+    # is silently dropped — the F3 residue: a two-message batch where the
+    # first message holds the requirements and the second says "go ahead"
+    # used to classify and act on "go ahead" alone.
+    contents = [(m.get("content") or "").strip() for m in unread_messages]
+    contents = [c for c in contents if c]
+    if not contents:
         return None
-    
-    # Lightweight classification prompt (temperature 0.1 for consistency)
-    classification_prompt = f"""Classify this message from Jason. Respond with ONLY ONE word:
+    batch_text = "\n\n".join(contents)
+
+    # Lightweight classification prompt (temperature 0.1 for consistency).
+    # Tail-truncated for the classifier only — the newest content decides
+    # actionability; the task itself gets the full batch below.
+    classification_prompt = f"""Classify this message batch from Jason. Respond with ONLY ONE word:
 - CASUAL: casual conversation, greetings, acknowledgments, questions about your status
 - CLEAR_TASK: specific actionable task with clear requirements
 - COMPLEX: multi-step project requiring decomposition
 - AMBIGUOUS: unclear, needs strategic analysis
 
-Message: \"{latest_msg[:500]}\"
+Messages ({len(contents)} unread, oldest first):
+\"{batch_text[-1500:]}\"
 
 Classification:"""
 
@@ -209,16 +219,20 @@ Classification:"""
         return None
     
     elif "CLEAR_TASK" in classification and root_task:
-        # Create a worker_prompt task directly
-        task_goal = latest_msg[:200]
+        # Create a worker_prompt task directly. F9: the FULL batch goes
+        # into the goal — the goal is the requirement record every later
+        # reader (reviewer, done-gate baseline, post-mortem) consults;
+        # latest_msg[:200] left the actual requirements behind.
+        task_goal = batch_text
         task_id = make_id("task")
-        
+
         # Build simple worker prompt
-        worker_prompt_text = f"""Task from Jason: {latest_msg}
+        worker_prompt_text = f"""Task from Jason ({len(contents)} message(s), oldest first):
+{batch_text}
 
 Execute this task directly. Use available tools as needed.
 If you need clarification, use matrix_send to ask Jason."""
-        
+
         try:
             db.create_task(
                 task_id,
@@ -226,7 +240,19 @@ If you need clarification, use matrix_send to ask Jason."""
                 parent_id=root_task["id"],
                 domain="general",
                 worker_prompt=worker_prompt_text,
-                success_criteria="Task completed successfully or Jason confirms satisfaction"
+                # F9: the old default ("...or Jason confirms satisfaction")
+                # was unfalsifiable — F2's reviewer graded against mush.
+                # The template can't know the task's specific observable,
+                # so it demands the worker name one, which the artifact
+                # pre-check and reviewer can then verify.
+                success_criteria=(
+                    "Complete Jason's request AND name at least one "
+                    "verifiable observable in the deliverables: a "
+                    "created/modified file path, a command with its "
+                    "output, or a message actually sent. A completion "
+                    "claim naming no checkable observable does not meet "
+                    "these criteria."
+                ),
             )
             db.update_task_status(task_id, "pending")
 
@@ -241,8 +267,10 @@ If you need clarification, use matrix_send to ask Jason."""
             return None
     
     elif "COMPLEX" in classification and root_task:
-        # Create a decomposition task
-        task_goal = latest_msg[:200]
+        # Create a decomposition task. F9: full batch into the goal here
+        # too — the decomposer plans from the goal text, and a 200-char
+        # truncation planned from a fragment of the requirements.
+        task_goal = batch_text
         task_id = make_id("task")
         
         try:

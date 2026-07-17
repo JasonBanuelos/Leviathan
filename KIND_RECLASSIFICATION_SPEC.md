@@ -1,9 +1,11 @@
 # Kind Reclassification Spec — changeable goal-kind, deliberation-determined
 
-*Drafted 2026-07-16 (OPEN_ITEMS #20). DESIGN FOR REVIEW — nothing here is
-built. Resolves GROUNDING_SPEC §11's "legacy kind inference" open
-question toward: surface → deliberate → record → reclassifiable.
-GROUNDING-Part-sized; builds in one session once Jason signs off.*
+*Drafted 2026-07-16 (OPEN_ITEMS #20). **SIGNED OFF by Jason 2026-07-16
+as spec'd** — including the §5 decision that the system's only write
+path is a deliberation's conclusion. Resolves GROUNDING_SPEC §11's
+"legacy kind inference" open question toward: surface → deliberate →
+record → reclassifiable. GROUNDING-Part-sized; build unblocked, not yet
+built.*
 
 ## 1. The gap (from the 2026-07-16 backfill review)
 

@@ -166,7 +166,7 @@ permanent one. **Fix shape:** consolidator emits a low-frequency
 `paused_dwell` note after N weeks paused (surfaces in the weekly VITALS
 digest, never the hot path — §38.3 discipline). Belongs with VITALS Part 1.
 
-### F9 (P2) — Fast-path task shape is lossy
+### F9 (P2, **FIXED 2026-07-16**) — Fast-path task shape is lossy
 
 CLEAR_TASK truncates the goal to `latest_msg[:200]`; only the last unread
 message informs classification while the whole batch gets marked read
@@ -174,6 +174,15 @@ message informs classification while the whole batch gets marked read
 satisfaction") so F2's toolless reviewer grades against mush. **Fix
 shape:** full message into the worker prompt (already done) *and* goal;
 classify the batch; success-criteria template that demands one observable.
+**Fix shipped 2026-07-16:** the full joined unread batch goes into the
+goal AND the worker prompt on both CLEAR_TASK and COMPLEX (the goal is
+the requirement record; the two-message "requirements + go ahead" batch
+no longer acts on "go ahead" alone); the classifier sees the batch
+(tail-truncated at 1500 chars so the newest content survives, batch size
+stated); the criteria template demands one NAMED verifiable observable
+(file path / command+output / sent message) that the F2(a) artifact
+pre-check and reviewer can verify. Tested in test_audit_f9.py (20).
+Closes the F3 residue; the #2c batch (F4/F5/F7/F9/F10) is complete.
 
 ### F10 (P2, minor) — Weight-bump-on-duplicate launders confidence
 
