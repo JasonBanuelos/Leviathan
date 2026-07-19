@@ -496,6 +496,10 @@ def _handle_decomposition(output, db, matrix, worker_runner, reviewer_runner, lo
         has_rejected = any(word in context_lower for word in ['rejected', 'discarded', 'abandoned', 'not chosen', 'alternative'])
         
         required_elements = sum([has_file_paths, has_code_snippets, has_findings, has_decisions, has_rejected])
+        # Warn-only BY DESIGN (F4 shipped as surface-don't-block). Do not
+        # harden this to reject without an explicit queue/spec decision —
+        # OPEN_ITEMS #24; a stray aspirational test already tried to
+        # ratchet it to a hard reject (job 631401).
         if required_elements < 2:
             print(f"⚠️  Warning: Subtask '{subtask.goal[:40]}...' has insufficient context (found {required_elements}/5 required elements)")
             print(f"    Context should include: file paths, code snippets, findings, decisions, or rejected approaches")

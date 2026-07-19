@@ -92,7 +92,39 @@ all of this; surviving teams accrete it from scar tissue.
   audits, run when a subsystem's stakes justify them, are the
   right-sized version.
 
-## 5. The symmetry worth noticing
+## 5. Canon at the point of edit (added 2026-07-19)
+
+Job 631401 found the failure shape: an editor with no project history —
+a pipeline worker, a fresh Claude session, future Jason — encounters an
+artifact that deliberately deviates from what a generic prior expects,
+and confidently "fixes" it back toward typical. The warn-only F4 check
+got ratcheted toward hard-reject by a stray test because the decision
+to warn lived only in session history. The rule:
+
+**Where an artifact deliberately deviates from what a fresh competent
+editor would write, annotate the deviation in the artifact itself —
+what was decided, on whose authority, and what would reopen it.**
+
+The test for whether a site needs it: would a well-meaning editor with
+no history "correct" it? If yes, annotate; if the artifact already
+looks like what anyone would write, don't — that's what keeps this from
+decaying into comment noise. The losses aren't random: every lossy
+handoff gets repaired with "what a typical version would look like," so
+the on-purpose deviations — the most valuable, least recoverable
+content — are exactly what erodes first.
+
+This is not a code practice; it's an artifact practice. Code gets
+comments (`handler.py:499` is instance one). Reports and plan documents
+get a short "decisions" note where they omit or order things
+non-obviously ("Q3 deliberately excludes X because Y"). Drafts of
+messages to people who matter get a margin note where the phrasing is
+deliberate ("keep the apology short — long reads as excuses"). Story
+outlines get parentheticals where a character acts against type on
+purpose ("(yes, she lies here — pays off in ch. 7)"). Same mechanism
+every time: the artifact outlives the intent, so the intent rides in
+the artifact.
+
+## 6. The symmetry worth noticing
 
 The practices we install *into* Leviathan are the same ones we use to
 build it: the done-gate is code review for its own claims; drift flags

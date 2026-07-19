@@ -195,6 +195,38 @@ Durable fix to decide: sandbox the worker cwd to a copy, or a path guard
 on worker writes to the live pipeline files, or accept-and-trap-store
 the lesson once the traps store exists. *(2026-07-19 log review.)*
 
+### 24 · Design-decision findability (canon at the point of edit)
+Job 631401's aspirational-test incident, diagnosed: a worker found stale
+stray tests on disk (`test_f4_validation.py` etc. — on no branch,
+inherited litter) demanding the F4 context check hard-reject, and began
+"fixing" the code to match — because the warn-only-BY-DESIGN decision
+existed nowhere a worker could find it: not in the DB (the consolidator
+only ingests pipeline traffic; design decisions made in Jason+Claude
+sessions never cross that boundary), not at the code site, and recall
+served a same-night echo chamber of self-authored memories. Meanwhile
+the F4 check itself — whose `has_decisions`/`has_rejected` elements ARE
+the push-path for handing decision-origins to workers — warned 57 times
+that night with no teeth. The standard is not perfect memory; it is:
+**load-bearing decisions must be findable at the point of edit.** Three
+parts, cheap→substantial:
+1. **Canon comments at deviation sites** — one-liners where the code
+   deliberately deviates from what a generic prior would "fix"
+   (criterion: a competent engineer with no project history would
+   "correct" it). GROUNDING_AUDIT's ungated/warn-stage findings are the
+   ready-made index; ~a dozen sites. First instance shipped at
+   handler.py:499 in this commit. Practice generalized in
+   ENGINEERING_PRACTICE §5.
+2. **Decide F4's teeth** — enforce the decisions/rejected context
+   elements, at least for code-modifying subtasks (the warn-ramp
+   pattern). The stray test's demand, re-decided through the sanctioned
+   lane.
+3. **Fix the ingestion boundary** — backfill key design decisions as
+   pinned memories and/or make the spec docs retrievable. The genuine
+   memory-system session.
+Also: the #23 cleanup should delete or quarantine the stray test files,
+not just preserve them — disk litter is future canon-impersonation.
+*(2026-07-19 log review; extends #23.)*
+
 ### 9 · VITALS Parts 1-3 then OUTCOME_SENSE Parts 1-3
 A session each, against live data. OUTCOME_SENSE is now also the
 interlock that grounds direction goals (GROUNDING §5). *(§53 items 4-5.)*
