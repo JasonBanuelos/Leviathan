@@ -157,6 +157,44 @@ the report is also the first mechanism that wires the #4c orphans up to
 the directions. Run it post-healthy-boot (DEPLOY_NEXT.md step 11).
 *(§53 item 2 + §57 career frame, merged; reframed this session.)*
 
+**Ran live 2026-07-16/17 (job 631401): CONCLUDED** as delib_480f5c1b.
+The report recommends failure-memory Part 1 and names the full chain
+`goal_d7dec3bd → goal_11bdd6e5 → goal_dc072e53` — the #4c wiring input;
+the unpause gate for goal_dc072e53 is satisfied once those edges exist.
+Two lessons: (a) the conclude was crammed into brainstormer step 40/40
+and the Locutus delivery never fired — the system went straight to busy,
+the idle lane starved, and Jason got the report only by reading the DB
+on 2026-07-19; (b) the "next move" question got a next-move answer where
+Jason wanted horizon scope → follow-up is #22. The report does NOT
+settle goal_0947f76a's kind, so the `--open-deliberation` path in
+DEPLOY_NEXT stands.
+
+### 22 · Horizon deliberation → strategy-paper commission
+The #8 report answered the question it was asked — the immediate next
+move — but Jason wanted horizon planning: the next 2-3 months as a
+multi-page paper with diagrams, something worth nights of work. Split
+into the two shapes the machinery is good at: the deliberation DECIDES
+(horizon thesis, plan skeleton, commission), a project BUILDS
+`docs/strategy_2026h2.md`. **Ready to seed:**
+`seed_horizon_deliberation.py` (+ test, 13 checks) — builds on the #8
+report instead of relitigating it, fences off the 17 same-day
+summer-goals deliberations (2026-07-06) as superseded input to mine but
+not inherit, and requires same-cycle matrix_send delivery on conclude
+(the #8 delivery-loss lesson, encoded). Jason-on-ARC, post-flip, once
+the system is quiet. *(2026-07-19 log review; extends #8.)*
+
+### 23 · Worker leaked an edit into the live checkout
+Job 631401, ~03:00 07-17: mid-build, a worker ran `cat >> db.py` from
+the repo root — a module-level `trap_query()` appended to LIVE `db.py`,
+while every other edit in the run correctly targeted `.staged/` (and the
+promotion/quarantine layer correctly stopped the staged set — the 🚨
+message). Inert until a restart imports it, but it dirties the deploy
+checkout (cleanup is a DEPLOY_NEXT rider) and it shows that nothing but
+model habit stands between a confused worker and live pipeline files.
+Durable fix to decide: sandbox the worker cwd to a copy, or a path guard
+on worker writes to the live pipeline files, or accept-and-trap-store
+the lesson once the traps store exists. *(2026-07-19 log review.)*
+
 ### 9 · VITALS Parts 1-3 then OUTCOME_SENSE Parts 1-3
 A session each, against live data. OUTCOME_SENSE is now also the
 interlock that grounds direction goals (GROUNDING §5). *(§53 items 4-5.)*

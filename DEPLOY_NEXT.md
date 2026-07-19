@@ -213,24 +213,44 @@ sed -i 's/^LEVIATHAN_DONE_GATE=.*/LEVIATHAN_DONE_GATE=enforce/' .env
 # (or delete the line — enforce is the default), then restart via steps 0–10.
 ```
 
-**⚠️ BRANCH for that restart (updated 2026-07-17):** deploy from
-`claude/grounding-part2-deploy-cont-pkc83o` — it contains
-`claude/mid-deploy-grounding-part2-23ruic` (the retire_task fixes, F9,
-Matrix graceful close, OPEN_ITEMS #21 note) **plus the #20 build**
-(KIND_RECLASSIFICATION_SPEC: goal_kind_transitions table +
+**⚠️ BRANCH for that restart (updated 2026-07-19):** deploy from
+`claude/grounding-part2-deploy-cont-q965x2` — it is
+`claude/grounding-part2-deploy-cont-pkc83o` (which contains
+`claude/mid-deploy-grounding-part2-23ruic`: the retire_task fixes, F9,
+Matrix graceful close, OPEN_ITEMS #21 note; **plus the #20 build** —
+KIND_RECLASSIFICATION_SPEC: goal_kind_transitions table +
 reclassify_goal_kind + the conclude_deliberation payload +
-backfill_goal_kind --reclassify/--open-deliberation) **and the #21 fix**
-(watchdog silence alert gated on heartbeat freshness — resubmit the
+backfill_goal_kind --reclassify/--open-deliberation; **and the #21 fix**
+— watchdog silence alert gated on heartbeat freshness — resubmit the
 watchdog from this branch too, or the idle-boot "may be stuck" false
-alarms continue). Deploying from the
-old `claude/grounding-part2-directions-g6towd` loses all of it. The new
-table CREATEs silently on first open (no migration line — step 9's
-"expect NONE" guidance still holds). Post-boot, #20's first live
-workload is classifying goal_0947f76a — but check the #8 self-direction
-report FIRST (spec §6: if it already settles the framing, apply it via
-`--reclassify` citing the report instead of opening a second
-deliberation about the same goal; otherwise
-`python3 backfill_goal_kind.py --open-deliberation goal_0947f76a --apply`).
+alarms continue) **plus the horizon seed** (seed_horizon_deliberation.py
+with its test, OPEN_ITEMS #22 and the #8/#22/#23 queue updates). Deploying from
+anything older loses some of it. The new table CREATEs silently on first
+open (no migration line — step 9's "expect NONE" guidance still holds).
+
+**⚠️ THE LIVE CHECKOUT IS DIRTY (job 631401, ~03:00 07-17):** a worker
+appended a module-level `trap_query()` to LIVE `db.py` — every other
+edit in that run correctly hit `.staged/`, and the quarantine layer
+stopped the staged set (that was the 🚨 message). Before step 1's
+checkout: `git status`, `git diff db.py`, then discard the append
+(`git checkout -- db.py`) — the reviewed path for that code is the
+quarantined/staged copy, not a live hotfix. Keep `.staged/`,
+`quarantine/`, and the stray root-level test files the run wrote (don't
+let a `git clean` eat them silently) — they're review/salvage material.
+(OPEN_ITEMS #23.)
+
+Post-boot, in order — the #8 report is settled input now (recovered from
+the DB and read 2026-07-19; its Locutus delivery never fired):
+1. Wire the edges the report names — `goal_d7dec3bd → goal_11bdd6e5 →
+   goal_dc072e53` (add_goal_edge / #20 tooling), then unpause
+   **goal_dc072e53 ONLY** (argmax stays paused).
+2. The report does NOT settle goal_0947f76a's kind, so:
+   `python3 backfill_goal_kind.py --open-deliberation goal_0947f76a --apply`.
+3. Once the system is quiet:
+   `python3 seed_horizon_deliberation.py --apply` (OPEN_ITEMS #22 — the
+   horizon question; its report commissions the strategy paper as a
+   project, and requires same-cycle matrix_send delivery on conclude).
+
 Post-flip watch: the first `⛔ [DONE_GATE] refused` on a live goal, then a
 second refusal → the post-mortem deliberation opening (OPEN_ITEMS #2). If
 refusals pile up with no deliberation opening, that's a bug — capture the
