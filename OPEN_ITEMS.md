@@ -259,6 +259,38 @@ Also: the #23 cleanup should delete or quarantine the stray test files,
 not just preserve them — disk litter is future canon-impersonation.
 *(2026-07-19 log review; extends #23.)*
 
+### 25 · The working tree (git filesystem) as a designed memory
+It is the most-consulted, least-designed store in the system: workers
+read it constantly and trust everything they find, yet it has no
+provenance, no canon/draft distinction, silent writes, unbounded
+retention — every other memory substrate (memories DB, journal,
+scratchpad) got tiers/caps/discipline; the filesystem got nothing and
+became a memory system anyway (the stray-test and live-db.py incidents
+are it expressing itself). Design session, three parts:
+1. **Partition by role** — live code read-only to workers (formalizes
+   the `.staged/` practice; converges with #23's sandbox-cwd), a
+   per-run workspace swept or quarantined at end, an archive for
+   artifacts with origin headers.
+2. **Boot-time reconciliation sense** — `git status` at startup:
+   chronicle what's untracked/modified and how old, quarantine rather
+   than inherit. The working tree gets its own consolidator.
+3. **Repo restructure** — the root is overfull (30+ test_*.py, specs,
+   tools, agents all flat); Jason wants the directory layout rethought
+   alongside 1-2. Mind the moving-cost: CI globs, deploy sheets, and
+   worker habits all assume the flat root — restructure is cheap only
+   if done with a compat pass.
+*(2026-07-19 session; Jason + Claude, extends #23/#24.)*
+
+### 26 · Design review: the goal→project→task DAG
+Session-sized fresh-eyes review of the graph design itself — kinds and
+edges (#20's transitions, contributes_to), decomposition_status
+semantics (the 'satisfied'-with-zero-tasks bug the #8 report hit),
+root/reactivation lifecycle (capped roots, done-with-incomplete-
+children), and the single-busy-project starvation of the idle lane
+(what starved the #8 report delivery). GROUNDING_AUDIT-style: enumerate
+each state/edge against observed pathologies from the job logs, rank
+findings, recommend. Requested by Jason 2026-07-19.
+
 ### 9 · VITALS Parts 1-3 then OUTCOME_SENSE Parts 1-3
 A session each, against live data. OUTCOME_SENSE is now also the
 interlock that grounds direction goals (GROUNDING §5). *(§53 items 4-5.)*
