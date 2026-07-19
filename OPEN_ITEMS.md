@@ -41,14 +41,6 @@ lane on real data. *(§57 fresh-eyes item 1.)*
 
 ## Next (post-deploy, roughly in order)
 
-### 2a · GROUNDING_AUDIT F2 shape (b) — reviewer with read-only tools
-The mechanical pre-check (shipped 2026-07-13) verifies that claimed
-files EXIST, not that their content is what the worker says; shape (b)
-gives the reviewer `run_bash_readonly` and requires verification of one
-claimed artifact before `passed=true`. Shape (c), real test execution,
-is thesis item 1's eval substrate. *(GROUNDING_AUDIT.md; renumbered from
-the original 2a when its cheapest slice shipped.)*
-
 ### 19 · Structural lane has no execution verb
 Job 627421 (18.5h, no active project): every one of the run's 62
 brainstormer decisions came from a structural cycle, and the lane
@@ -350,6 +342,27 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-07-19 — DONE: #2a GROUNDING_AUDIT F2 shape (b) — the reviewer
+  has read-only bash and a pass requires touching the world.
+  `agents.run_review` (ReviewerAction loop, max_steps 6) replaces
+  `run_single_turn` at BOTH call sites (handler.execute_and_review,
+  run_cognitive._execute_existing_task); reviewer_runner wired with the
+  same ReadOnlyEnvAdapter as the brainstormer/scouts. Mechanical floor:
+  `passed=true` refused until ≥1 probe returned rc=0 with non-empty
+  output — one nudge back into the loop, then recorded as a FAILED
+  review tagged `[UNVERIFIED_PASS_REFUSED]` (fail-closed; the retry
+  worker sees why in previous_verdict). Floor is mechanical, not
+  semantic (bare `ls` clears it — Goodhart caveat); reviewer.yaml v2.5
+  carries the content demand (cat/grep the claim-bearing artifact;
+  unverifiable claims are grounds to fail). Toolless runner degrades
+  loudly to the shape-(a) single-turn review; F6 REVIEW_FAILED stamping
+  preserved (incomplete finish / step exhaustion → None → stamp).
+  Direct evidence: job 631401 — 21 reviews, 18 passes leaning on
+  "worker output shows tests passed"; the one fabrication caught was
+  caught only because the files didn't EXIST. Shape (c), real test
+  execution, remains thesis item 1's eval substrate.
+  test_reviewer_verification.py (25); full offline suite green (32
+  files).
 - 2026-07-17 — DONE: #21 watchdog staleness false-positive on designed
   idle (job 631343: "Pipeline appears stale — last message was 279474s
   ago" + escalating "may be stuck" Matrix alerts on a healthy idle

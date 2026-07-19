@@ -329,7 +329,7 @@ def _execute_existing_task(task, db, matrix, loader, worker_runner, reviewer_run
     BrainstormerOutput), this runs a task that already exists in the DB with
     its goal, worker_prompt, and success_criteria pre-populated.
     """
-    from agents import WorkerAction, ReviewerOutput
+    from agents import WorkerAction
     from handler import safe_matrix_send
 
     task_id = task["id"]
@@ -394,17 +394,17 @@ def _execute_existing_task(task, db, matrix, loader, worker_runner, reviewer_run
             success_criteria=task.get("success_criteria", ""),
             worker_deliverables=getattr(worker_output, "deliverables", "") or "",
         )
-        # F2: mechanical existence check of every path the deliverables
-        # name, injected for the toolless reviewer (same as handler.py's
-        # execute_and_review site).
+        # F2(a): mechanical existence check of every path the deliverables
+        # name (same as handler.py's execute_and_review site).
         reviewer_user_content += artifact_precheck(
             getattr(worker_output, "deliverables", "") or ""
         )
 
         try:
-            reviewer_output, _ = reviewer_runner.run_single_turn(
+            # F2(b): tool-using review — read-only bash, pass gated on at
+            # least one successful content probe (agents.run_review).
+            reviewer_output, _ = reviewer_runner.run_review(
                 user_content=reviewer_user_content,
-                response_format=ReviewerOutput,
             )
             if reviewer_output:
                 try:
@@ -558,8 +558,13 @@ def main():
             stream=True,
             heartbeat_callback=_agent_heartbeat,
         )
+        # F2 shape (b): the reviewer gets the same read-only bash the
+        # brainstormer/scouts use, so run_review can demand a content
+        # probe before any pass. Without this tool run_review degrades
+        # (loudly) to the toolless single-turn review.
         reviewer_runner = AgentRunner(
             role="reviewer", prompt_loader=loader,
+            tools={"bash_readonly": readonly_adapter.execute},
             stream=True,
             heartbeat_callback=_agent_heartbeat,
         )

@@ -10,7 +10,7 @@ import difflib
 from datetime import datetime, timedelta
 from typing import Optional
 
-from agents import BrainstormerOutput, WorkerAction, ReviewerOutput, HandlerResult
+from agents import BrainstormerOutput, WorkerAction, HandlerResult
 from db import MiniDatabase, make_id
 from prompt_loader import PromptLoader
 
@@ -31,17 +31,21 @@ def safe_matrix_send_file(matrix, filepath: str, filename: str = None):
         print(f"⚠️  Matrix send_file failed: {type(e).__name__}: {e}")
 
 
-# ── Reviewer grounding (GROUNDING audit F2+F6, cheapest slice) ──────────────
-# The reviewer is single-turn and toolless: it grades the worker's
+# ── Reviewer grounding (GROUNDING audit F2+F6) ──────────────────────────────
+# The reviewer used to be single-turn and toolless: it graded the worker's
 # deliverables TEXT, so rung 2 of the ground-truth ladder ("a done task
 # exists") was rung 4 (agent say-so) in costume — task_f567e586 already
-# faked checkmarks past it. artifact_precheck injects the one thing the
-# text can't assert on its own behalf: whether the files it names exist,
-# with size and age, checked against the filesystem AT REVIEW TIME.
+# faked checkmarks past it. Two layers now stand between say-so and a pass:
+#   (a) artifact_precheck (2026-07-13) injects whether the files the
+#       deliverables name exist, with size and age, checked against the
+#       filesystem AT REVIEW TIME;
+#   (b) run_review (2026-07-19, agents.py) gives the reviewer read-only
+#       bash and mechanically refuses passed=true until at least one probe
+#       has inspected a claimed artifact's content.
 # _stamp_review_failed closes F6: a reviewer crash used to leave the task
 # 'done' with reviewer_verdict NULL — indistinguishable afterward from a
-# reviewed done (Law 4). Shapes (b)/(c) — a reviewer with read-only bash,
-# real test execution — remain future work (thesis item 1).
+# reviewed done (Law 4). Shape (c) — real test execution — remains future
+# work (thesis item 1).
 
 # Path-like claims: either something with a directory separator in it, or a
 # bare filename with an alphabetic extension (v2.3 / "3.5x" don't match).
@@ -1047,17 +1051,17 @@ def execute_and_review(
             success_criteria=output.success_criteria or "",
             worker_deliverables=worker_output.deliverables or "",
         )
-        # F2: the toolless reviewer gets a mechanical existence check of
-        # every path the deliverables name — the part of the say-so that
-        # can actually be verified without tools.
+        # F2(a): mechanical existence check of every path the deliverables
+        # name, injected up front so even a degraded toolless review sees it.
         reviewer_user_content += artifact_precheck(
             worker_output.deliverables or ""
         )
 
         try:
-            reviewer_output, _ = reviewer_runner.run_single_turn(
+            # F2(b): tool-using review — read-only bash, pass gated on at
+            # least one successful content probe (agents.run_review).
+            reviewer_output, _ = reviewer_runner.run_review(
                 user_content=reviewer_user_content,
-                response_format=ReviewerOutput,
             )
 
             if reviewer_output:

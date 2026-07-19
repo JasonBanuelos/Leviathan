@@ -22,7 +22,7 @@ same-day; the rest carry fix shapes and live in OPEN_ITEMS #19.*
 | `mark_goal_done` (both paths) | handler.py / run_cognitive.py | drift flags, goal context | **Gated** (done-gate, Part 1) |
 | `set_decomposition_status('satisfied')` | db.py | decomposition queue | **Gated** (2026-07-10) |
 | `project_complete` → root task done | handler.py | project selection, incompleteness scans | **Gated 2026-07-10 (F1)** |
-| worker `finish` → task done | handler.py / run_cognitive.py | done-gate baseline rung, project state | **Weakly gated** (toolless reviewer — F2, F6) |
+| worker `finish` → task done | handler.py / run_cognitive.py | done-gate baseline rung, project state | **Gated 2026-07-19** (tool-using reviewer, pass needs a probe — F2(a)+(b); F6 stamping) |
 | `resolved_task_ids` → failed_resolved | handler.py | every incompleteness sensor | **Ungated** (F4) |
 | `mark_message_read` (fast path) | run_cognitive.py classify_and_route | unread-messages sensor | **Ungated** (F3) |
 | memory write + `supersedes` | consolidation.py → db.py | retrieval of the superseded memory | **Ungated** (F5) |
@@ -55,13 +55,13 @@ done-roots-with-incomplete-children are themselves a resurrection hazard.
 needs_human); warn logs; `failed_resolved`/`done` children don't block.
 Tested in test_grounding_fixes.py.
 
-### F2 (P0, **shape (a) SHIPPED 2026-07-13**) — The reviewer grades say-so, not artifacts
+### F2 (P0, **shapes (a)+(b) SHIPPED** — (a) 2026-07-13, (b) 2026-07-19) — The reviewer grades say-so, not artifacts
 
 Both worker paths (handler.py `execute_and_review`, run_cognitive.py
-`_execute_existing_task`) run the reviewer as a **single-turn, toolless**
+`_execute_existing_task`) ran the reviewer as a **single-turn, toolless**
 call whose only input is the worker's own `deliverables` text. The reviewer
-cannot `ls` a claimed file, cannot run a claimed test — it critiques a
-self-report. This means the ground-truth ladder's rung 2 ("a done task
+could not `ls` a claimed file, could not run a claimed test — it critiqued
+a self-report. This means the ground-truth ladder's rung 2 ("a done task
 exists") is actually rung 4 (agent say-so) wearing a costume, and the
 done-gate's baseline check inherits the weakness — task history already
 includes a worker faking checkmarks (task_f567e586). **Failure scenario:**
@@ -75,8 +75,23 @@ artifact before `passed=true`; (c) long-term, test execution — the honest
 SWE-bench eval substrate (thesis item 1) is this fix at benchmark scale.
 **Shape (a) shipped 2026-07-13** at both call sites (`artifact_precheck`
 in handler.py: EXISTS with size+age / MISSING per claimed path, URLs
-excluded, capped, with fail-the-review guidance); (b) is OPEN_ITEMS 2a,
-(c) unchanged. Tested in test_grounding_fixes.py.
+excluded, capped, with fail-the-review guidance); tested in
+test_grounding_fixes.py. **Shape (b) shipped 2026-07-19** (was OPEN_ITEMS
+2a; direct evidence from job 631401: 21 reviews, 18 passes leaning on
+"worker output shows tests passed" — existence was the only thing the
+one caught fabrication tripped on): `agents.run_review` replaces
+`run_single_turn` at both call sites — the reviewer loops with
+`run_bash_readonly` (same ReadOnlyEnvAdapter the brainstormer/scouts
+use, max_steps 6) and a `passed=true` finish is **mechanically refused**
+unless ≥1 probe returned rc=0 with non-empty output (one nudge back into
+the loop, then recorded as a failed review tagged
+`[UNVERIFIED_PASS_REFUSED]` — fail-closed, the retry sees why). The
+floor is mechanical, not semantic (a bare `ls` clears it — Goodhart
+caveat); the v2.5 reviewer prompt carries the content demand: cat/grep
+the claim-bearing artifact, and unverifiable claims are themselves
+grounds to fail. A runner without the tool degrades loudly to the
+shape-(a) single-turn review. Tested in test_reviewer_verification.py
+(25). (c) unchanged.
 
 ### F3 (P0, **FIXED 2026-07-13, cheapest shape**) — CASUAL classification silently swallowed Jason's messages
 
@@ -208,8 +223,9 @@ availability semantics (§55); the dedup gates (deliberations, system
 messages, decomposition children); reactivation caps with post-mortem
 surfacing (§56); the write guard and stale-leaf gate (this branch); the
 backup loop with restore drill. The pattern of the remaining holes is
-consistent: **the goal tier is now well-gated; the task tier and the
-memory tier still largely run on say-so.**
+consistent: **the goal tier is now well-gated; the task tier's review
+gate grew teeth 2026-07-19 (F2(b) — a pass requires a live probe); the
+memory tier still largely runs on say-so.**
 
 ## Next-incident prediction (if nothing further ships)
 
@@ -219,7 +235,9 @@ memory tier still largely run on say-so.**
 2. **A task-tier phantom via F2/F6** — a plausible-deliverables worker
    task passes a toolless (or crashed) review, feeds a goal's baseline
    rung, and produces a grounded-*looking* phantom completion that the
-   done-gate blesses.
+   done-gate blesses. *(Narrowed 2026-07-19 by F2(b): a pass now requires
+   a live probe; the residual shape is a reviewer that probes something
+   real but shallow — the `ls`-Goodhart — which only shape (c) closes.)*
 3. **A memory-corruption creep via F5/F10** — a false consolidator fact
    supersedes or out-weighs the true memory it contradicts; retrieval
    confidently serves the wrong world-model weeks later (the month-scale

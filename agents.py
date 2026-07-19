@@ -661,6 +661,35 @@ class ReviewerOutput(BaseModel):
     )
 
 
+class ReviewerAction(BaseModel):
+    """One step of the tool-using reviewer loop (GROUNDING audit F2 shape (b)).
+
+    The terminal fields mirror ReviewerOutput — run_review distills a finish
+    step into a ReviewerOutput so the call sites and DB writes are unchanged.
+    """
+    thought_process: str = Field(
+        description="What are you verifying this step and why?"
+    )
+    action: Literal["run_bash_readonly", "finish"] = Field(
+        description="The action to take this step."
+    )
+    bash_command: Optional[str] = Field(
+        default=None,
+        description="Read-only bash command (action='run_bash_readonly')."
+    )
+    passed: Optional[bool] = Field(
+        default=None,
+        description="True ONLY if ALL success criteria are met with evidence "
+        "you verified with your own commands. Required when action='finish'."
+    )
+    evaluation_details: Optional[str] = Field(
+        default=None,
+        description="Fact-based report: which criteria passed/failed, and what "
+        "you verified yourself (commands + what they showed). Required when "
+        "action='finish'."
+    )
+
+
 # =====================================================================
 # Knowledge Scout (Stage 1 sub-stage 1e, construction-quality slice)
 # =====================================================================
@@ -901,6 +930,167 @@ class AgentRunner:
         parsed = self._parse_response(raw_json, response_format, messages)
         print(f"      [run_single_turn] Parsed: {type(parsed).__name__}, mode={getattr(parsed, 'mode', 'N/A')}")
         return parsed, raw_json
+
+    # -----------------------------------------------------------------
+    # Reviewer loop (GROUNDING audit F2 shape (b))
+    # -----------------------------------------------------------------
+    #
+    # The single-turn toolless reviewer graded the worker's say-so —
+    # job 631401: 21 reviews, 18 passes leaning on "worker output shows
+    # tests passed"; the one fabrication caught was caught only because
+    # the claimed files did not EXIST (shape (a) pre-check). This loop
+    # gives the reviewer read-only bash and refuses passed=true until at
+    # least one probe has actually touched the world.
+
+    _REVIEW_UNVERIFIED_PASS_TAG = "[UNVERIFIED_PASS_REFUSED]"
+
+    def run_review(
+        self,
+        user_content: str,
+    ) -> tuple[Optional[ReviewerOutput], str]:
+        """Bounded tool-using review. Returns (ReviewerOutput | None, raw).
+
+        Mechanical floor: a finish with passed=true is accepted only after
+        at least one run_bash_readonly step returned rc=0 with non-empty
+        output. First unverified pass gets one nudge back into the loop; a
+        second is refused and recorded as a FAILED review whose details say
+        why (fail-closed BY DESIGN — an unverified pass is the exact F2
+        failure shape, so it must not count as a pass; the worker's retry
+        sees the reason in previous_verdict). The floor is mechanical, not
+        semantic — a bare `ls` satisfies it (Goodhart caveat, OPEN_ITEMS
+        #2a); the system prompt carries the content-verification demand.
+        A None return means no review happened (call sites stamp
+        REVIEW_FAILED — F6).
+        """
+        if "bash_readonly" not in self.tools:
+            # Degraded fallback to the shape-(a) single-turn review rather
+            # than fail-closed forever: a runner built without the tool
+            # (stripped-down harness, staged copy) should still review
+            # against the mechanical pre-check, not refuse every pass.
+            # Loud so a silently-unwired live deploy is visible in logs.
+            print("      ⚠️ [run_review] no bash_readonly tool — falling "
+                  "back to toolless single-turn review (F2 shape (a) only)")
+            return self.run_single_turn(user_content, ReviewerOutput)
+
+        self.refresh_prompt()
+        messages = [
+            {"role": "system", "content": self.system_prompt},
+            {"role": "user", "content": user_content},
+        ]
+
+        self.reasoning_history = []
+        verified = False
+        unverified_pass_nudged = False
+        incomplete_finish_nudged = False
+        raw_json = ""
+        step = 0
+
+        while step < self.max_steps:
+            step += 1
+            print(f"      [Reviewer Step {step}/{self.max_steps}]")
+            self._beat(step)
+
+            if step == self.max_steps:
+                messages.append({
+                    "role": "user",
+                    "content": "⚠️ FINAL STEP. You MUST set action='finish' "
+                               "now with passed + evaluation_details. If you "
+                               "have not verified any claimed artifact's "
+                               "content with your own commands, passed must "
+                               "be false.",
+                })
+
+            raw_json = self._call_api(messages, ReviewerAction)
+            self.reasoning_history.append(self.last_reasoning)
+            parsed = self._parse_response(raw_json, ReviewerAction, messages)
+
+            if parsed is None:
+                # Unparseable after the format-error retry — no review
+                # happened; the call site stamps REVIEW_FAILED (F6).
+                return None, raw_json
+
+            messages.append({"role": "assistant", "content": raw_json})
+
+            if parsed.action == "finish":
+                details = (parsed.evaluation_details or "").strip()
+                if parsed.passed is None or not details:
+                    if not incomplete_finish_nudged and step < self.max_steps:
+                        incomplete_finish_nudged = True
+                        messages.append({
+                            "role": "user",
+                            "content": "Your finish is incomplete: action="
+                                       "'finish' requires BOTH passed "
+                                       "(true/false) and evaluation_details. "
+                                       "Finish again with both fields set.",
+                        })
+                        continue
+                    return None, raw_json
+
+                if parsed.passed and not verified:
+                    if not unverified_pass_nudged and step < self.max_steps:
+                        unverified_pass_nudged = True
+                        messages.append({
+                            "role": "user",
+                            "content": "⛔ PASS REFUSED: you have not run a "
+                                       "single successful read-only command. "
+                                       "A pass requires verifying at least "
+                                       "one claimed artifact's CONTENT "
+                                       "yourself (cat/head/grep/diff it "
+                                       "against the claims). Verify now, or "
+                                       "finish with passed=false explaining "
+                                       "that the claims were unverifiable.",
+                        })
+                        continue
+                    print("      ⛔ [run_review] unverified pass refused "
+                          "(no successful read-only probe) — recording as "
+                          "failed review")
+                    return ReviewerOutput(
+                        passed=False,
+                        evaluation_details=(
+                            f"{self._REVIEW_UNVERIFIED_PASS_TAG} The "
+                            f"reviewer declared a pass without running a "
+                            f"single successful read-only verification "
+                            f"command, so the pass was mechanically refused "
+                            f"(GROUNDING F2: a pass must rest on inspected "
+                            f"artifacts, not the worker's say-so). Reviewer "
+                            f"claimed: {details}"
+                        ),
+                    ), raw_json
+
+                return ReviewerOutput(
+                    passed=parsed.passed, evaluation_details=details,
+                ), raw_json
+
+            if parsed.action == "run_bash_readonly":
+                cmd = parsed.bash_command or ""
+                print(f"      [Reviewer bash]: {cmd[:120]}")
+                observation = self.tools["bash_readonly"](cmd)
+                # A probe counts as verification only when it ran clean and
+                # actually showed something: rc=0 with non-empty output. A
+                # rejected/failed command (rc=1) or an empty read proves
+                # nothing about content.
+                try:
+                    obs = json.loads(observation)
+                    if obs.get("returncode") == 0 and \
+                            str(obs.get("output", "")).strip():
+                        verified = True
+                except (ValueError, TypeError, AttributeError):
+                    pass
+                messages.append({
+                    "role": "user",
+                    "content": f"Observation:\n{observation}\n\n"
+                               f"What is your next action?",
+                })
+            else:
+                messages.append({
+                    "role": "user",
+                    "content": f"Unknown action '{parsed.action}'. Use "
+                               f"'run_bash_readonly' or 'finish'.",
+                })
+
+        # Step budget exhausted without a valid finish (the final-step
+        # nudge should have forced one) — no review happened (F6 stamp).
+        return None, raw_json
 
     # -----------------------------------------------------------------
     # Brainstormer loop (v2.3 — with context tools)

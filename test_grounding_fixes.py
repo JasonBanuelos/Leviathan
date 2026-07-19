@@ -21,7 +21,9 @@ Covers:
   - handler.artifact_precheck + REVIEW_FAILED stamping (audit F2+F6
     cheapest slice, 2026-07-13: the toolless reviewer gets a mechanical
     existence check of claimed artifacts; a reviewer crash/no-output
-    stamps the verdict instead of leaving a NULL that reads as reviewed)
+    stamps the verdict instead of leaving a NULL that reads as reviewed;
+    2026-07-19: call sites moved to run_review — the tool-using loop's
+    own mechanics are covered in test_reviewer_verification.py)
 
 Run: python3 test_grounding_fixes.py
 """
@@ -420,20 +422,23 @@ def test_review_failed_stamping():
             )
             return out, "trajectory"
 
+    # The call sites moved from run_single_turn to run_review (F2 shape
+    # (b), 2026-07-19) — the fakes implement ONLY run_review so a
+    # regression back to the old entry point fails these checks.
     class _CrashReviewer:
         def __init__(self):
             self.last_user_content = None
 
-        def run_single_turn(self, user_content, response_format):
+        def run_review(self, user_content):
             self.last_user_content = user_content
             raise RuntimeError("API blip")
 
     class _SilentReviewer:
-        def run_single_turn(self, user_content, response_format):
+        def run_review(self, user_content):
             return None, ""
 
     class _FailReviewer:
-        def run_single_turn(self, user_content, response_format):
+        def run_review(self, user_content):
             return ReviewerOutput(
                 passed=False, evaluation_details="artifact missing"), ""
 

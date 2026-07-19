@@ -213,8 +213,16 @@ sed -i 's/^LEVIATHAN_DONE_GATE=.*/LEVIATHAN_DONE_GATE=enforce/' .env
 # (or delete the line — enforce is the default), then restart via steps 0–10.
 ```
 
-**⚠️ BRANCH for that restart (updated 2026-07-19):** deploy from
-`claude/grounding-part2-deploy-cont-q965x2` — it is
+**⚠️ BRANCH for that restart (updated 2026-07-19, second update):**
+deploy from `claude/grounding-deploy-restart-lfs9ot` — it is
+`claude/grounding-part2-deploy-cont-q965x2` **plus the #2a build**
+(GROUNDING F2 shape (b): tool-using reviewer, `agents.run_review` at
+both call sites, reviewer.yaml v2.5, pass mechanically refused without
+a successful read-only probe — expect `[UNVERIFIED_PASS_REFUSED]` in
+reviewer_verdict when the gate fires, and the
+"⚠️ [run_review] no bash_readonly tool" log line only if the reviewer
+was somehow built without its tool, which would mean a wiring
+regression). q965x2 in turn is
 `claude/grounding-part2-deploy-cont-pkc83o` (which contains
 `claude/mid-deploy-grounding-part2-23ruic`: the retire_task fixes, F9,
 Matrix graceful close, OPEN_ITEMS #21 note; **plus the #20 build** —
