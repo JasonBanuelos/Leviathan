@@ -219,10 +219,29 @@ parts, cheap→substantial:
 2. **Decide F4's teeth** — enforce the decisions/rejected context
    elements, at least for code-modifying subtasks (the warn-ramp
    pattern). The stray test's demand, re-decided through the sanctioned
-   lane.
+   lane. Justification is now solid: brainstormer.yaml:512 already
+   MANDATES ≥2 elements and the 631401 night ignored it 57× — the
+   §46/§49 precedent exactly ("everywhere the design trusted pure
+   self-regulation, the live runs voted for a bound"). But it's a small
+   BUILD, not an env flip: (a) reject needs a feedback/retry path while
+   the brainstormer has steps left; (b) most thin contexts come from
+   step-40 FORCED decisions with no steps left to retry — there the
+   choice is thin task vs. no task, and the night's evidence (thin
+   tasks → 45% worker step-limit deaths, duplicate decompositions)
+   argues NO task: refuse the forced decomposition, fall back to idle;
+   (c) Goodhart caveat: the check is keyword-matching, and enforcement
+   invites "decided/rejected" word-sprinkling — keep the bar on
+   substance where cheap (the file-path regex already is).
 3. **Fix the ingestion boundary** — backfill key design decisions as
    pinned memories and/or make the spec docs retrievable. The genuine
-   memory-system session.
+   memory-system session. The mechanical bridge likely already exists:
+   **the git log.** Boot-time ingest of commits since the last-seen
+   sha (messages + changed-file lists) into memories — the commit
+   messages ARE the dense design-decision channel from Jason+Claude
+   sessions, and a diff-driven boot digest implements "explore what's
+   new each reboot" as a sense instead of hoping the day's question
+   happens to route through what changed. (Jason's framing,
+   2026-07-19.)
 4. **Force file provenance-metadata into agent view** (Jason,
    2026-07-19). The strays are confirmed committed on NO branch (all 19
    checked) — so the single highest-signal bit is git tracking status,
