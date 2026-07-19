@@ -223,6 +223,19 @@ parts, cheap→substantial:
 3. **Fix the ingestion boundary** — backfill key design decisions as
    pinned memories and/or make the spec docs retrievable. The genuine
    memory-system session.
+4. **Force file provenance-metadata into agent view** (Jason,
+   2026-07-19). The strays are confirmed committed on NO branch (all 19
+   checked) — so the single highest-signal bit is git tracking status,
+   not mtime: inject "UNTRACKED — on no branch" (`git status
+   --porcelain` / `git ls-files`) plus an mtime line whenever a file
+   enters worker/reviewer context; an agent shown that line doesn't
+   mistake litter for canon. mtime alone is the weaker signal (git
+   checkout rewrites it wholesale — after every deploy the whole tree
+   looks freshly modified), though the reviewer pre-check already uses
+   it well for freshness. The durable complement: require an origin
+   header (task id, goal, date) on every file the system authors —
+   survives copies and commits, enforceable in the pre-check/promotion
+   validator ("no header → not citable as canon").
 Also: the #23 cleanup should delete or quarantine the stray test files,
 not just preserve them — disk litter is future canon-impersonation.
 *(2026-07-19 log review; extends #23.)*
