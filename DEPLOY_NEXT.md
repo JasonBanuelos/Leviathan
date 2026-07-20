@@ -269,7 +269,16 @@ the DB and read 2026-07-19; its Locutus delivery never fired):
 Post-flip watch: the first `⛔ [DONE_GATE] refused` on a live goal, then a
 second refusal → the post-mortem deliberation opening (OPEN_ITEMS #2). If
 refusals pile up with no deliberation opening, that's a bug — capture the
-log.
+log. The same flip arms the two 2026-07-19 gates (their knobs default to
+the `LEVIATHAN_DONE_GATE` value), so also watch:
+- `[UNVERIFIED_PASS_REFUSED]` in reviewer_verdict — the F2(b) reviewer
+  refusing a pass that ran no probe. Occasional is the gate working;
+  every review failing this way means the reviewer's bash tool is broken
+  (pair it with any "⚠️ [run_review] no bash_readonly tool" line).
+- `⛔ [F4_GATE]` — thin code decompositions bounced in-cycle or refused
+  at forced decisions. Occasional rejections followed by enriched
+  retries is the design; pathological bouncing → set
+  `LEVIATHAN_F4_CONTEXT_GATE=warn` alone, don't un-flip the done-gate.
 
 ## If it goes sideways
 
