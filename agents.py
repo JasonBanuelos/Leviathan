@@ -290,6 +290,8 @@ class BrainstormerAction(BaseModel):
         "set_jason_timezone",
         "get_current_time",
         "set_availability",
+        "read_pending_draft",
+        "rewrite_pending_draft",
         "start_deliberation",
         "journal_append",
         "journal_read",
@@ -372,6 +374,13 @@ class BrainstormerAction(BaseModel):
         "back or up late and wants to keep talking (opens the send door through "
         "quiet hours), or 'default' to clear an override. Only call this when "
         "Jason actually signals it — never inferred silently."
+    )
+    draft_text: Optional[str] = Field(
+        default=None,
+        description="Full replacement content for the held outbound draft "
+        "(action='rewrite_pending_draft'). Replaces the ENTIRE draft — call "
+        "read_pending_draft first and carry forward anything worth keeping. "
+        "An empty string clears the draft (only do this deliberately)."
     )
 
     # --- Extended-deliberation fields (DELIBERATION_SPEC Part 2) ---
@@ -1696,6 +1705,28 @@ class AgentRunner:
             if "set_availability" in tools:
                 return tools["set_availability"](state)
             return '{"error": "No set_availability tool available"}'
+
+        elif action == "read_pending_draft":
+            print(f"      [ReadDraft]")
+            if "read_pending_draft" in tools:
+                return tools["read_pending_draft"]()
+            return '{"error": "No read_pending_draft tool available"}'
+
+        elif action == "rewrite_pending_draft":
+            # draft_text=None (omitted) is an error, NOT a clear — an
+            # accidental omission must never wipe a held report. Explicit
+            # empty string is the deliberate clear.
+            text = parsed.draft_text
+            if text is None:
+                label = "(missing draft_text)"
+            elif not text.strip():
+                label = "(clear)"
+            else:
+                label = f"{len(text)} chars"
+            print(f"      [RewriteDraft]: {label}")
+            if "rewrite_pending_draft" in tools:
+                return tools["rewrite_pending_draft"](text)
+            return '{"error": "No rewrite_pending_draft tool available"}'
 
         # --- Extended-deliberation tools (DELIBERATION_SPEC Part 2) ---
         # Base tools (installed every cycle); validation of ids, phases,

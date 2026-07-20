@@ -513,6 +513,10 @@ def main():
                 "set_jason_timezone": _make_set_timezone_tool(db),
                 "get_current_time": _make_get_current_time_tool(db),
                 "set_availability": locutus.make_set_availability_tool(db, matrix),
+                # Living-draft read/rewrite (OPEN_ITEMS #17): the held draft
+                # is editable, not append-only — refine a report before it
+                # goes out. Rewrites pass the salience altitude gate.
+                **locutus.make_draft_tools(db),
             },
             stream=True,
             heartbeat_callback=_agent_heartbeat,

@@ -213,8 +213,17 @@ sed -i 's/^LEVIATHAN_DONE_GATE=.*/LEVIATHAN_DONE_GATE=enforce/' .env
 # (or delete the line — enforce is the default), then restart via steps 0–10.
 ```
 
-**⚠️ BRANCH for that restart (updated 2026-07-19, second update):**
-deploy from `claude/grounding-deploy-restart-lfs9ot` — it is
+**⚠️ BRANCH for that restart (updated 2026-07-20):**
+deploy from `claude/grounding-deploy-restart-verify-t2863a` — it is
+`claude/grounding-deploy-restart-lfs9ot` **plus the #6/#17 build**
+(Locutus Phase 2 salience-as-code + draft read/rewrite tools: the
+altitude/dedup gate at the deliver() chokepoint — housekeeping refused
+with `⛔ [SALIENCE]` lines, near-duplicate sends collapsed into the
+living draft under a flush-hold, `read_pending_draft` /
+`rewrite_pending_draft` brainstormer tools; knob
+`LEVIATHAN_SALIENCE_GATE` (enforce|warn|off) defaults to the
+`LEVIATHAN_DONE_GATE` value, so the enforce flip arms this gate too).
+lfs9ot in turn is
 `claude/grounding-part2-deploy-cont-q965x2` **plus the #2a build**
 (GROUNDING F2 shape (b): tool-using reviewer, `agents.run_review` at
 both call sites, reviewer.yaml v2.5, pass mechanically refused without
@@ -279,6 +288,15 @@ the `LEVIATHAN_DONE_GATE` value), so also watch:
   at forced decisions. Occasional rejections followed by enriched
   retries is the design; pathological bouncing → set
   `LEVIATHAN_F4_CONTEXT_GATE=warn` alone, don't un-flip the done-gate.
+- `⛔ [SALIENCE]` — housekeeping-altitude sends refused, or
+  `[SALIENCE] similar to a send … collapsed` lines. Occasional refusals
+  of post-mortem/drift chatter is the §57 contract working; a legit
+  report being eaten (watch especially the horizon deliberation's
+  required conclude-delivery, #22) means the classifier false-positived
+  — set `LEVIATHAN_SALIENCE_GATE=warn` alone and capture the refused
+  text + matched markers from the log. Note the gate stands DOWN while
+  Jason has messaged within ~30 min, so testing it by chatting with the
+  system won't fire it — that's by design, not a bug.
 
 ## If it goes sideways
 

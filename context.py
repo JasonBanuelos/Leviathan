@@ -402,13 +402,32 @@ class ContextBuilder:
             except Exception:
                 held_for = f"since {draft['created_at']} UTC"
             dnd_until = None
+            hold_until = None
             try:
                 dnd_until = self.db.get_dnd_until()
             except Exception:
                 pass
+            try:
+                hold_until = self.db.get_draft_hold_until()
+                if hold_until:
+                    # Stored as UTC "%Y-%m-%d %H:%M:%S" — lexicographic
+                    # compare is chronological for this fixed format.
+                    from datetime import datetime, timezone as _tz
+                    now_s = datetime.now(_tz.utc).strftime("%Y-%m-%d %H:%M:%S")
+                    if hold_until <= now_s:
+                        hold_until = None
+            except Exception:
+                hold_until = None
             if dnd_until:
                 door = (f"shut by an availability override "
                         f"(expires {dnd_until} UTC)")
+            elif hold_until:
+                # Salience dedup (OPEN_ITEMS #6): a send similar to a recent
+                # one collapsed into the draft; the hold keeps the open-door
+                # poll from re-pinging Jason with a near-duplicate.
+                door = (f"open, but the draft is in a dedup flush-hold "
+                        f"until {hold_until} UTC (a similar message "
+                        f"recently reached Jason)")
             else:
                 door = "shut for quiet hours"
             draft_lines = [
@@ -420,6 +439,10 @@ class ContextBuilder:
                 "immediately if Jason sends anything. Do NOT re-send, "
                 "re-summarize, or re-derive content that is already in the "
                 "draft; work it reports is DONE and its report is queued.",
+                "The draft is editable, not append-only: read_pending_draft "
+                "shows the full text; rewrite_pending_draft replaces it — "
+                "refine the held report before it goes out (empty string "
+                "clears it).",
             ]
             manifest.add_section(
                 "Held outbound draft", "\n".join(draft_lines),

@@ -122,12 +122,6 @@ orphaned goals + per-direction descendant counts and writes a Mermaid
 diagram of the DAG — the before/after instrument for (c). Flagship VITALS
 exhibit. *(§46; "first Opus item" per §54; diagnosis 2026-07-16.)*
 
-### 6 · Locutus Phase 2 salience-as-code
-Altitude/dedup gate at the deliver() chokepoint: housekeeping never
-sends; similar-kind sends collapse into the living draft even with the
-door open. *(§57 item 7; the relationship-contract altitude rule,
-currently prompt-discipline only.)*
-
 ### 7 · 3-day report generator (Locutus Phase 3)
 First deliverable under the §57 relationship contract; doubles as the
 research-writeup pipeline. Consider hand-assembling report #1 first to
@@ -319,10 +313,6 @@ of concluded journals (the memory-integration seam). *(DELIBERATION_SPEC
 (−722/−2318 tok observed 617798) — needs context-builder diagnosis
 against live manifests before changing budget math. *(§55 item 5.)*
 
-### 17 · Draft read/rewrite tools
-"Refine the held report before morning" is impossible while the living
-draft is append-only. *(§55; pairs with #6.)*
-
 ### 18a · Rotate the Matrix bot password
 It sat hardcoded in watchdog.sh from creation until 2026-07-13 and
 remains readable in git history until rotated (Jason: "I'll probably
@@ -343,6 +333,42 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-07-20 — DONE: #6 Locutus Phase 2 salience-as-code + #17 draft
+  read/rewrite tools (they paired, one session). The §57 altitude/dedup
+  contract now lives at the deliver() chokepoint as code, not prompt
+  discipline, knob `LEVIATHAN_SALIENCE_GATE` (enforce|warn|off)
+  defaulting to the `LEVIATHAN_DONE_GATE` ramp — the enforce flip arms
+  it with the others. **Altitude:** a send carrying ≥2 distinct
+  housekeeping-marker categories (post-mortem, reactivation, drift-flag,
+  decomposition/status/claim mechanics, cycle/cleanup chatter,
+  ALL-CAPS log tags; 3+ internal ids count as ONE marker so a report
+  citing its evidence chain doesn't self-destruct) is refused with the
+  matched markers and a re-express-at-Jason's-altitude hint — it never
+  sends and never stashes. Three bypasses, all deliberate: obligated
+  signals (🛑/🚨/stuck/irreversible — needs_human can never be eaten,
+  the #19 lesson), fire urgency, and an active conversation (Jason
+  messaged within LOCUTUS_REPLY_WINDOW_S, default 30 min — his own
+  answers must not be gated away from him; the contract targets
+  unattended noise). Keyword classifier BY DESIGN, Goodhart caveat
+  annotated at the definition (F4-grader precedent). **Dedup:** a send
+  Jaccard ≥0.6 similar to a system send within 6h collapses into the
+  living draft under a 1h flush-hold even with the door open (618486's
+  three-post-mortems-in-20-min shape); within the draft, similar
+  content REPLACES its earlier version (§55 ten-report-blob shape);
+  short acks exempt (12-significant-word floor); force-flush on any
+  Jason message overrides the hold; hold clears with the draft at the
+  storage layer so it can't strand the next one. **#17:**
+  read_pending_draft / rewrite_pending_draft brainstormer tools — the
+  draft is editable, not append-only; a rewrite passes the same
+  altitude gate (everything reaching the outbound pipe is gated once,
+  on the way in; flush stays a deterministic send), empty string
+  clears, omitted draft_text is an error never a clear. Context's
+  held-draft section now names the hold as door cause + the tools.
+  test_locutus_salience.py (56); old test_locutus.py green unchanged
+  (42); full offline suite green (34 files). Residual: dedup-collapse
+  can delay an already-queued morning draft by up to the hold if a
+  near-duplicate lands right at 9am (rare, force-flush escapes it);
+  report-class door semantics (§55 open question) unchanged.
 - 2026-07-19 — DONE: #24.2 F4-teeth — the decomposition context mandate
   is enforced for code-domain subtasks, built to the entry's three
   constraints. (a) Retry path: the brainstormer's decide branch grades

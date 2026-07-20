@@ -2895,10 +2895,45 @@ class MiniDatabase:
                 )
             conn.commit()
 
+    def rewrite_pending_draft(self, text: str, slot: str = "routine") -> None:
+        """Replace the held draft's content wholesale (Locutus draft
+        read/rewrite tools + the salience dedup collapse). Preserves
+        created_at — a rewrite refines the same held thing, so "accumulating
+        for N hours" stays honest — and bumps updated_at. An empty/blank
+        ``text`` clears the draft entirely (the living draft can be revised
+        *or* obviated, LOCUTUS_SPEC §3)."""
+        if not text or not text.strip():
+            self.clear_pending_draft(slot)
+            return
+        with self._get_connection() as conn:
+            conn.execute(
+                """INSERT INTO outbound_drafts (slot, content)
+                   VALUES (?, ?)
+                   ON CONFLICT(slot) DO UPDATE SET
+                     content = excluded.content,
+                     updated_at = CURRENT_TIMESTAMP""",
+                (slot, text),
+            )
+            conn.commit()
+
     def clear_pending_draft(self, slot: str = "routine") -> None:
         with self._get_connection() as conn:
             conn.execute("DELETE FROM outbound_drafts WHERE slot = ?", (slot,))
             conn.commit()
+        # A hold on a draft that no longer exists is meaningless state —
+        # clearing it here (storage layer, one place) means no policy path
+        # can forget it and strand the next draft behind a stale hold.
+        self._set_system_state("locutus_draft_hold_until", None)
+
+    def get_draft_hold_until(self):
+        """UTC timestamp until which the held draft must not auto-flush
+        (Locutus salience dedup: a send similar to a recent one collapses
+        into the draft and waits out this hold instead of re-pinging Jason).
+        None when no hold is set."""
+        return self._get_system_state("locutus_draft_hold_until")
+
+    def set_draft_hold_until(self, ts) -> None:
+        self._set_system_state("locutus_draft_hold_until", ts)
 
     # =====================================================================
     # DRIFT-FLAG STATE (Stage 1 §1g item 5)

@@ -290,5 +290,55 @@ modified modules. **Not import-tested here:** `agents.py`/`handler.py` need
 the proven `set_jason_timezone` wiring; confirm on the deployment host before
 relaunch.
 
-*(Phases 2–4 — inbound voice, report authoring, people-model + confidence — land
-here as they ship.)*
+### Phase 2, salience half — the altitude/dedup gate + editable draft ✅ (shipped 2026-07-20, branch `claude/grounding-deploy-restart-verify-t2863a`; OPEN_ITEMS #6 + #17)
+
+The §57 relationship contract's altitude rule ("internal housekeeping never
+reaches Jason"), previously prompt-discipline only, is now code at the same
+chokepoint Phase 1 built — plus the living draft became editable.
+
+**What landed:**
+- **`locutus.py`** — `salience_gate_mode()` (knob `LEVIATHAN_SALIENCE_GATE`
+  enforce|warn|off, defaulting to the `LEVIATHAN_DONE_GATE` deploy ramp);
+  the altitude classifier (≥2 distinct housekeeping-marker categories →
+  refused loudly with the matched markers and a re-express hint; obligated
+  distress signals, `fire`, and an active conversation — Jason messaged
+  within ~30 min — always pass); the dedup collapse (a send Jaccard ≥0.6
+  similar to a system send within 6h merges into the living draft under a
+  1h flush-hold instead of re-pinging, even door-open; similar content
+  *replaces* its held predecessor, so the draft is one living revision per
+  kind of thing, never the §55 ten-report blob); `make_draft_tools` —
+  `read_pending_draft` / `rewrite_pending_draft`, the rewrite passing the
+  same altitude gate so everything entering the outbound pipe is gated
+  exactly once and the flush stays a deterministic send.
+- **`db.py`** — `rewrite_pending_draft` (wholesale replace, created_at
+  preserved, empty clears), `get/set_draft_hold_until`;
+  `clear_pending_draft` clears the hold at the storage layer so no policy
+  path can strand the next draft behind a stale hold.
+- **`context.py`** — held-draft section names an active dedup hold as the
+  door cause and advertises the read/rewrite tools.
+- **`agents.py` / `run_cognitive.py` / `prompts/brainstormer.yaml`** — the
+  two tool actions (+ `draft_text` field; omitted ≠ clear), registration
+  beside `set_availability`, and prompt documentation of both gates + tools.
+
+**Design notes / accepted tradeoffs:**
+- The classifier is keyword/regex BY DESIGN (F4-grader precedent):
+  mechanical floor for the observed failure shapes (618486's post-mortem
+  triplet, §55's report blob), semantic bar stays in the prompt. Goodhart
+  caveat annotated at the definition — vocabulary-dodging that genuinely
+  re-expresses at Jason's altitude is the fix working.
+- 3+ internal ids count as ONE marker: a report citing its evidence chain
+  (the #8 report names three goals) must not self-destruct on citations.
+- A near-duplicate landing right at door-open can delay an already-queued
+  draft by up to the hold (rare; any Jason message force-flushes through).
+- The inbound half of Phase 2 (`locutus_inbound` replacing
+  `classify_and_route`) is NOT built — this entry covers the §2 salience
+  filter only.
+
+**Verification:** `test_locutus_salience.py` 56/56; `test_locutus.py` 42/42
+unchanged; full offline suite green (34 files); end-to-end replay of the
+618486/§55 evening (refused post-mortem → held report → duplicate collapsed
+→ overnight rewrite → single refined morning message) verified in-sandbox
+with real imports (pydantic/nio present this time).
+
+*(Phase 2 inbound voice, Phases 3–4 — report authoring, people-model +
+confidence — land here as they ship.)*
