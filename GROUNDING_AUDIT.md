@@ -36,7 +36,7 @@ same-day; the rest carry fix shapes and live in OPEN_ITEMS #19.*
 | `request_promotion` / `confirm_change` | promotion.py | live code/prompts | Gated (promote-and-confirm, §47; quoted-vs-real validation) |
 | `restart_system` | handler.py → main loop | process | Disciplined (§46; node-exclusion TEMP) |
 | scratchpad write/clear | run_cognitive.py / consolidation.py | cross-cycle intent | Cap + distill-on-done (see warn-ramp note) |
-| backup loop | backup_db.py | recovery floor | Verified (verify_backup drill); offsite leg unbuilt (OPEN_ITEMS #3) |
+| backup loop | backup_db.py | recovery floor | Verified (verify_backup drill); offsite leg built 2026-07-20 (env-gated `LEVIATHAN_OFFSITE_REMOTE`, inert until `rclone config`) |
 
 ## Findings, ranked
 

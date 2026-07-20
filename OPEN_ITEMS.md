@@ -57,13 +57,6 @@ no-project project lane, or accept Jason-initiates as the contract (§58
 addendum 2 says the energy flow should invert the other way). *(Job
 627421 log review, 2026-07-16.)*
 
-### 3 · Offsite backup leg
-Drive via rclone, `drive.file` scope, piggybacking backup_db.py's hourly
-loop, env-gated `LEVIATHAN_OFFSITE_REMOTE`. Destination decided
-2026-07-03 (§53); empirically argued by the §54 incident ("the backup
-loop paid for itself on day one"). One session. *(§53 addendum 2;
-dropped from §57's list — restored here.)*
-
 ### 4 · Retrieval global_fallback — a three-layer fix
 `diagnose_retrieval.py` (read-only) run against the live DB 2026-07-16
 split the 100% global_fallback into three distinct causes:
@@ -333,6 +326,26 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-07-20 — DONE: #3 offsite backup leg (destination settled §53
+  2026-07-03: Google Drive via rclone, `drive.file` scope). backup_db.py
+  gained `offsite_sync` — when `LEVIATHAN_OFFSITE_REMOTE` is set, every
+  snapshot cycle mirrors the backup dir to that rclone remote with
+  `rclone sync` (piggybacks the existing hourly loop, no cron; the env
+  var threads through argparse so no shell change was needed). Deploys
+  inert: unset remote = no rclone call, so it ships before Jason's
+  one-time `rclone config` on ARC. `sync` (not copy) makes the local
+  retention policy the offsite policy — one source of truth; deletions
+  propagate and Drive's 30-day trash is the worst-case undo, annotated
+  BY DESIGN at the module docstring (unbounded Drive growth was the
+  rejected alternative). Failures are loud (`OFFSITE FAILED:` on missing
+  binary / nonzero exit / timeout, default 900s) but never block the
+  local snapshot or crash the loop. Threat model per §53: defends
+  against shared-ACCOUNT failure (ARC access ending, quota purges,
+  in-account deletion by a full-bash worker), not ARC hardware.
+  RELAUNCH_RUNBOOK's optional-step now arms the leg via `.env` instead
+  of a manual copy; `backup.offsite_age` already reserved in
+  VITALS_SPEC v1 to keep it honest. test_offsite_backup.py (10, offline
+  via a fake-rclone shim); full suite green (35 files).
 - 2026-07-20 — DONE: #6 Locutus Phase 2 salience-as-code + #17 draft
   read/rewrite tools (they paired, one session). The §57 altitude/dedup
   contract now lives at the deliver() chokepoint as code, not prompt

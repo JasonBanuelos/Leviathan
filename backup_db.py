@@ -15,12 +15,27 @@ Retention buckets (relative to wall clock at prune time):
   - 30d to 365d     keep the earliest snapshot per calendar month (UTC)
   - older than 365d delete
 
+Offsite leg (OPEN_ITEMS #3, destination settled §53 2026-07-03): when
+LEVIATHAN_OFFSITE_REMOTE is set (e.g. "gdrive:leviathan-backups"), every
+cycle mirrors the snapshot directory to that rclone remote with
+`rclone sync` — the local retention policy IS the offsite retention
+policy, one source of truth. Deploys inert: unset remote = no rclone
+call, so the leg ships before Jason's one-time `rclone config` on ARC
+(token scoped to drive.file — it can only see files it created). Threat
+model (recorded §53): defends against shared-ACCOUNT failure (ARC access
+ending, quota purges, anything inside the account deleting files); sync
+does propagate local deletions, and Drive's 30-day trash absorbs the
+worst case BY DESIGN — do not "fix" this to copy-only without a queue
+decision (unbounded Drive growth was the rejected alternative). Offsite
+failures are loud but never block the local snapshot.
+
 Per §32.2 this script and its scheduling are operational infrastructure;
 they sit outside autonomous-modification scope.
 """
 import argparse
 import os
 import sqlite3
+import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -107,7 +122,41 @@ def prune(backup_dir: Path) -> tuple[int, int]:
     return len(keep), deleted
 
 
-def cycle(db_path: Path, backup_dir: Path) -> None:
+def offsite_sync(backup_dir: Path, remote: str) -> bool:
+    """Mirror the snapshot directory to the rclone remote. Returns True on a
+    clean sync. Every failure mode (rclone absent, misconfigured remote,
+    network down, hung transfer) is a loud stderr line and False — the local
+    snapshot is already on disk and the loop must keep running."""
+    rclone = os.environ.get("LEVIATHAN_RCLONE_BIN", "rclone")
+    timeout = int(os.environ.get("LEVIATHAN_OFFSITE_TIMEOUT_S", "900"))
+    cmd = [rclone, "sync", str(backup_dir), remote,
+           "--transfers", "2", "--checkers", "4"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              timeout=timeout)
+    except FileNotFoundError:
+        print(f"[backup_db] OFFSITE FAILED: '{rclone}' not found — is rclone "
+              f"installed and on PATH?", file=sys.stderr, flush=True)
+        return False
+    except subprocess.TimeoutExpired:
+        print(f"[backup_db] OFFSITE FAILED: rclone sync exceeded {timeout}s "
+              f"and was killed; will retry next cycle",
+              file=sys.stderr, flush=True)
+        return False
+    except Exception as exc:
+        print(f"[backup_db] OFFSITE FAILED: {type(exc).__name__}: {exc}",
+              file=sys.stderr, flush=True)
+        return False
+    if proc.returncode != 0:
+        tail = (proc.stderr or "").strip().splitlines()[-3:]
+        print(f"[backup_db] OFFSITE FAILED: rclone exit {proc.returncode}: "
+              f"{' | '.join(tail)}", file=sys.stderr, flush=True)
+        return False
+    print(f"[backup_db] offsite sync ok → {remote}", flush=True)
+    return True
+
+
+def cycle(db_path: Path, backup_dir: Path, offsite_remote: str = "") -> None:
     target = take_snapshot(db_path, backup_dir)
     kept, deleted = prune(backup_dir)
     size = target.stat().st_size
@@ -116,6 +165,8 @@ def cycle(db_path: Path, backup_dir: Path) -> None:
         f"wrote {target.name} ({size} bytes); kept={kept} deleted={deleted}",
         flush=True,
     )
+    if offsite_remote:
+        offsite_sync(backup_dir, offsite_remote)
 
 
 def main() -> int:
@@ -135,10 +186,18 @@ def main() -> int:
         default=os.environ.get("LEVIATHAN_BACKUP_DIR", "data/backups"),
         help="snapshot directory (default: $LEVIATHAN_BACKUP_DIR or data/backups)",
     )
+    parser.add_argument(
+        "--offsite-remote",
+        default=os.environ.get("LEVIATHAN_OFFSITE_REMOTE", ""),
+        help="rclone remote to mirror snapshots to, e.g. "
+             "'gdrive:leviathan-backups' (default: $LEVIATHAN_OFFSITE_REMOTE; "
+             "empty = offsite leg disabled)",
+    )
     args = parser.parse_args()
 
     db_path = Path(args.db)
     backup_dir = Path(args.backup_dir)
+    offsite_remote = args.offsite_remote.strip()
 
     if not db_path.exists():
         print(f"[backup_db] DB not found at {db_path}; nothing to back up",
@@ -146,15 +205,17 @@ def main() -> int:
         return 1
 
     if args.once:
-        cycle(db_path, backup_dir)
+        cycle(db_path, backup_dir, offsite_remote)
         return 0
 
     interval = args.loop
+    offsite_note = (f"offsite={offsite_remote}" if offsite_remote
+                    else "offsite=disabled")
     print(f"[backup_db] loop starting; db={db_path} dir={backup_dir} "
-          f"interval={interval}s", flush=True)
+          f"interval={interval}s {offsite_note}", flush=True)
     while True:
         try:
-            cycle(db_path, backup_dir)
+            cycle(db_path, backup_dir, offsite_remote)
         except Exception as exc:
             print(f"[backup_db] cycle failed: {exc}", file=sys.stderr, flush=True)
         time.sleep(interval)

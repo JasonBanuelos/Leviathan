@@ -322,13 +322,25 @@ python3 dump_baseline.py
 
 Read, don't act; input for future sessions.
 
-Optional (10 min): one-time `rclone config` for a drive.file-scoped
-Google Drive remote + one manual copy — bounds the worst case today; the
-automated leg is still unbuilt (OPEN_ITEMS #3):
+Optional (10 min): arm the offsite backup leg (OPEN_ITEMS #3, built
+2026-07-20). One-time `rclone config` for a `drive.file`-scoped Google
+Drive remote, then point the loop at it via `.env` — every hourly
+snapshot then mirrors automatically (`rclone sync`); no cron, no manual
+copy:
 
 ```bash
-rclone copy data/backups/ <remote>:leviathan-backups/
+rclone config                       # create a drive.file-scoped remote, e.g. "gdrive"
+rclone mkdir gdrive:leviathan-backups
+# then in .env (deploys inert until set):
+echo 'LEVIATHAN_OFFSITE_REMOTE=gdrive:leviathan-backups' >> .env
 ```
+
+The loop logs `offsite sync ok → …` per cycle, or a loud
+`[backup_db] OFFSITE FAILED: …` line that never blocks the local
+snapshot. `sync` mirrors the local retention policy (deletions
+propagate; Drive's 30-day trash is the worst-case undo — BY DESIGN, see
+backup_db.py's module docstring). Leave `LEVIATHAN_OFFSITE_REMOTE`
+unset to keep the leg disabled.
 
 ---
 
