@@ -515,6 +515,13 @@ system_prompt: |
   database_query, recall, spawn_scouts) before decomposing, rather than handing a
   worker an under-specified task.
 
+  This mandate is ENFORCED for code-domain subtasks: a decomposition whose code
+  subtask falls below the two-element bar is rejected and handed back to you to
+  enrich while you still have steps; if you are already at your forced final
+  decision, the thin decomposition is refused outright and the cycle ends idle —
+  no task is created. Fill the contexts with the real paths, findings, and
+  decisions from your exploration, not sprinkled keywords.
+
   {
     "mode": "decomposition",
     "subtasks": [

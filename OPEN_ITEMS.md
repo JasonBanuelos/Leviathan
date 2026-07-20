@@ -208,22 +208,23 @@ parts, cheap→substantial:
    ready-made index; ~a dozen sites. First instance shipped at
    handler.py:499 in this commit. Practice generalized in
    ENGINEERING_PRACTICE §5.
-2. **Decide F4's teeth** — enforce the decisions/rejected context
-   elements, at least for code-modifying subtasks (the warn-ramp
-   pattern). The stray test's demand, re-decided through the sanctioned
-   lane. Justification is now solid: brainstormer.yaml:512 already
-   MANDATES ≥2 elements and the 631401 night ignored it 57× — the
-   §46/§49 precedent exactly ("everywhere the design trusted pure
-   self-regulation, the live runs voted for a bound"). But it's a small
-   BUILD, not an env flip: (a) reject needs a feedback/retry path while
-   the brainstormer has steps left; (b) most thin contexts come from
-   step-40 FORCED decisions with no steps left to retry — there the
-   choice is thin task vs. no task, and the night's evidence (thin
-   tasks → 45% worker step-limit deaths, duplicate decompositions)
-   argues NO task: refuse the forced decomposition, fall back to idle;
-   (c) Goodhart caveat: the check is keyword-matching, and enforcement
-   invites "decided/rejected" word-sprinkling — keep the bar on
-   substance where cheap (the file-path regex already is).
+2. **Decide F4's teeth — SHIPPED 2026-07-19** (built to the three
+   constraints below; see the done log). Enforce the context elements
+   for code-modifying subtasks (the warn-ramp pattern). The stray
+   test's demand, re-decided through the sanctioned lane. Justification
+   was solid: brainstormer.yaml:512 already MANDATES ≥2 elements and
+   the 631401 night ignored it 57× — the §46/§49 precedent exactly
+   ("everywhere the design trusted pure self-regulation, the live runs
+   voted for a bound"). It was a small BUILD, not an env flip: (a)
+   reject needs a feedback/retry path while the brainstormer has steps
+   left; (b) most thin contexts come from step-40 FORCED decisions with
+   no steps left to retry — there the choice is thin task vs. no task,
+   and the night's evidence (thin tasks → 45% worker step-limit deaths,
+   duplicate decompositions) argues NO task: refuse the forced
+   decomposition, fall back to idle; (c) Goodhart caveat: the check is
+   keyword-matching, and enforcement invites "decided/rejected"
+   word-sprinkling — keep the bar on substance where cheap (the
+   file-path regex already is).
 3. **Fix the ingestion boundary** — backfill key design decisions as
    pinned memories and/or make the spec docs retrievable. The genuine
    memory-system session. The mechanical bridge likely already exists:
@@ -342,6 +343,28 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-07-19 — DONE: #24.2 F4-teeth — the decomposition context mandate
+  is enforced for code-domain subtasks, built to the entry's three
+  constraints. (a) Retry path: the brainstormer's decide branch grades
+  a decomposition's code subtasks (shared grader
+  agents.grade_subtask_context — identical to the handler's check by
+  construction) and a thin one is rejected IN-CYCLE with a message
+  naming each offender's missing elements, so the model enriches from
+  what it already explored while steps remain. (b) Forced decisions:
+  a thin code decomposition at the forced-decision path is refused
+  outright (⛔ [F4_GATE] log; returns None → the cycle falls back to
+  idle — no task beats a thin task). (c) Goodhart: grading stays the
+  existing keyword/regex check, no new free-text keywords; the caveat
+  is annotated at the grader. Scope: code-domain subtasks only —
+  prose/general stay warn-only BY DESIGN; widening needs a queue
+  decision. Knob: LEVIATHAN_F4_CONTEXT_GATE (enforce|warn|off),
+  defaulting to the LEVIATHAN_DONE_GATE ramp so the deploy's enforce
+  flip arms both gates together. Handler's creation-time skip kept as
+  backstop; handler.py:499 canon comment updated to record the
+  superseding decision (ENGINEERING_PRACTICE §5 instance one, now
+  recording decision two). brainstormer.yaml told the model the
+  mandate is enforced. test_decomposition_context_gate.py (25); full
+  offline suite green (33 files).
 - 2026-07-19 — DONE: #2a GROUNDING_AUDIT F2 shape (b) — the reviewer
   has read-only bash and a pass requires touching the world.
   `agents.run_review` (ReviewerAction loop, max_steps 6) replaces

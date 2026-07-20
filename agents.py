@@ -145,6 +145,86 @@ class SubStrategy(BaseModel):
     )
 
 
+# ── Decomposition context grading (F4 teeth, OPEN_ITEMS #24.2) ──────────────
+# The five context elements are the push-path for handing decision-origins
+# to workers (#24: load-bearing decisions must be findable at the point of
+# edit). brainstormer.yaml already MANDATES ≥2 of them; job 631401 ignored
+# the mandate 57 times in one night, and its thin tasks correlate with 45%
+# worker step-limit deaths plus duplicate decompositions. The grader is
+# keyword/regex matching BY DESIGN (cheap, deterministic) — enforcement
+# therefore invites "decided/rejected" word-sprinkling (Goodhart). Keep the
+# bar on substance where that is cheap (the file-path regex matches real
+# path shapes, not the word "file"); do not add more free-text keyword
+# elements without weighing that trade. Single definition shared by the
+# in-loop reject (run_brainstormer) and the handler's creation-time check
+# so the two graders cannot drift.
+
+F4_REQUIRED_ELEMENTS = 2
+
+_F4_FILE_PATH_RE = re.compile(
+    r'[\w\-./]+\.(py|js|ts|java|cpp|c|h|go|rs|rb|php|sql|yaml|yml|json|xml|md|txt|sh|bash)'
+)
+_F4_CODE_SNIPPET_RE = re.compile(r'def |class |function |import |from ')
+_F4_FINDING_WORDS = ['found', 'discovered', 'identified', 'located',
+                     'determined', 'concluded']
+_F4_DECISION_WORDS = ['decided', 'chose', 'selected', 'opted', 'determined',
+                      'concluded']
+_F4_REJECTED_WORDS = ['rejected', 'discarded', 'abandoned', 'not chosen',
+                      'alternative']
+
+
+def grade_subtask_context(context: str) -> tuple[int, list[str]]:
+    """Count the F4 required elements present in a subtask context.
+
+    Returns (count, missing) where missing names the absent elements in
+    reviewer-readable form. An empty/blank context scores 0.
+    """
+    if not context or not context.strip():
+        return 0, ["file paths", "code snippets", "findings", "decisions",
+                   "rejected approaches"]
+    context_lower = context.lower()
+    elements = {
+        "file paths": bool(_F4_FILE_PATH_RE.search(context)),
+        "code snippets": '```' in context or bool(
+            _F4_CODE_SNIPPET_RE.search(context)),
+        "findings": any(w in context_lower for w in _F4_FINDING_WORDS),
+        "decisions": any(w in context_lower for w in _F4_DECISION_WORDS),
+        "rejected approaches": any(
+            w in context_lower for w in _F4_REJECTED_WORDS),
+    }
+    count = sum(elements.values())
+    missing = [name for name, present in elements.items() if not present]
+    return count, missing
+
+
+def f4_context_gate_mode() -> str:
+    """F4 decomposition-context gate knob (enforce|warn|off). Defaults to
+    the done-gate's mode so one env var moves every gate through the
+    warn→enforce deploy ramp; override independently via
+    LEVIATHAN_F4_CONTEXT_GATE. Read per-call (not cached) so tests and a
+    live flip behave predictably (goal_creation_gate_mode discipline)."""
+    return os.environ.get(
+        "LEVIATHAN_F4_CONTEXT_GATE",
+        os.environ.get("LEVIATHAN_DONE_GATE", "enforce"),
+    ).strip().lower()
+
+
+def f4_thin_code_subtasks(subtasks) -> list[tuple[int, Any, int, list[str]]]:
+    """The subtasks the F4 gate enforces on: code-domain entries scoring
+    below F4_REQUIRED_ELEMENTS. Non-code subtasks stay warn-only BY DESIGN
+    (#24.2 scoped enforcement to code-modifying subtasks — the 631401
+    incident shape; widen only via the queue). Returns
+    (index, subtask, count, missing) per offender."""
+    thin = []
+    for i, sub in enumerate(subtasks or []):
+        if getattr(sub, "domain", "general") != "code":
+            continue
+        count, missing = grade_subtask_context(getattr(sub, "context", ""))
+        if count < F4_REQUIRED_ELEMENTS:
+            thin.append((i, sub, count, missing))
+    return thin
+
+
 class GoalEdge(BaseModel):
     """An edge in the goal DAG."""
     to_goal: str = Field(description="ID of the target goal.")
@@ -1362,6 +1442,15 @@ class AgentRunner:
                     final_output = BrainstormerOutput.model_validate_json(
                         _sanitize_json_string(decision_json)
                     )
+                    # F4 teeth (OPEN_ITEMS #24.2): a thin code decomposition
+                    # is rejected IN-CYCLE while steps remain, so the model
+                    # can enrich the contexts from what it already explored
+                    # instead of handing a worker an under-specified task.
+                    reject = self._f4_reject_message(final_output)
+                    if reject is not None:
+                        trajectory += "\nDecision rejected (F4 gate)."
+                        messages.append({"role": "user", "content": reject})
+                        continue
                     print(f"      [Brainstormer decided]: mode={final_output.mode}")
                     trajectory += f"\nDecision: {decision_json[:300]}"
                     return final_output, trajectory
@@ -1422,6 +1511,20 @@ class AgentRunner:
                 final_output = BrainstormerOutput.model_validate_json(
                     _sanitize_json_string(parsed.decision)
                 )
+                # F4 teeth, forced-path leg (OPEN_ITEMS #24.2): a FORCED
+                # thin code decomposition has no steps left to enrich, so
+                # the choice is thin task vs. no task — and the 631401
+                # evidence (thin tasks → 45% worker step-limit deaths,
+                # duplicate decompositions) argues NO task BY DESIGN.
+                # Returning None falls back to the caller's idle path.
+                if self._f4_reject_message(final_output) is not None:
+                    print("⛔ [F4_GATE] forced decomposition refused — thin "
+                          "code subtask context with no steps left to "
+                          "enrich; falling back to idle (no task is better "
+                          "than a thin task).")
+                    trajectory += ("\n\n--- Forced Decision REFUSED "
+                                   "(F4 gate: thin code decomposition) ---")
+                    return None, trajectory
                 print(f"      [Brainstormer decided (forced)]: mode={final_output.mode}")
                 trajectory += f"\n\n--- Forced Decision ---\n{parsed.decision[:300]}"
                 return final_output, trajectory
@@ -1430,6 +1533,48 @@ class AgentRunner:
 
         print(f"⚠️  Brainstormer could not produce a decision even when forced.")
         return None, trajectory
+
+    def _f4_reject_message(self, final_output) -> Optional[str]:
+        """F4 context gate (OPEN_ITEMS #24.2): grade a decomposition
+        decision's code subtasks; return the in-cycle rejection message if
+        the decision must be refused, None if it may proceed. Never raises
+        (a grader bug must not be reported to the model as invalid JSON —
+        this is called inside the decide branch's try). Warn mode logs the
+        would-be rejection and lets the decision through; the handler's
+        creation-time check remains as the backstop for non-brainstormer
+        paths."""
+        try:
+            if getattr(final_output, "mode", None) != "decomposition":
+                return None
+            mode = f4_context_gate_mode()
+            if mode == "off":
+                return None
+            thin = f4_thin_code_subtasks(final_output.subtasks)
+            if not thin:
+                return None
+            detail = "; ".join(
+                f"subtask {i + 1} '{(getattr(s, 'goal', '') or '')[:40]}' "
+                f"has {c}/{F4_REQUIRED_ELEMENTS} (missing: {', '.join(m)})"
+                for i, s, c, m in thin
+            )
+            if mode != "enforce":
+                print(f"⚠️  [F4_GATE:warn] would reject decomposition: {detail}")
+                return None
+            print(f"⛔ [F4_GATE] decomposition rejected in-cycle: {detail}")
+            return (
+                f"⛔ DECOMPOSITION REJECTED (F4 context gate): {detail}. "
+                f"Each code subtask's context must carry at least "
+                f"{F4_REQUIRED_ELEMENTS} of: concrete file paths, code "
+                f"snippets, findings, decisions, rejected approaches — it "
+                f"is the ONLY thing that persists to the worker. Enrich the "
+                f"thin contexts from what you explored this cycle and "
+                f"decide again; if you have not explored enough to fill "
+                f"them, gather more first or choose a different mode."
+            )
+        except Exception as e:
+            print(f"⚠️  [F4_GATE] grader error (fail-open, non-fatal): "
+                  f"{type(e).__name__}: {e}")
+            return None
 
     def _dispatch_brainstormer_action(
         self,

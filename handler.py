@@ -10,7 +10,10 @@ import difflib
 from datetime import datetime, timedelta
 from typing import Optional
 
-from agents import BrainstormerOutput, WorkerAction, HandlerResult
+from agents import (
+    BrainstormerOutput, WorkerAction, HandlerResult,
+    grade_subtask_context, f4_context_gate_mode, F4_REQUIRED_ELEMENTS,
+)
 from db import MiniDatabase, make_id
 from prompt_loader import PromptLoader
 
@@ -490,21 +493,27 @@ def _handle_decomposition(output, db, matrix, worker_runner, reviewer_runner, lo
         if not subtask.context or len(subtask.context.strip()) == 0:
             print(f"⚠️  Skipping subtask '{subtask.goal[:40]}...': empty context")
             continue
-        
-        # Check for required context elements
-        context_lower = subtask.context.lower()
-        has_file_paths = bool(re.search(r'[\w\-./]+\.(py|js|ts|java|cpp|c|h|go|rs|rb|php|sql|yaml|yml|json|xml|md|txt|sh|bash)', subtask.context))
-        has_code_snippets = '```' in subtask.context or bool(re.search(r'def |class |function |import |from ', subtask.context))
-        has_findings = any(word in context_lower for word in ['found', 'discovered', 'identified', 'located', 'determined', 'concluded'])
-        has_decisions = any(word in context_lower for word in ['decided', 'chose', 'selected', 'opted', 'determined', 'concluded'])
-        has_rejected = any(word in context_lower for word in ['rejected', 'discarded', 'abandoned', 'not chosen', 'alternative'])
-        
-        required_elements = sum([has_file_paths, has_code_snippets, has_findings, has_decisions, has_rejected])
-        # Warn-only BY DESIGN (F4 shipped as surface-don't-block). Do not
-        # harden this to reject without an explicit queue/spec decision —
-        # OPEN_ITEMS #24; a stray aspirational test already tried to
-        # ratchet it to a hard reject (job 631401).
-        if required_elements < 2:
+
+        # Grading is the shared agents.grade_subtask_context so this check
+        # cannot drift from the brainstormer's in-loop reject.
+        required_elements, _missing = grade_subtask_context(subtask.context)
+        # Gate decided 2026-07-19 (OPEN_ITEMS #24.2, superseding the
+        # 2026-07-13 warn-only decision): ENFORCE for code-domain subtasks
+        # via the LEVIATHAN_F4_CONTEXT_GATE knob (defaults to the done-gate
+        # ramp); everything else stays warn-only BY DESIGN. The primary
+        # teeth live in the brainstormer's in-loop reject (retry while
+        # steps remain — agents._f4_reject_message); this creation-time
+        # skip is the backstop for decompositions arriving by other paths.
+        # A stray aspirational test tried to ratchet the warn to a blanket
+        # hard reject without that retry path (job 631401) — widening the
+        # enforcement scope beyond code needs a queue decision, not a test.
+        if required_elements < F4_REQUIRED_ELEMENTS:
+            if subtask.domain == "code" and f4_context_gate_mode() == "enforce":
+                print(f"⛔ [F4_GATE] Skipping code subtask '{subtask.goal[:40]}...': "
+                      f"insufficient context ({required_elements}/"
+                      f"{F4_REQUIRED_ELEMENTS} required elements; "
+                      f"missing: {', '.join(_missing)})")
+                continue
             print(f"⚠️  Warning: Subtask '{subtask.goal[:40]}...' has insufficient context (found {required_elements}/5 required elements)")
             print(f"    Context should include: file paths, code snippets, findings, decisions, or rejected approaches")
         

@@ -222,7 +222,14 @@ a successful read-only probe — expect `[UNVERIFIED_PASS_REFUSED]` in
 reviewer_verdict when the gate fires, and the
 "⚠️ [run_review] no bash_readonly tool" log line only if the reviewer
 was somehow built without its tool, which would mean a wiring
-regression). q965x2 in turn is
+regression) **plus the #24.2 build** (F4-teeth: thin code-domain
+decomposition contexts are rejected in-cycle with a retry message, and
+refused outright → idle on forced decisions — watch for `[F4_GATE]`
+lines; knob `LEVIATHAN_F4_CONTEXT_GATE` (enforce|warn|off) defaults to
+the `LEVIATHAN_DONE_GATE` value, so the enforce flip arms this gate
+too — if decompositions start bouncing pathologically, set
+`LEVIATHAN_F4_CONTEXT_GATE=warn` alone rather than un-flipping the
+done-gate). q965x2 in turn is
 `claude/grounding-part2-deploy-cont-pkc83o` (which contains
 `claude/mid-deploy-grounding-part2-23ruic`: the retire_task fixes, F9,
 Matrix graceful close, OPEN_ITEMS #21 note; **plus the #20 build** —
