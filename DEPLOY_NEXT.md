@@ -1,15 +1,26 @@
 # DEPLOY_NEXT — copy-paste sheet for the next redeploy
 
-*This is the concrete instantiation of RELAUNCH_RUNBOOK.md for the
-2026-07-16 redeploy (branch `claude/grounding-part2-directions-g6towd`).
-The runbook stays the permanent process; this file is throwaway — run it
-top to bottom, then delete or overwrite it next deploy. Every command is
+*This is the concrete instantiation of RELAUNCH_RUNBOOK.md. **Updated
+2026-07-20: this is now the ENFORCE-FLIP redeploy from
+`claude/grounding-deploy-restart-verify-t2863a`** (the branch pointer
+lives authoritatively in the NEXT RESTART block below; §1 and the header
+were reconciled to it so the sheet is safe top-to-bottom). The prior
+instantiation was the 2026-07-16 warn boot from
+`claude/grounding-part2-directions-g6towd`; its one-time live-DB ops
+(listed under "Already done" below) remain done — do not redo them. The
+runbook stays the permanent process; this file is throwaway — run it top
+to bottom, then delete or overwrite it next deploy. Every command is
 copy-pasteable; ⚠️ marks a judgment point that needs your eyes.*
 
-**What ships this boot:** GROUNDING Part 2 (direction handling) +
-structural terminal-mode routing + consolidation goal_id tagging +
-lineage-first retrieval, and the enforce flip is deliberately held to the
-*next* restart (see the end).
+**What ships this boot (enforce flip):** everything the warn boot carried
+(GROUNDING Part 2 direction handling + structural terminal-mode routing +
+consolidation goal_id tagging + lineage-first retrieval) PLUS the branch
+stack since — #20 kind-reclass, #21 watchdog, #2a tool-using reviewer,
+#24.2 F4-teeth, #6/#17 salience+draft tools, #3 offsite leg, #24.3/#24.4/#24.4b
+findability, #7 report generator (inert). This boot flips
+`LEVIATHAN_DONE_GATE=enforce`, which arms the done-gate + creation gate +
+F4 gate + salience gate together (their knobs default to it). Full branch
+contents + per-gate watch items are in the NEXT RESTART block at the end.
 
 **Already done on the live DB (skip — do NOT re-run):**
 - `backfill_goal_kind.py --apply` — the two directions + seeded meta-goals
@@ -28,10 +39,25 @@ squeue -u j23
 
 ## 1. Pull the deploy branch
 
+⚠️ First clean the dirty live checkout (job 631401's stray `trap_query()`
+append to live `db.py`, ~03:00 07-17 — see the DIRTY CHECKOUT note in the
+NEXT RESTART block): `git status`, `git diff db.py`, then
+`git checkout -- db.py`. Keep `.staged/`, `quarantine/`, and the stray
+root test files (don't let a `git clean` eat them).
+
 ```bash
-git fetch origin claude/grounding-part2-directions-g6towd
-git checkout claude/grounding-part2-directions-g6towd
+git fetch origin claude/grounding-deploy-restart-verify-t2863a
+git checkout claude/grounding-deploy-restart-verify-t2863a
 git pull
+# confirm you are at the intended tip (fdb07de or later):
+git log --oneline -1
+```
+
+Then apply the enforce flip before booting (per the NEXT RESTART block):
+
+```bash
+sed -i 's/^LEVIATHAN_DONE_GATE=.*/LEVIATHAN_DONE_GATE=enforce/' .env
+# (or delete the line — enforce is the default)
 ```
 
 ## 2. Snapshot the DB (before anything opens it)
@@ -73,11 +99,14 @@ subtrees were never written. The ⏹️ MAX_REACTIVATIONS breadcrumbs every
 `claude/mid-deploy-grounding-part2-23ruic`; the fixed tool retires the
 open subtree and leaves the root's terminal status untouched. Re-run:
 
+⚠️ **The old cherry-pick here is now OBSOLETE.** The fixed `retire_task.py`
+(BOTH rounds — see the SECOND CORRECTION below) is already in the deploy
+branch `t2863a` you pulled in §1. Do NOT `git checkout … 23ruic --
+retire_task.py` — that older copy predates round 2 and would regress the
+tool. Just run the retirements (only if the roots are still open — judge
+with the dry-run first):
+
 ```bash
-git fetch origin claude/mid-deploy-grounding-part2-23ruic
-# take just the fixed offline tool into the working tree — no pipeline
-# code changes, the running job is untouched:
-git checkout origin/claude/mid-deploy-grounding-part2-23ruic -- retire_task.py test_retire_task.py
 for r in task_03d97f89 task_23b448e7 task_f567e586; do
   python3 retire_task.py "$r" --reason "job-627421 capped root — remainder judged not worth doing (step 5)" --include-children --apply
 done
@@ -94,8 +123,9 @@ The tool now (a) walks via `db.get_scoped_project_state` itself, the
 sensor's own query, so the two views are identical by construction, and
 (b) after --apply re-reads the sensor's scope and prints a loud
 post-check PASS/FAIL — it exits 1 rather than claim a success the
-breadcrumb would contradict. Re-pull the tool and re-run (idempotent);
-if the post-check still FAILS, capture the printed row ids plus:
+breadcrumb would contradict. (This round-2 tool is already in `t2863a`;
+no re-pull needed — just re-run, it's idempotent.) If the post-check
+still FAILS, capture the printed row ids plus:
 
 ```bash
 sqlite3 data/cognitive_run.db "SELECT id, parent_id, status, created_at, updated_at, substr(goal,1,60) FROM tasks WHERE status IN ('pending','active','failed','stuck');"
@@ -140,19 +170,24 @@ the row outlives the effect, so expired residue is normal). Only a
 FUTURE timestamp you didn't intend needs clearing:
 `DELETE FROM system_state WHERE key='locutus_available_until';`
 
-## 9. Foreground smoke boot (WARN this boot — see the end for enforce)
+## 9. Foreground smoke boot (ENFORCE this boot — the flip is live)
 
 ```bash
 # pin the DB path (the code default was a bare ./cognitive_run.db until
 # 2026-07-16 — a smoke from the repo root created and booted a FRESH
 # empty DB; absolute path makes the smoke CWD-proof):
 grep -q '^MINI_DB_PATH=' .env || echo "MINI_DB_PATH=$PWD/data/cognitive_run.db" >> .env
-# make sure the gate is warn for this boot (checks the VALUE, not just
-# that the var exists; appending last wins under `source`):
-grep -q '^LEVIATHAN_DONE_GATE=warn' .env || echo 'LEVIATHAN_DONE_GATE=warn' >> .env
+# This deploy runs ENFORCE (the §1 flip). VERIFY it — do not append, since a
+# duplicate gate line later in .env would win under `source`. Expect exactly
+# ONE line reading 'enforce' (or none at all — enforce is the code default):
+grep -n '^LEVIATHAN_DONE_GATE=' .env
 set -a; source .env; set +a
+echo "done-gate = ${LEVIATHAN_DONE_GATE:-<unset→enforce default>}"   # expect enforce
 python3 run_cognitive.py
 ```
+⚠️ If that grep shows a stray `=warn` line (left over from the 2026-07-16
+warn boot), delete it so it can't win the last-wins race:
+`sed -i '/^LEVIATHAN_DONE_GATE=warn$/d' .env` — then re-run the §1 flip.
 Watch for, in order: **migration lines — expect NONE on the real DB**
 (the only new-branch migration, `rebuilt goal_drift_flags`, fired at
 step 6's first open; the fresh-DB trio `added reactivation_count` /
@@ -204,9 +239,14 @@ wired (and the graph audit is the before/after).
 
 ---
 
-## NEXT RESTART — flip enforce (not this boot)
+## NEXT RESTART — flip enforce (THIS boot, as of 2026-07-20)
 
-After ~24h of warn read and understood, on the next normal restart:
+**Status update:** the ~24h warn read is done; this IS the enforce restart,
+and the flip + branch pointer are now front-loaded into §1 so the sheet runs
+top-to-bottom. This block stays as the authoritative reference for the
+branch stack, the dirty-checkout cleanup, the post-boot sequence, and the
+post-flip watch list. The sed below is the same flip §1 already applies
+(idempotent — re-running is harmless).
 
 ```bash
 sed -i 's/^LEVIATHAN_DONE_GATE=.*/LEVIATHAN_DONE_GATE=enforce/' .env
