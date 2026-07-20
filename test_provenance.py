@@ -10,7 +10,9 @@ import os
 import tempfile
 
 import provenance
-from provenance import file_provenance, git_tracking, origin_header
+from provenance import (
+    file_provenance, git_tracking, origin_header, make_origin_header,
+)
 from handler import artifact_precheck
 
 _passed = 0
@@ -71,6 +73,51 @@ def test_origin_header():
           file_provenance(withh).get("origin") == "task_abc123 goal_x 2026-07-20")
 
 
+def test_make_origin_header():
+    print("make_origin_header — canonical stamp, round-trips through parser:")
+    h = make_origin_header(task_id="task_abc123", goal="goal_x",
+                           date="2026-07-20")
+    check("carries the token", provenance.ORIGIN_TOKEN in h)
+    check("carries task id", "task_abc123" in h)
+    check("parser round-trips the stamp", origin_header.__module__ and
+          provenance.ORIGIN_HEADER_RE.search(h) is not None)
+    # A file stamped with the generator reads back as having an origin.
+    d = tempfile.mkdtemp()
+    f = os.path.join(d, "stamped.py")
+    open(f, "w").write(h + "\nprint(1)\n")
+    check("stamped file → origin detected",
+          origin_header(f) is not None and "task_abc123" in origin_header(f))
+    check("comment prefix adapts",
+          make_origin_header(task_id="t", comment_prefix="//").startswith("//"))
+
+
+def test_origin_header_tiebreaks_untracked():
+    print("origin header is the litter tiebreaker among untracked files:")
+    # Two untracked files in the repo: one stamped, one not.
+    stamped = os.path.join(REPO, "_prov_stamped_tmp.py")
+    open(stamped, "w").write(
+        make_origin_header(task_id="task_real", goal="goal_y") + "\ncode\n")
+    bare = os.path.join(REPO, "_prov_bare_tmp.py")
+    open(bare, "w").write("aspirational litter, no provenance\n")
+    try:
+        text = f"Wrote {stamped} and also changed code to satisfy {bare}."
+        block = artifact_precheck(text)
+        check("stamped untracked → self-authored, not litter",
+              "self-authored (origin header present)" in block)
+        check("bare untracked → flagged no-origin litter",
+              "no origin header" in block)
+        check("litter banner fires (a bare untracked file is present)",
+              "inherited litter" in block)
+        # A run where the ONLY untracked file is stamped → no litter banner.
+        clean = artifact_precheck(f"Delivered {stamped}.")
+        check("stamped-only run → no litter banner",
+              "inherited litter" not in clean
+              and "self-authored" in clean)
+    finally:
+        os.remove(stamped)
+        os.remove(bare)
+
+
 def test_file_provenance_record():
     print("file_provenance record shape:")
     p = file_provenance(os.path.join(REPO, "handler.py"))
@@ -121,6 +168,8 @@ def test_precheck_integration():
 if __name__ == "__main__":
     test_git_tracking()
     test_origin_header()
+    test_make_origin_header()
+    test_origin_header_tiebreaks_untracked()
     test_file_provenance_record()
     test_precheck_integration()
     print(f"\n{_passed} passed, {_failed} failed")

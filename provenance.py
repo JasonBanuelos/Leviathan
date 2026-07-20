@@ -34,7 +34,28 @@ import time
 ORIGIN_HEADER_RE = re.compile(
     r"Leviathan-Origin:\s*(?P<origin>[^\n\r]+)", re.IGNORECASE
 )
+ORIGIN_TOKEN = "Leviathan-Origin:"
 _GIT_TIMEOUT_S = 5
+
+
+def make_origin_header(task_id=None, goal=None, date=None,
+                       comment_prefix: str = "#") -> str:
+    """The canonical origin-stamp line (#24.4b). One definition so the writer
+    (a worker stamping a file it authors) and the checker (origin_header /
+    the reviewer pre-check) never drift. Survives copies and commits — git
+    tracking is the strong canon signal, but only WHILE the file is in the
+    tree; a header rides along when git cannot vouch (artifacts, copies).
+
+    ``comment_prefix`` adapts to the file's language ('#' for py/yaml/sh,
+    '//' for js/ts/c, '<!--' handled by the caller for html/md)."""
+    import datetime as _dt
+    parts = []
+    if task_id:
+        parts.append(str(task_id))
+    if goal:
+        parts.append(f"goal={goal}")
+    parts.append(date or _dt.date.today().isoformat())
+    return f"{comment_prefix} {ORIGIN_TOKEN} {' '.join(parts)}"
 
 
 def _run_git(args, cwd) -> tuple:

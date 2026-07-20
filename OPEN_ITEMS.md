@@ -226,13 +226,18 @@ parts, cheap→substantial:
    (the single highest-signal bit — mtime is rewritten wholesale by
    every deploy checkout) injected into the reviewer artifact pre-check
    and taught to the worker; an UNTRACKED-on-no-branch file cited as
-   canon is flagged as litter. **Remaining (the durable complement, NOT
-   shipped):** require + ENFORCE an origin header (task id, goal, date)
-   on every file the system authors — provenance.py detects the header
-   (`Leviathan-Origin:`) and surfaces it when present, but the writer
-   side (workers stamp it) and the hard gate ("no header → not citable
-   as canon" in the promotion/pre-check validator) are the deferred
-   bigger move. Carry as #24.4b.
+   canon is flagged as litter.
+   **4b — origin header, SHIPPED 2026-07-20.** `make_origin_header`
+   defines the canonical `Leviathan-Origin: <task> goal=<g> <date>`
+   stamp (one definition, writer + checker share it); worker.yaml tells
+   workers to stamp deliverable/artifact files they author (things read
+   later as authoritative but living OUTSIDE git); the reviewer pre-check
+   makes the header the tiebreaker among non-tracked files — untracked +
+   header = self-authored artifact (provenance intact, not litter),
+   untracked + no header = not citable as canon (the litter flag stands).
+   Deliberately NOT enforced at the promotion boundary: promotion is for
+   CODE, which git tracks once promoted, so git-tracking already vouches
+   there — the header is only for artifacts outside git.
 Also: the #23 cleanup should delete or quarantine the stray test files,
 not just preserve them — disk litter is future canon-impersonation.
 *(2026-07-19 log review; extends #23.)*
@@ -324,6 +329,22 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-07-20 — DONE: #24.4b origin-header stamping + enforcement (the
+  durable complement to #24.4). `provenance.make_origin_header` is the
+  one canonical stamp (`# Leviathan-Origin: <task> goal=<g> <date>`,
+  comment-prefix adapts by language) so the writer and checker never
+  drift; worker.yaml's CANON-VS-LITTER section now tells workers to
+  stamp deliverable/artifact files they author (read-later-as-canon
+  files living OUTSIDE git); the reviewer `artifact_precheck` makes the
+  header load-bearing — an untracked file WITH a header reads as a
+  self-authored artifact (provenance intact, litter banner suppressed),
+  an untracked file WITHOUT one is "not citable as canon" and the litter
+  flag stands ("no header → not citable" at the read side). Explicitly
+  NOT enforced at the promotion boundary: promotion is for code, which
+  git tracks once promoted (git already vouches), so origin headers are
+  only for out-of-git artifacts — enforcing them on staged code would
+  contradict the git-is-the-strong-signal design. test_provenance.py
+  29 (was 20); full suite green.
 - 2026-07-20 — DONE: #24 parts 3+4 — design-decision findability, the
   two buildable halves (part 1 canon-comments stays an ongoing practice;
   #24.4b origin-header enforcement deferred). **#24.4 provenance into

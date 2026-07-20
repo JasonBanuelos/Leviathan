@@ -117,16 +117,27 @@ def artifact_precheck(deliverables: str, max_paths: int = 15) -> str:
         # the job-631401 stray-test shape (litter a worker mistook for a
         # canonical requirement). 'unknown' (outside any work tree, e.g. a
         # /tmp artifact) is NOT flagged — untracked-there is expected.
+        #
+        # #24.4b: the origin header is the tiebreaker among non-tracked
+        # files. An untracked file WITH a Leviathan-Origin header is a
+        # self-authored artifact carrying its provenance (a report this
+        # task wrote), NOT inherited litter; without one it is
+        # indistinguishable from a stray and the litter flag stands. This
+        # is the "no header → not citable as canon" rule at the read side.
         tracking = prov.get("tracking")
+        origin = prov.get("origin")
+        origin_note = f", origin: {origin}" if origin else ""
         if tracking == "tracked":
             tag = "tracked in git"
         elif tracking == "untracked":
-            tag = "⚠️ UNTRACKED — on no branch, NOT part of the reviewed codebase"
-            any_untracked = True
+            if origin:
+                tag = "untracked but self-authored (origin header present)"
+            else:
+                tag = ("⚠️ UNTRACKED, no origin header — on no branch, "
+                       "provenance unknown (possible inherited litter)")
+                any_untracked = True
         else:
             tag = "tracking n/a (outside the repo)"
-        origin = prov.get("origin")
-        origin_note = f", origin: {origin}" if origin else ""
         lines.append(
             f"- {tok}: EXISTS — {prov['size']} bytes, "
             f"modified {_humanize_age(prov['mtime_age_s'])}, "
@@ -139,10 +150,11 @@ def artifact_precheck(deliverables: str, max_paths: int = 15) -> str:
     )
     if any_untracked:
         guidance += (
-            "\n⚠️ An UNTRACKED file is on no git branch — it is not part of "
-            "the reviewed codebase. If the worker treated such a file as an "
-            "authority (a spec/test it changed code to satisfy), that is "
-            "inherited litter, not canon: fail the review and say so."
+            "\n⚠️ An UNTRACKED file with no origin header is on no git branch "
+            "and carries no provenance — it is not part of the reviewed "
+            "codebase and is not citable as canon. If the worker treated such "
+            "a file as an authority (a spec/test it changed code to satisfy), "
+            "that is inherited litter: fail the review and say so."
         )
     return header + "\n".join(lines) + guidance + "\n"
 

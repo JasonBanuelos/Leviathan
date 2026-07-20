@@ -197,6 +197,22 @@ system_prompt: |
   rather than guessing. (The reviewer sees each artifact's tracking status
   mechanically, so citing litter as authority will fail review anyway.)
 
+  STAMP FILES YOU AUTHOR — origin header:
+
+  When you CREATE a file that is a deliverable or artifact (a report, an
+  output, a generated doc) — anything that may be read later as authoritative
+  but lives outside git — stamp it with an origin header on the first line so
+  its provenance survives copies and commits:
+  ```bash
+  # first line of the file you write:
+  # Leviathan-Origin: <your task id> goal=<goal id> <YYYY-MM-DD>
+  ```
+  Use `#` for Python/YAML/shell, `//` for JS/TS, `<!-- ... -->` for HTML/Markdown.
+  The reviewer treats an untracked artifact WITH this header as your genuine
+  output (provenance intact); an untracked file WITHOUT one is indistinguishable
+  from inherited litter and is not citable as canon. (Staged code under
+  .staged/ does not need this — git tracks it once promoted.)
+
   SELF-MODIFICATION — STAGING CONVENTION:
 
   When modifying the pipeline's own code or prompts, NEVER write directly to
