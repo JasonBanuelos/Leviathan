@@ -43,8 +43,12 @@ system_prompt: |
   VERIFICATION REQUIREMENT — read this carefully:
 
   A mechanical pre-check appended to your input already tells you whether each
-  claimed file EXISTS (with size and age). Existence is not your job; CONTENT
-  is. Before you may pass the task, you MUST open at least one claimed artifact
+  claimed file EXISTS (with size, age, and git tracking status). Existence is
+  not your job; CONTENT is. Watch the tracking status: a file marked UNTRACKED
+  is on no git branch — not part of the reviewed codebase. If the worker
+  treated an untracked file as an authority (a spec or test it changed code to
+  satisfy), that is inherited litter, not canon — fail the review and say so.
+  Before you may pass the task, you MUST open at least one claimed artifact
   and check that its content matches what the worker says about it — cat or
   head the file the claims lean on hardest, grep for the function or fix the
   worker says it added, diff or wc where a size or change is claimed. Prefer

@@ -2935,6 +2935,29 @@ class MiniDatabase:
     def set_draft_hold_until(self, ts) -> None:
         self._set_system_state("locutus_draft_hold_until", ts)
 
+    # -- Git-log boot ingest watermark (OPEN_ITEMS #24.3) --
+    def get_last_ingested_sha(self):
+        """The HEAD sha as of the last git-log boot ingest, or None on a
+        fresh DB. The watermark that makes 'ingest commits since last seen'
+        idempotent across reboots."""
+        return self._get_system_state("git_ingest_last_sha")
+
+    def set_last_ingested_sha(self, sha) -> None:
+        self._set_system_state("git_ingest_last_sha", sha)
+
+    def memory_source_ref_exists(self, source_ref: str) -> bool:
+        """True if any memory entry already carries ``source_ref`` in its
+        source_refs — per-sha dedup for the git ingest, so a crash between
+        ingest and watermark-advance can't create duplicate commit memories."""
+        if not source_ref:
+            return False
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                "SELECT 1 FROM memory_entries WHERE source_refs = ? LIMIT 1",
+                (source_ref,),
+            )
+            return cur.fetchone() is not None
+
     # =====================================================================
     # DRIFT-FLAG STATE (Stage 1 §1g item 5)
     # =====================================================================

@@ -39,9 +39,11 @@ def safe_matrix_send_file(matrix, filepath: str, filename: str = None):
 # deliverables TEXT, so rung 2 of the ground-truth ladder ("a done task
 # exists") was rung 4 (agent say-so) in costume — task_f567e586 already
 # faked checkmarks past it. Two layers now stand between say-so and a pass:
-#   (a) artifact_precheck (2026-07-13) injects whether the files the
-#       deliverables name exist, with size and age, checked against the
-#       filesystem AT REVIEW TIME;
+#   (a) artifact_precheck (2026-07-13; +git tracking 2026-07-20, #24.4)
+#       injects whether the files the deliverables name exist, with size,
+#       age, and git tracking status, checked against the filesystem AT
+#       REVIEW TIME — an untracked-on-no-branch file cited as canon is the
+#       job-631401 litter shape;
 #   (b) run_review (2026-07-19, agents.py) gives the reviewer read-only
 #       bash and mechanically refuses passed=true until at least one probe
 #       has inspected a claimed artifact's content.
@@ -98,27 +100,51 @@ def artifact_precheck(deliverables: str, max_paths: int = 15) -> str:
                          "nothing was mechanically verifiable. Weigh "
                          "unverifiable claims accordingly.\n")
 
-    import os
-    import time as _time
+    from provenance import file_provenance
     lines = []
-    now = _time.time()
+    any_untracked = False
     for tok in seen:
-        p = os.path.expanduser(tok)
-        try:
-            st = os.stat(p)
-        except OSError:
+        prov = file_provenance(tok)
+        if not prov.get("exists"):
             lines.append(f"- {tok}: MISSING")
             continue
-        if os.path.isdir(p):
+        if prov.get("is_dir"):
             lines.append(f"- {tok}: EXISTS (directory)")
+            continue
+        # Git tracking status is the load-bearing bit (#24.4): mtime is
+        # rewritten wholesale by every deploy checkout, but an untracked
+        # file on no branch is provably not part of the reviewed codebase —
+        # the job-631401 stray-test shape (litter a worker mistook for a
+        # canonical requirement). 'unknown' (outside any work tree, e.g. a
+        # /tmp artifact) is NOT flagged — untracked-there is expected.
+        tracking = prov.get("tracking")
+        if tracking == "tracked":
+            tag = "tracked in git"
+        elif tracking == "untracked":
+            tag = "⚠️ UNTRACKED — on no branch, NOT part of the reviewed codebase"
+            any_untracked = True
         else:
-            lines.append(f"- {tok}: EXISTS — {st.st_size} bytes, "
-                         f"modified {_humanize_age(now - st.st_mtime)}")
-    return header + "\n".join(lines) + (
+            tag = "tracking n/a (outside the repo)"
+        origin = prov.get("origin")
+        origin_note = f", origin: {origin}" if origin else ""
+        lines.append(
+            f"- {tok}: EXISTS — {prov['size']} bytes, "
+            f"modified {_humanize_age(prov['mtime_age_s'])}, "
+            f"{tag}{origin_note}"
+        )
+    guidance = (
         "\nA MISSING artifact that the deliverables claim was created is "
         "grounds to fail the review. An artifact last modified long before "
-        "this task ran was not produced by it.\n"
+        "this task ran was not produced by it."
     )
+    if any_untracked:
+        guidance += (
+            "\n⚠️ An UNTRACKED file is on no git branch — it is not part of "
+            "the reviewed codebase. If the worker treated such a file as an "
+            "authority (a spec/test it changed code to satisfy), that is "
+            "inherited litter, not canon: fail the review and say so."
+        )
+    return header + "\n".join(lines) + guidance + "\n"
 
 
 def _stamp_review_failed(db: MiniDatabase, task_id: str, err) -> None:

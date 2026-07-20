@@ -213,18 +213,27 @@ sed -i 's/^LEVIATHAN_DONE_GATE=.*/LEVIATHAN_DONE_GATE=enforce/' .env
 # (or delete the line — enforce is the default), then restart via steps 0–10.
 ```
 
-**⚠️ BRANCH for that restart (updated 2026-07-20):**
-deploy from `claude/grounding-deploy-restart-verify-t2863a` — it is
-`claude/grounding-deploy-restart-lfs9ot` **plus the #6/#17 build**
-(Locutus Phase 2 salience-as-code + draft read/rewrite tools: the
-altitude/dedup gate at the deliver() chokepoint — housekeeping refused
-with `⛔ [SALIENCE]` lines, near-duplicate sends collapsed into the
-living draft under a flush-hold, `read_pending_draft` /
-`rewrite_pending_draft` brainstormer tools; knob
+**⚠️ BRANCH for that restart (updated 2026-07-20, second update):**
+deploy from `claude/grounding-deploy-restart-verify-t2863a` — it carries
+**the #6/#17 build** (Locutus Phase 2 salience-as-code + draft
+read/rewrite tools: the altitude/dedup gate at the deliver() chokepoint
+— housekeeping refused with `⛔ [SALIENCE]` lines, near-duplicate sends
+collapsed into the living draft under a flush-hold, `read_pending_draft`
+/ `rewrite_pending_draft` brainstormer tools; knob
 `LEVIATHAN_SALIENCE_GATE` (enforce|warn|off) defaults to the
-`LEVIATHAN_DONE_GATE` value, so the enforce flip arms this gate too).
-lfs9ot in turn is
-`claude/grounding-part2-deploy-cont-q965x2` **plus the #2a build**
+`LEVIATHAN_DONE_GATE` value, so the enforce flip arms this gate too),
+**the #3 offsite backup leg** (backup_db.py mirrors to
+`LEVIATHAN_OFFSITE_REMOTE` via rclone when set — inert until the
+one-time `rclone config`; see RELAUNCH_RUNBOOK's optional step), and
+**the #24.3/#24.4 findability pair** (provenance.py: git tracking status
+in the reviewer artifact pre-check + worker canon-vs-litter guidance;
+git_ingest.py: boot-time ingest of commits-since-last-sha into memories,
+wired right after crash recovery — expect a `📥 [git_ingest]` line on
+boot; knob `LEVIATHAN_GIT_INGEST=off` disables, first boot on the live
+DB ingests the last 5 commits then watermarks). This branch is
+`claude/grounding-deploy-restart-lfs9ot` plus all of the above. lfs9ot
+in turn is `claude/grounding-part2-deploy-cont-q965x2` **plus the #2a
+build**
 (GROUNDING F2 shape (b): tool-using reviewer, `agents.run_review` at
 both call sites, reviewer.yaml v2.5, pass mechanically refused without
 a successful read-only probe — expect `[UNVERIFIED_PASS_REFUSED]` in

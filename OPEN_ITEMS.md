@@ -212,29 +212,27 @@ parts, cheap→substantial:
    keyword-matching, and enforcement invites "decided/rejected"
    word-sprinkling — keep the bar on substance where cheap (the
    file-path regex already is).
-3. **Fix the ingestion boundary** — backfill key design decisions as
-   pinned memories and/or make the spec docs retrievable. The genuine
-   memory-system session. The mechanical bridge likely already exists:
-   **the git log.** Boot-time ingest of commits since the last-seen
-   sha (messages + changed-file lists) into memories — the commit
+3. **Fix the ingestion boundary — SHIPPED 2026-07-20** (git_ingest.py;
+   see the done log). Boot-time ingest of commits since the last-seen
+   sha (subject + body + changed-file list) into memories — the commit
    messages ARE the dense design-decision channel from Jason+Claude
-   sessions, and a diff-driven boot digest implements "explore what's
-   new each reboot" as a sense instead of hoping the day's question
-   happens to route through what changed. (Jason's framing,
-   2026-07-19.)
-4. **Force file provenance-metadata into agent view** (Jason,
-   2026-07-19). The strays are confirmed committed on NO branch (all 19
-   checked) — so the single highest-signal bit is git tracking status,
-   not mtime: inject "UNTRACKED — on no branch" (`git status
-   --porcelain` / `git ls-files`) plus an mtime line whenever a file
-   enters worker/reviewer context; an agent shown that line doesn't
-   mistake litter for canon. mtime alone is the weaker signal (git
-   checkout rewrites it wholesale — after every deploy the whole tree
-   looks freshly modified), though the reviewer pre-check already uses
-   it well for freshness. The durable complement: require an origin
-   header (task id, goal, date) on every file the system authors —
-   survives copies and commits, enforceable in the pre-check/promotion
-   validator ("no header → not citable as canon").
+   sessions, now recall-answerable at the point of edit. Watermark in
+   system_state; per-sha dedup; first-boot window (default 5, 0 =
+   watermark-only); env knobs. The "backfill key decisions as pinned
+   memories / make spec docs retrievable" alternative is superseded by
+   this — the git log is the denser, self-maintaining channel.
+4. **Force file provenance-metadata into agent view — SHIPPED
+   2026-07-20** (provenance.py; see the done log). git tracking status
+   (the single highest-signal bit — mtime is rewritten wholesale by
+   every deploy checkout) injected into the reviewer artifact pre-check
+   and taught to the worker; an UNTRACKED-on-no-branch file cited as
+   canon is flagged as litter. **Remaining (the durable complement, NOT
+   shipped):** require + ENFORCE an origin header (task id, goal, date)
+   on every file the system authors — provenance.py detects the header
+   (`Leviathan-Origin:`) and surfaces it when present, but the writer
+   side (workers stamp it) and the hard gate ("no header → not citable
+   as canon" in the promotion/pre-check validator) are the deferred
+   bigger move. Carry as #24.4b.
 Also: the #23 cleanup should delete or quarantine the stray test files,
 not just preserve them — disk litter is future canon-impersonation.
 *(2026-07-19 log review; extends #23.)*
@@ -326,6 +324,41 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-07-20 — DONE: #24 parts 3+4 — design-decision findability, the
+  two buildable halves (part 1 canon-comments stays an ongoing practice;
+  #24.4b origin-header enforcement deferred). **#24.4 provenance into
+  agent view** (provenance.py): `git_tracking` classifies a path
+  tracked / untracked-in-repo (the 631401 litter shape) / unknown
+  (outside any work tree — a /tmp artifact, never flagged); the reviewer
+  `artifact_precheck` now tags each EXISTS line with tracking status and
+  raises a litter banner + fail-guidance when a claimed artifact is
+  untracked-on-no-branch; reviewer.yaml v2.5→ carries the "untracked =
+  not canon" instruction; worker.yaml gained a CANON-VS-LITTER section
+  (check `git ls-files --error-unmatch` before rewriting canonical code
+  to satisfy a file found on disk; tracked wins over untracked). git
+  tracking is the load-bearing bit BY DESIGN — mtime is rewritten
+  wholesale by every deploy checkout (kept as the weaker freshness
+  signal). `origin_header` detects a `Leviathan-Origin:` header and
+  surfaces it when present; the writer side + hard gate are #24.4b.
+  **#24.3 git-log boot ingest** (git_ingest.py, wired at run_cognitive
+  boot right after crash recovery): commits since the last-seen sha
+  (subject + trailer-stripped body + changed-file list) ingested as
+  memory_entries (category='fact' — the schema CHECK values; semantics
+  in tags 'git-commit,design-decision'), closing the boundary where
+  Jason+Claude design decisions (which land as commits, not chat) never
+  reached the consolidator. Watermark `git_ingest_last_sha` in
+  system_state makes it idempotent across reboots; per-sha source_ref
+  (`git:<sha12>`) dedups even across a crash between ingest and
+  watermark-advance; two-pass git parse (metadata / --name-only kept
+  separate — %b + --name-only in one call is ambiguous); first-boot
+  window (LEVIATHAN_GIT_INGEST_FIRSTBOOT default 5, 0 = watermark-only,
+  so a fresh DB doesn't dump full history); knobs
+  LEVIATHAN_GIT_INGEST(=off) / _MAX / _BODY / _FILES; degrades to a
+  logged no-op outside a work tree. New db accessors:
+  get/set_last_ingested_sha, memory_source_ref_exists. Verified against
+  a throwaway repo (hermetic) + this repo's live history.
+  test_provenance.py (20), test_git_ingest.py (22); full suite green
+  (37 files).
 - 2026-07-20 — DONE: #3 offsite backup leg (destination settled §53
   2026-07-03: Google Drive via rclone, `drive.file` scope). backup_db.py
   gained `offsite_sync` — when `LEVIATHAN_OFFSITE_REMOTE` is set, every

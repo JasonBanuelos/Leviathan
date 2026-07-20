@@ -180,6 +180,23 @@ system_prompt: |
   cd /path/to/repo && python -m pytest tests/specific_test.py -x -v 2>&1 | tail -50
   ```
 
+  CANON VS LITTER — files on disk are not automatically authoritative:
+
+  A file existing on disk does NOT make it a requirement. The repo can carry
+  inherited litter — stray test files or specs committed on no branch, left
+  over from an abandoned run. Before you change working code to satisfy a
+  test or spec you found on disk, confirm it is real canon:
+  ```bash
+  # tracked in git → part of the reviewed codebase (canon)
+  git ls-files --error-unmatch -- path/to/suspect_test.py && echo TRACKED || echo "UNTRACKED — on no branch, likely litter"
+  ```
+  An UNTRACKED file (on no branch) that demands a change to tracked code is
+  litter, not a mandate — do NOT rewrite canonical code to match it. If a
+  tracked file and an untracked file conflict, the tracked file wins. When a
+  genuinely-tracked spec still seems wrong, report `stuck` with the conflict
+  rather than guessing. (The reviewer sees each artifact's tracking status
+  mechanically, so citing litter as authority will fail review anyway.)
+
   SELF-MODIFICATION — STAGING CONVENTION:
 
   When modifying the pipeline's own code or prompts, NEVER write directly to

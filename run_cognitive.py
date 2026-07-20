@@ -459,6 +459,19 @@ def main():
     # --- Crash recovery ---
     db.reset_stale_active_tasks()
 
+    # --- Git-log boot ingest (OPEN_ITEMS #24.3) ---
+    # Design decisions land as commits (Jason+Claude sessions), which the
+    # consolidator never sees. Ingest commits since the last-seen sha into
+    # memories so "why is this the way it is?" is recall-answerable at the
+    # point of edit. Best-effort: a boot step must never take the pipeline
+    # down, so ingest_new_commits swallows its own errors.
+    try:
+        import git_ingest
+        git_ingest.ingest_new_commits(db)
+    except Exception as e:
+        print(f"⚠️  git-log boot ingest error (non-fatal): "
+              f"{type(e).__name__}: {e}")
+
     # --- Initialize agents ---
     try:
         from agents import AgentRunner, BrainstormerOutput, HandlerResult
