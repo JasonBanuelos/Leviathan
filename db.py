@@ -2945,6 +2945,69 @@ class MiniDatabase:
     def set_last_ingested_sha(self, sha) -> None:
         self._set_system_state("git_ingest_last_sha", sha)
 
+    # -- 3-day report digest getters (OPEN_ITEMS #7, Locutus Phase 3) --
+    def get_tasks_finished_since(self, since_iso: str) -> list[dict]:
+        """Tasks that reached a terminal status with updated_at >= since_iso,
+        newest first. Carries reviewer_verdict so the report can be honest
+        about which 'done' work actually passed review (the grounding
+        contract — say-so is not done)."""
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                """SELECT id, goal, goal_id, status, result_summary,
+                          reviewer_verdict, updated_at
+                   FROM tasks
+                   WHERE status IN ('done','failed','failed_resolved','stuck')
+                     AND updated_at >= ?
+                   ORDER BY updated_at DESC""",
+                (since_iso,),
+            )
+            return [dict(r) for r in cur.fetchall()]
+
+    def get_goals_touched_since(self, since_iso: str) -> list[dict]:
+        """Goals created or updated within the window, newest first — the
+        direction/plan surface of the report."""
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                """SELECT id, description, status, priority, kind,
+                          created_at, updated_at,
+                          (created_at >= ?) AS is_new
+                   FROM goals
+                   WHERE created_at >= ? OR updated_at >= ?
+                   ORDER BY updated_at DESC""",
+                (since_iso, since_iso, since_iso),
+            )
+            return [dict(r) for r in cur.fetchall()]
+
+    def get_git_ingest_memories_since(self, since_iso: str) -> list[dict]:
+        """Git-ingest design-decision memories (source_refs 'git:%') whose
+        commit timestamp falls in the window — the implementation-progress
+        channel (#24.3 feeds this)."""
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                """SELECT content, source_refs, source_timestamp
+                   FROM memory_entries
+                   WHERE source_refs LIKE 'git:%'
+                     AND status = 'active'
+                     AND source_timestamp >= ?
+                   ORDER BY source_timestamp DESC""",
+                (since_iso,),
+            )
+            return [dict(r) for r in cur.fetchall()]
+
+    def count_messages_since(self, since_iso: str) -> dict:
+        """{'jason': n, 'system': m} message counts in the window — a cheap
+        engagement signal for the report header."""
+        out = {"jason": 0, "system": 0}
+        with self._get_connection() as conn:
+            for row in conn.execute(
+                """SELECT sender, COUNT(*) AS c FROM messages
+                   WHERE created_at >= ? GROUP BY sender""",
+                (since_iso,),
+            ):
+                if row["sender"] in out:
+                    out[row["sender"]] = row["c"]
+        return out
+
     def memory_source_ref_exists(self, source_ref: str) -> bool:
         """True if any memory entry already carries ``source_ref`` in its
         source_refs — per-sha dedup for the git ingest, so a crash between

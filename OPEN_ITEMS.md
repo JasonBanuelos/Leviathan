@@ -115,13 +115,6 @@ orphaned goals + per-direction descendant counts and writes a Mermaid
 diagram of the DAG — the before/after instrument for (c). Flagship VITALS
 exhibit. *(§46; "first Opus item" per §54; diagnosis 2026-07-16.)*
 
-### 7 · 3-day report generator (Locutus Phase 3)
-First deliverable under the §57 relationship contract; doubles as the
-research-writeup pipeline. Consider hand-assembling report #1 first to
-set the format bar. *(§57 item 8. Priority-bumped by §58 addendum 2: it
-inverts the energy flow from Jason-initiates to Jason-reacts — the
-fatigue constraint's cheapest direction.)*
-
 ### 8 · First live deliberation as validation workload
 Reframed 2026-07-16 to the self-direction decision: "what should I be
 working on, and why?" — derived from the two confirmed directions,
@@ -329,6 +322,33 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-07-20 — DONE (mechanically; auto-cadence pending Jason's format
+  sign-off): #7 3-day report generator — Locutus Phase 3, first
+  deliverable under the §57 relationship contract. `report_digest.py`:
+  `gather_digest(db, days)` pulls the window's activity — deliberations
+  concluded, tasks finished WITH their reviewer verdicts (the grounding
+  honesty column: passed-review / failed-review / unreviewed, so a
+  say-so 'done' can't masquerade as verified), goals created/advanced,
+  implementation progress from the #24.3 git-ingest channel, Jason
+  engagement counts. `render_html` produces a self-contained,
+  theme-aware, ~15-min-read report (at-a-glance tiles + sectioned body,
+  HTML-escaped) stamped with its OWN `Leviathan-Origin` header
+  (dogfoods #24.4b — the report is a system-authored out-of-git
+  artifact); `render_summary` is the tight Matrix lead. `compose_narrative`
+  is the LLM seam: deterministic one-paragraph lead today (offline,
+  can't hallucinate), an injected Locutus composer adds prose ON TOP of
+  the ground-truth sections (never replacing them — grounded by
+  construction). Delivery: `maybe_send_report` idle-loop hook is
+  env-gated OFF (`LEVIATHAN_REPORT_AUTO`, interval `_INTERVAL_H`=72),
+  respects Locutus's door (no 2am reports) but bypasses the salience
+  gate (a scheduled supervisor report is a first-class deliverable, not
+  discretionary chatter); watermark `last_report_at`. CLI `python3
+  report_digest.py --days 3 --out report.html` hand-produces report #1
+  to set the format bar (the §57/#7 guidance) — arm the auto-cadence
+  only after Jason signs off the format. test_report_digest.py (36);
+  full suite green (38 files). Remaining: Jason reviews report #1 +
+  flips LEVIATHAN_REPORT_AUTO; wire the Locutus composer as the seam's
+  first real caller (Phase 3 continues); PDF variant if wanted.
 - 2026-07-20 — DONE: #24.4b origin-header stamping + enforcement (the
   durable complement to #24.4). `provenance.make_origin_header` is the
   one canonical stamp (`# Leviathan-Origin: <task> goal=<g> <date>`,

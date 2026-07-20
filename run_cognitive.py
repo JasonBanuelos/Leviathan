@@ -779,6 +779,17 @@ def main():
             except Exception as e:
                 print(f"⚠️  Locutus commit failed: {type(e).__name__}: {e}")
 
+            # 3-day progress report (OPEN_ITEMS #7, Locutus Phase 3). No-op
+            # unless LEVIATHAN_REPORT_AUTO=on and the interval has elapsed and
+            # the door is open — deploys inert until the format bar is set
+            # (hand-assemble report #1 via `python3 report_digest.py` first).
+            try:
+                import report_digest
+                report_digest.maybe_send_report(db, matrix)
+            except Exception as e:
+                print(f"⚠️  report cadence error (non-fatal): "
+                      f"{type(e).__name__}: {e}")
+
             if not agents_available:
                 time.sleep(IDLE_POLL_INTERVAL)
                 continue

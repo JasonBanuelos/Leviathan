@@ -340,5 +340,48 @@ unchanged; full offline suite green (34 files); end-to-end replay of the
 → overnight rewrite → single refined morning message) verified in-sandbox
 with real imports (pydantic/nio present this time).
 
-*(Phase 2 inbound voice, Phases 3–4 — report authoring, people-model +
-confidence — land here as they ship.)*
+### Phase 3, report authoring — the 3-day progress report ✅ (shipped 2026-07-20, branch `claude/grounding-deploy-restart-verify-t2863a`; OPEN_ITEMS #7)
+
+The §57 relationship contract's technical channel ("a report every ~3 days,
+digestible in ~15 minutes, with visuals and the polish of a professional
+reporting to a supervisor"), built as a deterministic spine with an LLM
+seam — so it works offline and can't hallucinate, and gets better prose
+when a composer is wired.
+
+**What landed (`report_digest.py`):**
+- `gather_digest(db, days)` — pure-read window digest: deliberations
+  concluded, tasks finished *with their reviewer verdicts* (the grounding
+  honesty column — passed / failed / unreviewed, so a say-so 'done' can't
+  pass as verified), goals created/advanced, implementation progress from
+  the #24.3 git-ingest channel, engagement counts. Each section degrades to
+  empty on a query error rather than taking the report down.
+- `render_html` — self-contained (inline CSS, no external assets),
+  theme-aware, HTML-escaped, at-a-glance tiles + sectioned body. Stamped
+  with its own `Leviathan-Origin` header (dogfoods #24.4b — a report is a
+  system-authored out-of-git artifact). `render_summary` is the Matrix lead.
+- `compose_narrative(digest, composer=None)` — the LLM seam. Deterministic
+  one-paragraph lead by default; an injected Locutus/brainstormer composer
+  adds prose ON TOP of the ground-truth sections, never replacing them
+  (the prompt bakes in "summarize only what the digest shows"), so the
+  report stays grounded as it gets more voice.
+- `maybe_send_report` — idle-loop cadence hook, **env-gated OFF**
+  (`LEVIATHAN_REPORT_AUTO`; interval `_INTERVAL_H` default 72). Respects
+  Locutus's door (never a 2am report) but bypasses the salience gate — a
+  scheduled supervisor report is a first-class deliverable, not the
+  discretionary chatter that gate polices. Watermark `last_report_at`.
+- CLI (`python3 report_digest.py --days 3 --out report.html`) hand-produces
+  report #1 to set the format bar before the auto-cadence is armed (the #7
+  guidance / warn-ramp discipline).
+
+**Deliberately deferred:** the auto-cadence flip waits on Jason signing off
+the format from report #1; wiring the Locutus composer as the seam's first
+real caller is Phase 3's continuation; a PDF variant if wanted. The inbound
+half of Phase 2 (`locutus_inbound`) remains unbuilt.
+
+**Verification:** `test_report_digest.py` 36/36 (digest windowing, verdict
+honesty mapping, HTML stamp/badges/escaping/empty-states, composer seam +
+crash fallback, cadence gate / due-logic / door-hold / watermark); full
+offline suite green (38 files); live imports clean.
+
+*(Phase 2 inbound voice, Phase 4 people-model + confidence — land here as
+they ship.)*

@@ -230,7 +230,15 @@ in the reviewer artifact pre-check + worker canon-vs-litter guidance;
 git_ingest.py: boot-time ingest of commits-since-last-sha into memories,
 wired right after crash recovery — expect a `📥 [git_ingest]` line on
 boot; knob `LEVIATHAN_GIT_INGEST=off` disables, first boot on the live
-DB ingests the last 5 commits then watermarks). This branch is
+DB ingests the last 5 commits then watermarks), **the #24.4b build**
+(origin-header stamping + citability enforcement in the reviewer
+pre-check — no new runtime behavior to watch; it strengthens the F2
+review path), and **the #7 report generator** (report_digest.py: the
+3-day progress report; the idle-loop cadence is env-gated OFF via
+`LEVIATHAN_REPORT_AUTO`, so it deploys INERT — hand-produce report #1
+with `python3 report_digest.py --days 3 --out report.html`, get Jason's
+format sign-off, THEN set `LEVIATHAN_REPORT_AUTO=on`; it respects quiet
+hours but not the salience gate). This branch is
 `claude/grounding-deploy-restart-lfs9ot` plus all of the above. lfs9ot
 in turn is `claude/grounding-part2-deploy-cont-q965x2` **plus the #2a
 build**
