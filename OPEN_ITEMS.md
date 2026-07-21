@@ -51,11 +51,66 @@ could not staff any of them (task dispatch lives in the project lane,
 which only wakes on a Jason message), paused everything, asked for Jason
 twice, and was never heard. Shipped 2026-07-16 as mitigation:
 needs_human now routes through Locutus, all other drops are loud +
-chronicled (`[STRUCTURAL_DROP]`). The remaining design decision is
-Jason's: give the structural lane a bounded dispatch verb, or a
-no-project project lane, or accept Jason-initiates as the contract (§58
-addendum 2 says the energy flow should invert the other way). *(Job
-627421 log review, 2026-07-16.)*
+chronicled (`[STRUCTURAL_DROP]`). The silent failure is fixed; the
+structural gap is a design decision. *(Job 627421 log review, 2026-07-16.)*
+
+**Design direction (Jason + Claude, 2026-07-20).** The verb is concrete —
+it automates a step currently done by hand. The self-direction
+deliberation (#8) already ran, concluded "build failure-memory Part 1
+first," and named the chain `goal_d7dec3bd → goal_11bdd6e5 →
+goal_dc072e53`; then the system *paused*, and DEPLOY_NEXT §11 has **Jason**
+unpause `goal_dc072e53` to make it the active project. That manual
+"unpause the goal the deliberation chose" step IS the missing verb:
+**`activate_project(goal_id)`** — a structural/idle-lane terminal mode
+that promotes a chosen goal to *the* active project (so
+`get_active_root_task()` returns it) and dispatches its first ready leaf
+task. Today the lane can create and decompose goals but has no action
+that flips one from planned to running, so its `worker_prompt`/`new_project`
+get dropped.
+
+Jason's sharpening: when idle, the lane should be thinking about *what to
+work on* AND *when it needs a decision* — and those are two outputs of
+ONE reasoning step, both of which the idle lane should own:
+- **"I can ground this myself" → `activate_project`** (the dispatch verb):
+  pick the grounded highest-value goal and start it.
+- **"This is a direction/priority call only Jason can make" → `surface`**
+  (via Locutus): escalate instead of guessing.
+That fork is the §57 salience bar applied to *what to work on* instead of
+*what to say*. Today the idle lane has only the second actuator; the verb
+adds the first, and the two together are what "self-direct when idle"
+cashes out to. #8's deliberation is the reasoning that feeds the fork;
+`activate_project` is its missing actuator (a concluded self-direction
+deliberation currently produces a report and nothing starts).
+
+The verb is easy; the **bounds** are the design (they're why an idle lane
+that can start its own work isn't already built — runaway lives here: the
+§55 re-strategize churn could spawn duplicate projects, the #24 echo
+chamber could self-convince off same-night memories). It must carry: (a)
+**one active project at a time** — activate only when nothing runs, never
+fan out (the single-active invariant); (b) **grounded target only** — a
+destination with a real `done_condition` (creation-gate) and a non-thin
+decomposition (#24.2 F4 gate), i.e. the verb rides on top of the enforce
+rails, not around them; (c) **paced** — one activation per N minutes (the
+deliberation 900s gate / restrategize damper); (d) **deliberation-gated** —
+activation flows from a *concluded* self-direction deliberation (adversarial
+phase run), not a snap structural cycle. This is compatible with §58
+addendum 2's "energy should flow toward reacting to Jason, not
+initiating": a bounded self-dispatch doesn't message him more — it stops
+the lane sitting dead (or fake-completing goals to silence flags, which is
+what 627421 actually did) when it's idle with grounded work queued.
+
+Sequencing: get the enforce boot live first — Jason doing the §11 manual
+`activate` for `goal_dc072e53` IS the human-in-the-loop version of the
+verb, and watching how often the idle lane reaches a confident grounded
+choice vs. a genuine Jason-question is the evidence that sets the pacing
+and deliberation-gate strictness. Then spec `activate_project` against
+that. Heavy overlap with #26 (the DAG review — single-active-project
+starvation of the idle lane is on its findings list); likely one session.
+*(Superseded the earlier three-option framing — bounded dispatch verb,
+no-project lane, or Jason-initiates — with the verb + two-actuator design;
+the "no-project project lane" option collapses into activate_project, and
+"Jason-initiates" becomes the escalate branch rather than the whole
+contract.)*
 
 ### 4 · Retrieval global_fallback — a three-layer fix
 `diagnose_retrieval.py` (read-only) run against the live DB 2026-07-16
