@@ -3,6 +3,17 @@
 *For a Claude Code session beginning Stage 1 work*
 *Prepared by Claude (Cowork mode) for Jason, 2026-04-17*
 
+> **Note added 2026-08-12 (see §59):** this document is now the project's
+> **historical record**, §§1–59, closed as the primary orientation doc.
+> If you are new — human or Claude session — start with **`README.md`**
+> (what Leviathan is + the documentation map) and **`OPEN_ITEMS.md`**
+> (the live queue). Do NOT read this file end-to-end and do NOT treat
+> late sections as current state: per-session history since 2026-07-10
+> lives in the OPEN_ITEMS done-log, the spec progress logs, and the
+> commit messages. Read only the specific §§ your work cross-references.
+> The paragraph below ("authoritative guide") describes this document's
+> original 2026-04 role and is superseded for orientation purposes.
+
 This document is the authoritative guide for Stage 1 implementation. It is self-contained: you do not need to read the original Stage 1 Handoff document to begin work, though it exists on disk as `Leviathan_v2.3_Stage1_Handoff.docx` if you want the full audit methodology or Stage 0 details. Where this document and the original disagree, **this document wins** — it incorporates design decisions made after the original was written.
 
 Companion artifacts on disk:
@@ -8351,3 +8362,74 @@ Audit's one-line synthesis: **the goal tier is now well-gated; the task
 tier and the memory tier still largely run on say-so.** Predicted next
 incidents, in order: an F3 silence incident; an F2/F6 task-tier phantom
 that the done-gate then blesses; F5/F10 memory-corruption creep.
+
+
+---
+
+## 59. 2026-07-13 → 2026-08-12 — the enforce ramp built out; this journal closes as the primary record
+
+*(Written 2026-08-12. Pointer-grade by design — the full detail for
+everything below already exists twice, in the OPEN_ITEMS done-log and in
+the commit messages, and a third copy would only drift. Jason + Claude
+decided the documentation split recorded at the end of this section.)*
+
+**The arc, compressed.** After §58's registry, five build sessions and
+two deploy attempts turned the warn-ramp into a full enforce package:
+
+- **07-13** — watchdog false-restart fix, Matrix credential move-out +
+  encryption-store fix, F3's message-swallowing closed, structural
+  mark_goal_done routed, `retire_task.py` born.
+- **07-14 → 07-16** — GROUNDING Part 2 direction handling (drift lanes
+  split by kind); the audit batch completed (F4/F5/F7/F9/F10);
+  consolidation goal-tagging + lineage-first retrieval (the
+  global_fallback diagnosis, OPEN_ITEMS #4a/b); structural terminal
+  drops made loud (job 627421's 18.5h of silently dropped staffing —
+  now item #19); ENGINEERING_PRACTICE written and CI adopted. First
+  deploy attempt caught two live bugs (retire_task terminal-root no-op,
+  DB-path default) — the sheet absorbed both.
+- **07-17** — #20 kind-reclassification built as spec'd (single writer,
+  append-only transitions); #21 watchdog idle false-positive fixed. The
+  #8 self-direction deliberation ran live and CONCLUDED
+  (delib_480f5c1b: failure-memory Part 1 next, the goal chain named) —
+  but its report delivery starved behind a busy project, the lesson
+  that became GOAL_DAG_REVIEW's D2.
+- **07-19** — the reviewer got read-only bash + a mechanical probe floor
+  (#2a: an unverified pass is refused); F4 got teeth for code-domain
+  decompositions (#24.2); the 631401 log review diagnosed the
+  aspirational-test incident into the findability program (#24) and
+  spawned #23/#25/#26.
+- **07-20** — the seven-item session: salience-as-code + the editable
+  living draft (#6/#17), the offsite backup leg (#3), git-log boot
+  ingest (#24.3 — commit messages became a memory channel), file
+  provenance + origin headers (#24.4/4b), the 3-day report generator
+  (#7), DEPLOY_NEXT reconciled to the enforce flip, #19's
+  `activate_project` design settled as verb + two-actuator idle lane.
+- **08-12** — the Locutus composer wired into the report seam (#7
+  continuation; report #1 can now be produced with real prose via
+  `--compose`), and the #26 DAG design review written
+  (`GOAL_DAG_REVIEW.md`, D1–D8).
+
+**State at close:** all of the above sits on the deploy branch, suite
+green (39 test files), CI green. The enforce flip + redeploy is
+Jason-on-ARC via DEPLOY_NEXT — it had not happened as of this writing.
+The queue and its done-log carry everything current.
+
+**The documentation split (the reason this section is last).** This
+document was conceived as the project's orientation brief and drifted
+into a journal — two jobs with opposite maintenance disciplines (an
+explainer must be edited in place and current; a journal must be
+append-only and never rewritten). The same conflict already produced
+OPEN_ITEMS once, for the queue. As of today the split is complete:
+
+- **`README.md`** (new) is the orientation document — edited in place,
+  touched only when the architecture changes.
+- **`OPEN_ITEMS.md`** stays the queue; its done-log, the spec progress
+  logs, and the **commit messages** are the per-session record. #24.3
+  made commits load-bearing (ingested into the system's memory at every
+  boot), and ENGINEERING_PRACTICE §7 now holds the formatting bar that
+  keeps them as readable as this journal was.
+- **This file is the historical record, §§1–59, and closes here as the
+  primary record.** Nothing further is owed to it. It remains
+  append-only and can be reopened by simply appending — but the default
+  for future work is: decisions in commits, state in the queue,
+  design in the specs.

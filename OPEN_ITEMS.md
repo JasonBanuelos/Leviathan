@@ -399,6 +399,23 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-08-12 — DONE (unnumbered; the journal open question from the
+  07-20 handoff, decided Jason + Claude this session): the documentation
+  role split. The briefing journal was two documents fighting one
+  discipline — orientation (must be edited in place) and history (must
+  be append-only); the same seam that produced this file. Resolved:
+  **README.md** created as the edited-in-place orientation doc
+  (architecture-change-only maintenance; includes the doc map and the
+  new-session contract incl. sandbox setup); journal **§59** written —
+  pointer-grade 07-13→08-12 arc + formal close as the primary record
+  (append-only stands, reopenable by appending, nothing further owed);
+  dated banner at the journal's top redirects newcomers to README +
+  OPEN_ITEMS; **ENGINEERING_PRACTICE §7** added — commit messages are
+  journal entries (72-col hard wrap is the mobile fix; subject keys on
+  queue/spec IDs; what→decided→verification order; the "could this
+  stand as the only record?" test), since #24.3 already made commits
+  the boot-ingested memory channel and per-session history was being
+  written twice without the journal.
 - 2026-08-12 — DONE: #7 continuation — the Locutus composer wired as the
   compose_narrative seam's first real caller (Locutus Phase 3 continues;
   the "wire the composer" remainder of the 2026-07-20 #7 entry).

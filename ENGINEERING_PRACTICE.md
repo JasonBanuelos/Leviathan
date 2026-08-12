@@ -133,3 +133,32 @@ VITALS is its own observability; the §11 "surface rather than guess"
 rule is its own code-review culture. The methodology isn't overhead on
 the research — at this project's altitude, the methodology *is* the
 research, applied to a mind instead of a codebase.
+
+## 7. Commit messages are journal entries (added 2026-08-12)
+
+When the briefing journal closed as the primary record (§59), the
+commit message became — for most sessions — the *only* narrative record
+of what happened and why. It also gained a second reader: the boot
+ingester (#24.3) writes every commit message into the system's memory,
+where recall serves it to future cycles at the point of edit. Two
+audiences, then: a model answering "why is the code like this?", and
+Jason reading git history on a phone. Both are served by the same
+format floor:
+
+- **Subject ≤ 72 chars**, leading with the queue/spec reference
+  (`#7 continuation: …`, `GROUNDING_AUDIT F9: …`) so the done-log,
+  the commit log, and recall all key on the same IDs.
+- **Body hard-wrapped at 72 columns.** This is the entire mobile fix:
+  unwrapped paragraphs render as horizontal-scroll walls in every git
+  client; wrapped text reads like prose everywhere. Short paragraphs,
+  blank line between — one idea per paragraph, journal cadence.
+- **What shipped → why / what was decided → verification**, in that
+  order. The *decided* part carries the §5 principle at commit
+  altitude: name the rejected alternative and the reason ("sync not
+  copy — one retention policy; unbounded growth was the rejected
+  alternative"), because that sentence is exactly what recall must
+  surface to stop a future editor "fixing" the deviation.
+- **Trailers last** (Co-Authored-By etc.); the ingester strips them.
+
+The test before pushing: *could this message stand as the only record
+of the session?* Since §59, it usually is.
