@@ -276,9 +276,11 @@ pre-check — no new runtime behavior to watch; it strengthens the F2
 review path), and **the #7 report generator** (report_digest.py: the
 3-day progress report; the idle-loop cadence is env-gated OFF via
 `LEVIATHAN_REPORT_AUTO`, so it deploys INERT — hand-produce report #1
-with `python3 report_digest.py --days 3 --out report.html`, get Jason's
-format sign-off, THEN set `LEVIATHAN_REPORT_AUTO=on`; it respects quiet
-hours but not the salience gate). This branch is
+with `python3 report_digest.py --days 3 --out report.html --compose`
+(`--compose` gets the Locutus-written lead, added 2026-08-12; on any API
+fault it degrades to the deterministic lead, so the flag is always safe),
+get Jason's format sign-off, THEN set `LEVIATHAN_REPORT_AUTO=on`; it
+respects quiet hours but not the salience gate). This branch is
 `claude/grounding-deploy-restart-lfs9ot` plus all of the above. lfs9ot
 in turn is `claude/grounding-part2-deploy-cont-q965x2` **plus the #2a
 build**

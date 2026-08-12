@@ -22,12 +22,15 @@ Two deliberate design choices, both from the queue guidance:
   a scheduled supervisor report is neither discretionary nor a near-
   duplicate. The 3-day cadence IS its timing governor.
 
-The composition is deterministic today (honest, well-structured, no model
-call — works offline and can't hallucinate). The LLM seam is
-`compose_narrative`: when a Locutus/brainstormer composer is wired, it adds
-a narrative framing ON TOP of the deterministic digest, never replacing the
-ground-truth sections. That keeps the report grounded even as it gets
-better prose — the same "gates beat vibes" stance as the rest of the system.
+The composition spine is deterministic (honest, well-structured, works
+offline and can't hallucinate). The LLM seam is `compose_narrative`: an
+injected composer adds a narrative framing ON TOP of the deterministic
+digest, never replacing the ground-truth sections. That keeps the report
+grounded even as it gets better prose — the same "gates beat vibes" stance
+as the rest of the system. The seam's real caller is
+`locutus.make_report_composer()` (wired at the idle-loop cadence hook and
+behind the CLI `--compose` flag); with no composer, or on any composer
+fault, the deterministic one-paragraph lead stands.
 """
 
 import os
@@ -317,12 +320,27 @@ def compose_narrative(digest: dict, composer=None) -> str:
         return deterministic
     try:
         prompt = _narrative_prompt(digest)
-        out = composer(prompt)
-        return (out or "").strip() or deterministic
+        out = (composer(prompt) or "").strip()
+        return _cap_narrative(out) if out else deterministic
     except Exception as e:
         print(f"⚠️  [report] narrative composer failed, using deterministic: "
               f"{type(e).__name__}: {e}")
         return deterministic
+
+
+def _cap_narrative(text: str) -> str:
+    """Chokepoint cap on ANY injected composer's output: the narrative is a
+    lead, not the report — a runaway essay must not dwarf the ground-truth
+    sections it frames. Cuts at the last paragraph boundary under the cap
+    when a usable one exists, else hard-truncates with an ellipsis."""
+    cap = int(os.environ.get("LEVIATHAN_REPORT_NARRATIVE_CAP", "2400"))
+    if len(text) <= cap:
+        return text
+    cut = text[:cap]
+    boundary = cut.rfind("\n\n")
+    if boundary > cap // 3:
+        return cut[:boundary].strip()
+    return cut.rstrip() + " …"
 
 
 def _narrative_prompt(digest: dict) -> str:
@@ -444,11 +462,21 @@ def main() -> int:
                     help="HTML output path (default report.html)")
     ap.add_argument("--markdown", action="store_true",
                     help="also print the text summary to stdout")
+    ap.add_argument("--compose", action="store_true",
+                    help="compose the narrative lead with the Locutus model "
+                         "call (needs MINI_VT_API_KEY; any failure falls "
+                         "back to the deterministic lead)")
     args = ap.parse_args()
+
+    composer = None
+    if args.compose:
+        import locutus
+        composer = locutus.make_report_composer()
 
     db = MiniDatabase(args.db)
     digest = gather_digest(db, days=args.days)
-    html = render_html(digest, narrative=compose_narrative(digest))
+    html = render_html(digest,
+                       narrative=compose_narrative(digest, composer=composer))
     with open(args.out, "w") as f:
         f.write(html)
     print(f"wrote {args.out} — {digest['counts']}")

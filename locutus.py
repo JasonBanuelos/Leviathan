@@ -620,3 +620,99 @@ def make_draft_tools(db):
         "read_pending_draft": read_pending_draft,
         "rewrite_pending_draft": rewrite_pending_draft,
     }
+
+
+# ── Report narrative composer (LOCUTUS_SPEC §4.7 — Phase 3 continuation) ────
+# The first real caller of report_digest.compose_narrative's LLM seam: a
+# single plain-text model call that writes the report's opening summary at
+# Jason's altitude, over the deterministic digest. Report *authoring* is
+# front-of-house work, so the composer lives here rather than in agents.py —
+# but it deliberately reuses the shared plumbing (API client, per-role model
+# resolution, the global rate limiter) instead of growing its own.
+
+_REPORT_COMPOSER_SYSTEM = (
+    "You are Locutus, the front-of-house voice of Jason's autonomous system, "
+    "writing the opening summary of a periodic progress report to him. Plain "
+    "prose at supervisor altitude: outcomes, decisions made, and anything he "
+    "should weigh in on — never internal mechanics (reactivations, drift "
+    "flags, decomposition or status chatter). Ground every claim in the "
+    "digest you are given; invent nothing it does not contain. Output the "
+    "summary text only: no markdown headers, no code fences, no JSON, no "
+    "preamble."
+)
+
+# A model that wraps its answer in a markdown fence anyway gets unwrapped
+# rather than rejected — the fence is formatting noise, not a content fault.
+_FENCE_RE = re.compile(r"^```[A-Za-z0-9_-]*[ \t]*\n(.*?)\n?```$", re.DOTALL)
+
+
+def _strip_code_fences(text: str) -> str:
+    m = _FENCE_RE.match(text.strip())
+    return m.group(1).strip() if m else text.strip()
+
+
+def make_report_composer(client=None, model=None):
+    """Composer callable for ``report_digest.compose_narrative`` — pure text
+    in, text out; no db, no matrix.
+
+    Construction is side-effect-free (no client build, no env reads), so
+    call sites pass ``composer=make_report_composer()`` unconditionally: the
+    API client is created lazily on first use and cached, and any failure —
+    missing MINI_VT_API_KEY, network, empty response — surfaces to
+    ``compose_narrative``, whose contract already maps exceptions and empty
+    strings to the deterministic lead. The report can therefore never be
+    lost to a composer fault, only get plainer.
+
+    The composed prose is checked against the same §57 altitude classifier
+    deliver() uses: ≥2 housekeeping-marker categories and the narrative is
+    discarded (return "" → deterministic lead), because a supervisor
+    report's summary reeking of internal mechanics is the exact §57 shape
+    even when the report itself is a first-class deliverable. Markers only,
+    no obligated/active-conversation bypass BY DESIGN — those are
+    delivery-time decisions about whether something may *send*; this is a
+    composition-time style check, and discarding the prose loses nothing
+    (the ground-truth sections carry every fact).
+    """
+    state = {"client": client}
+
+    def composer(prompt: str) -> str:
+        # Lazy imports: locutus stays importable without pydantic/openai
+        # (the module's layering note), and no cycle either way — agents
+        # never imports locutus.
+        from agents import get_api_client, get_model_name
+        from rate_limiter import get_rate_limiter
+
+        if state["client"] is None:
+            state["client"] = get_api_client()
+        mdl = model or get_model_name("locutus")
+        # Same global limiter as every role — a report compose is one more
+        # call against ARC's concurrency/burst ceiling, not a side door.
+        with get_rate_limiter().request_slot(label="locutus_report"):
+            resp = state["client"].chat.completions.create(
+                model=mdl,
+                messages=[
+                    {"role": "system", "content": _REPORT_COMPOSER_SYSTEM},
+                    {"role": "user", "content": prompt},
+                ],
+                # Short grounded prose over an already-deterministic digest
+                # is the non-thinking shape (role default in agents.py);
+                # Moonshot recommends ~0.6 for instant/non-thinking runs.
+                temperature=0.6,
+                max_tokens=int(os.environ.get(
+                    "LOCUTUS_COMPOSER_MAX_TOKENS", "800")),
+            )
+        text = _strip_code_fences(
+            (resp.choices[0].message.content or "").strip())
+        if not text:
+            return ""
+        markers = _housekeeping_markers(text)
+        if len(markers) >= 2:
+            print(f"[SALIENCE] composed report narrative read as "
+                  f"housekeeping (matched: {', '.join(markers)}) — "
+                  f"discarded, deterministic lead stands")
+            return ""
+        print(f"🖋️  [locutus] report narrative composed "
+              f"({len(text)} chars, model={mdl})")
+        return text
+
+    return composer

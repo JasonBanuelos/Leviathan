@@ -783,9 +783,13 @@ def main():
             # unless LEVIATHAN_REPORT_AUTO=on and the interval has elapsed and
             # the door is open — deploys inert until the format bar is set
             # (hand-assemble report #1 via `python3 report_digest.py` first).
+            # The narrative lead is composed by Locutus when a report actually
+            # sends (composer construction is side-effect-free and the call is
+            # lazy; any composer fault degrades to the deterministic lead).
             try:
                 import report_digest
-                report_digest.maybe_send_report(db, matrix)
+                report_digest.maybe_send_report(
+                    db, matrix, composer=locutus.make_report_composer())
             except Exception as e:
                 print(f"⚠️  report cadence error (non-fatal): "
                       f"{type(e).__name__}: {e}")

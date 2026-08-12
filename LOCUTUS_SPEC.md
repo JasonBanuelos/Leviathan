@@ -383,5 +383,47 @@ honesty mapping, HTML stamp/badges/escaping/empty-states, composer seam +
 crash fallback, cadence gate / due-logic / door-hold / watermark); full
 offline suite green (38 files); live imports clean.
 
+### Phase 3 continuation — the composer wired ✅ (shipped 2026-08-12, branch `claude/grounding-deploy-spec-review-qdndo1`)
+
+`compose_narrative`'s LLM seam has its first real caller:
+**`locutus.make_report_composer()`** — a single plain-text model call that
+writes the report's opening summary over the deterministic digest. Lives in
+locutus (report authoring is front-of-house work, §4.7) but reuses the
+shared plumbing: `agents.get_api_client`, per-role model resolution
+(`get_model_name("locutus")` → new role default `Kimi-K2.6-non-thinking`,
+override `MINI_VT_MODEL_LOCUTUS` — prose shaping over an already-
+deterministic digest is the classifier's shape, not the brainstormer's),
+and the global rate limiter (`request_slot(label="locutus_report")` — a
+compose is one more call against ARC's ceiling, not a side door).
+
+**Grounding properties, all mechanical:**
+- Construction is side-effect-free; the client is built lazily on first
+  use and cached. Any fault — missing key, network, empty completion —
+  lands in `compose_narrative`'s existing exception/empty fallback, so a
+  composer failure can never lose a report, only make it plainer.
+- The composed prose passes the same §57 altitude classifier `deliver()`
+  uses: ≥2 housekeeping-marker categories → the narrative is discarded
+  (deterministic lead stands). Markers only, no obligated/active-
+  conversation bypass BY DESIGN — those are delivery-time decisions; this
+  is composition-time style enforcement, and discarding prose loses no
+  facts (the ground-truth sections carry everything).
+- A markdown-fenced answer is unwrapped, not rejected; `max_tokens` 800
+  (`LOCUTUS_COMPOSER_MAX_TOKENS`), temperature 0.6 (non-thinking rec).
+- New chokepoint cap in `compose_narrative` on ANY composer's output
+  (`LEVIATHAN_REPORT_NARRATIVE_CAP`, 2400 chars, paragraph-boundary cut):
+  the narrative is a lead, not the report.
+
+**Wired at both call sites:** the idle-loop cadence hook
+(`maybe_send_report(db, matrix, composer=locutus.make_report_composer())`)
+and the CLI (`python3 report_digest.py --days 3 --out report.html
+--compose`) — so report #1 can be hand-produced with real prose while the
+auto-cadence stays env-gated OFF awaiting Jason's format sign-off.
+
+**Verification:** `test_report_composer.py` 36/36 (call shape, model
+resolution, fence stripping, altitude self-censor, fallback contract, lazy
+client + caching, limiter slot, narrative cap, wiring greps); full offline
+suite green (39 files). Still deferred: the auto-cadence flip (Jason),
+PDF variant if wanted, Phase 2 inbound voice.
+
 *(Phase 2 inbound voice, Phase 4 people-model + confidence — land here as
 they ship.)*

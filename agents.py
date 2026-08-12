@@ -98,6 +98,11 @@ def get_api_client() -> OpenAI:
 _ROLE_MODEL_DEFAULTS = {
     "brainstormer": "Kimi-K2.6-thinking-high",
     "classifier": "Kimi-K2.6-non-thinking",
+    # The report-narrative composer (locutus.make_report_composer) writes
+    # two short grounded paragraphs over an already-deterministic digest —
+    # prose shaping, not deliberation — so it runs non-thinking like the
+    # classifier. Override via MINI_VT_MODEL_LOCUTUS.
+    "locutus": "Kimi-K2.6-non-thinking",
 }
 
 

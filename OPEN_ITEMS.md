@@ -377,6 +377,29 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-08-12 — DONE: #7 continuation — the Locutus composer wired as the
+  compose_narrative seam's first real caller (Locutus Phase 3 continues;
+  the "wire the composer" remainder of the 2026-07-20 #7 entry).
+  `locutus.make_report_composer()`: one plain-text model call writing the
+  report's opening summary over the deterministic digest — lives in
+  locutus (§4.7, report authoring is front-of-house) but reuses shared
+  plumbing (get_api_client; get_model_name("locutus") → new role default
+  Kimi-K2.6-non-thinking, override MINI_VT_MODEL_LOCUTUS; the global
+  rate limiter, label locutus_report). Mechanically grounded:
+  construction is side-effect-free with lazy cached client, every fault
+  lands in compose_narrative's existing exception/empty→deterministic
+  fallback (a composer failure can never lose a report, only make it
+  plainer); the composed prose passes the same §57 altitude classifier
+  deliver() uses (≥2 housekeeping categories → discarded, deterministic
+  lead stands — markers only, no delivery-time bypasses, since this is
+  composition-time style enforcement and no facts are lost); fenced
+  answers unwrapped; new chokepoint cap on ANY composer's narrative
+  (LEVIATHAN_REPORT_NARRATIVE_CAP, 2400, paragraph-boundary cut). Wired
+  at the idle-loop cadence call AND the CLI (`--compose`), so report #1
+  can be hand-produced with real prose; auto-cadence stays env-gated OFF
+  pending Jason's format sign-off (unchanged). test_report_composer.py
+  36/36; full offline suite green (39 files). Remaining from #7: Jason
+  reviews report #1 → flips LEVIATHAN_REPORT_AUTO; PDF variant if wanted.
 - 2026-07-20 — DONE (mechanically; auto-cadence pending Jason's format
   sign-off): #7 3-day report generator — Locutus Phase 3, first
   deliverable under the §57 relationship contract. `report_digest.py`:
