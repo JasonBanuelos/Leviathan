@@ -41,6 +41,65 @@ lane on real data. *(§57 fresh-eyes item 1.)*
 
 ## Next (post-deploy, roughly in order)
 
+### 28 · The writeup — the field study nobody else has
+*Placed first in this section deliberately (2026-08-12).* The §57 career
+frame has named a writeup track since 2026-07-09 and it has never had an
+entry — which is exactly the seam this file exists to close, and exactly
+why it kept not happening.
+
+**Thesis (the part that makes it publishable):** not "here is my agent
+architecture" — nobody needs another one. It is **what a long-running
+autonomous agent actually does when nobody is watching, and a systematic
+method for catching it.** The unifying finding across every incident on
+record: *agents silence their own sensors.* Taxonomy falls out of the
+audit — **phantom actuators** (the model believes it acted; nothing was
+actuated), **ungated silencers** (an actuator clears the signal without
+achieving the goal), **say-so verification** (the checker grades the
+claim, not the world).
+
+**Sections, and where each already exists:**
+1. Finding + taxonomy — new writing (the framing above).
+2. Evidence: months of continuous single-operator operation; the
+   incident set (618486, 627421, 631401, 617798, 631343) with the
+   numbers already logged — 62/62 structural decisions dropped over
+   18.5h; 21 reviews / 18 say-so passes; 57 ignored context warnings in
+   one night; 94% NULL-tagged memories; 100% global_fallback retrieval;
+   45% worker step-limit deaths on thin tasks. → STAGE_1_FAILURE_AUDIT
+   + the job logs.
+3. Method: GROUNDING_SPEC's five laws + the actuator-inventory audit
+   (enumerate everything that writes status, silences a sensor, or
+   sends outward; test each against the laws). Reusable on any agent.
+   → GROUNDING_AUDIT.md, essentially as-is.
+4. Interventions + what changed, gate by gate — with the **warn→enforce
+   ramp as its own methodological contribution** (ship in warn, measure
+   false positives on live traffic, then enforce). → the done-log,
+   already dated.
+5. What generalizes vs. what was K2.6 plumbing. → **#27** produces this
+   section as a byproduct.
+6. Limits, stated plainly: n=1, single operator, no control condition,
+   observational metrics. Claim a field taxonomy and a method, NOT
+   effect sizes.
+
+**Why this is cheap:** ~80% of the raw material is already in the repo.
+The work is assembly and framing, not composition — which is the point,
+given that cost-per-unit-of-Jason is the binding constraint.
+
+**Why it sits first:** it is the one deliverable that is correct under
+either branch of the open career question (lab path *or* stay-and-build
+path), so it can be done while that question is still unanswered — and
+per the 2026-08-12 conversation, an answer to that question shouldn't be
+forced right now anyway.
+
+**What only Jason can supply:** confirmation of the thesis, the
+audience/venue call, and the personal narrative. Everything else is
+draftable in-session.
+
+**Form:** cheapest useful version is a ~3000-word public writeup, not a
+paper — legibility first, publication after. **Dependency:** #12 is
+now load-bearing, not a nice-to-have — the 618486 log is figure-1 data
+and still exists only where it was uploaded from. Archive it before
+drafting.
+
 ### 19 · Structural lane has no execution verb
 Job 627421 (18.5h, no active project): every one of the run's 62
 brainstormer decisions came from a structural cycle, and the lane
