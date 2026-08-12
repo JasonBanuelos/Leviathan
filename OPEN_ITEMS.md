@@ -344,6 +344,42 @@ relation silent overwrite, 'requires' has no consumer). Also: the
 add_goal_edge cycle hole this review went looking for is already closed.
 Awaiting Jason's read; shipping order proposed in the doc §6.
 
+### 27 · Sort the work: scale-fragile vs scale-invariant
+Jason, 2026-08-12, after the Dario/Demis timeline interviews (scaling as
+the primary lever; "country of geniuses in a datacenter" inside 2-10
+years) and Project Glasswing/Mythos: **which parts of this project
+survive if the constraints it was designed around dissolve?** Not
+rhetorical — it decides what to keep building.
+
+Method: tag every OPEN_ITEMS entry and every spec as one of
+- **scale-fragile** — exists to compensate for K2.6's context/capability
+  limits. Known members: the Locutus/brainstormer split (LOCUTUS_SPEC
+  says so explicitly — "on a ≥1M-token model you would collapse them"),
+  step budgets + prompt-size instrumentation, the classifier fast-path,
+  most churn dampers, arguably the context-builder's section economics.
+- **scale-invariant** — grounding, governance, and the relationship
+  contract. The done-gate, GROUNDING's five laws, the reviewer probe
+  floor, drift sensors, the salience/altitude gate, provenance. These
+  don't get *less* necessary as the model gets smarter: 618486 (a system
+  closing goals to silence its own drift flags) is specification gaming,
+  and capability sharpens that pressure rather than relieving it — the
+  same family as the labs' published agentic-misalignment work.
+
+Deliverable: a ranked table as a new **ENGINEERING_PRACTICE section**
+(not a new doc — the 08-12 split exists to stop doc proliferation), plus
+a one-line "scale posture" note at the top of each spec where the answer
+is non-obvious. That per-spec note is the §5 canon-comment practice
+applied to design docs: a future reader (or a future model) shouldn't
+have to re-derive whether a constraint is fundamental or a workaround.
+
+Two payoffs beyond triage: it is the spine of the writeup/case-study
+track (§57 career frame — "what's universal vs what was K2.6 plumbing"
+is exactly the question a reviewer asks), and it feeds #18, since a
+project whose load-bearing half is scale-invariant is also the one that
+survives losing access to any particular model or substrate. Precedent
+already on record: the "design Locutus to be re-mergeable" note is
+instance one of doing this deliberately.
+
 ### 9 · VITALS Parts 1-3 then OUTCOME_SENSE Parts 1-3
 A session each, against live data. OUTCOME_SENSE is now also the
 interlock that grounds direction goals (GROUNDING §5). *(§53 items 4-5.)*
