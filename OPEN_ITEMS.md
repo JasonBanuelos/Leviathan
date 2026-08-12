@@ -322,6 +322,28 @@ children), and the single-busy-project starvation of the idle lane
 each state/edge against observed pathologies from the job logs, rank
 findings, recommend. Requested by Jason 2026-07-19.
 
+**Review written 2026-08-12: GOAL_DAG_REVIEW.md** (findings D1–D8,
+ranked; review-gated, no code shipped). Headlines: D1 = #19's missing
+execution verb, with the bounds endorsed and an actuation-site decision
+(a routed structural terminal in `_route_structural_terminal`,
+create-or-unpause, never dispatching the leaf itself); D2 = the #8
+delivery loss generalized to "terminal obligations must actuate AT the
+terminal" — conclude_deliberation should hand its report to
+locutus.deliver() in the same call (recommended to ship BEFORE #22's
+horizon deliberation runs, which is exposed to exactly this); D3 =
+capped reactivation is a zombie class with no exit lane (wants the
+done-gate's post-mortem ladder); D4 = 'satisfied' is a write-once claim
+with no re-sense (retro sweep + consolidator downgrade); D5 = a
+creation-side edge gate (warn-ramp) so the graph stops fragmenting as
+fast as #4c heals it; D6 = goals can close 'done' over OPEN tasks
+(verified in code — verify_goal_completion never checks) and a paused
+root under a done goal is resurrectable via switch_project; D7 = paused
+has no dwell sensor at either tier (F8 extended; feeds D1's fork); D8 =
+scheduler/schema fine print (status-before-priority inversion, edge
+relation silent overwrite, 'requires' has no consumer). Also: the
+add_goal_edge cycle hole this review went looking for is already closed.
+Awaiting Jason's read; shipping order proposed in the doc §6.
+
 ### 9 · VITALS Parts 1-3 then OUTCOME_SENSE Parts 1-3
 A session each, against live data. OUTCOME_SENSE is now also the
 interlock that grounds direction goals (GROUNDING §5). *(§53 items 4-5.)*
