@@ -104,6 +104,7 @@ leg.
 | Subsystem designs | `GROUNDING_SPEC.md`, `LOCUTUS_SPEC.md`, `DELIBERATION_SPEC.md`, `MESSAGE_TIMING_SPEC.md`, `KIND_RECLASSIFICATION_SPEC.md`, `VITALS_SPEC.md`, `OUTCOME_SENSE_SPEC.md`, `COST_SENSE_SPEC.md`, `MEMORY_FRESHNESS_SPEC.md`, `FAILURE_MEMORY_SPEC.md`, `SELF_MOD_GOVERNANCE_SPEC.md`, `PROMOTE_CONFIRM_MVP_SPEC.md` |
 | Audits & reviews | `GROUNDING_AUDIT.md`, `STAGE_1_FAILURE_AUDIT.md`, `GOAL_DAG_REVIEW.md`, `INCIDENT_REPORT.md` |
 | Methodology | `ENGINEERING_PRACTICE.md` |
+| Research writeup track (paper / dissertation / portfolio) | `writeup/` — starts with `writeup/PRELIM_SKELETON.md` |
 | **History** (append-only, closed as primary record at §59) | `Leviathan_v2.3_Stage1_Briefing.md` — read only the §§ your work cross-references, never end-to-end |
 | Ops env reference | `docs/ENVIRONMENT_CONFIGURATION.md`, `docs/MATRIX_ROUTING.md` |
 

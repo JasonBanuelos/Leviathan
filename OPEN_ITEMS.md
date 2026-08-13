@@ -100,6 +100,21 @@ now load-bearing, not a nice-to-have — the 618486 log is figure-1 data
 and still exists only where it was uploaded from. Archive it before
 drafting.
 
+**Thesis sharpened 2026-08-12** (after Anthropic's *When AI builds
+itself* and Jason's correction that the center of gravity is the AI
+scientist, not reliability): *research judgment can be partially
+**constructed** rather than scaled — externalized into process,
+persistent memory, and adversarial structure — so a substantially
+weaker model, given time, approaches the decision quality of a stronger
+model in a single pass; **grounding is the enabling condition**, since
+accumulation amplifies error as readily as insight.* This takes a
+position against the labs' framing of research taste as a pure
+capability gap, and it makes the reliability work the precondition
+rather than the point. Deliverable: **`writeup/PRELIM_SKELETON.md`**
+(chapter map with have-vs-need, the controlled-comparison design, and
+the threats to validity). The same artifact serves the paper, the
+prelim, and the hiring case — which is why it sits first here.
+
 ### 19 · Structural lane has no execution verb
 Job 627421 (18.5h, no active project): every one of the run's 62
 brainstormer decisions came from a structural cycle, and the lane
