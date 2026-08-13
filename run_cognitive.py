@@ -554,7 +554,7 @@ def main():
         # spawn_scouts). Available in every cycle — continuing an active
         # deliberation is a valid use of an idle/assessment cycle.
         for _name, _tool in _make_deliberation_tools(
-            db=db, brainstormer=brainstormer,
+            db=db, brainstormer=brainstormer, matrix=matrix,
         ).items():
             brainstormer.tools[_name] = _tool
         # Promote-and-confirm self-modification tools (PROMOTE_CONFIRM_MVP_SPEC).
@@ -2640,7 +2640,123 @@ def _make_get_current_time_tool(db):
     return get_current_time_tool
 
 
-def _make_deliberation_tools(db, brainstormer) -> dict:
+# ── Conclude-time delivery (GOAL_DAG_REVIEW D2) ─────────────────────────────
+#
+# A concluded deliberation carries an obligation: the answer has to reach
+# Jason. Until 2026-08-13 that obligation lived in a *hint* telling the model
+# to matrix_send a summary — and job 631401 showed what that is worth: the
+# conclude landed on brainstormer step 40/40, no steps remained, the system
+# went straight to busy, and Jason read the report out of the database two
+# days later. Under strict-priority scheduling with a single active project,
+# anything parked on "a later idle cycle will do it" can starve unboundedly.
+#
+# The rule this encodes (GROUNDING Law 5, extended): a terminal state's
+# obligations actuate AT the terminal, not at some later cycle's discretion.
+# Delivery is now part of the conclude actuator itself.
+#
+# It deliberately routes through locutus.deliver() WITH the salience gate
+# live rather than bypassing it like the #7 report does. Deliberations are
+# opened by machinery as well as by Jason — done-gate post-mortems,
+# reactivation post-mortems, direction_unserved — and those concluding is
+# exactly the internal housekeeping the §57 altitude contract exists to keep
+# away from him. The gate makes that discrimination mechanically, which is
+# what the old hint was asking the model to do by judgment. A refusal is NOT
+# silent loss: it comes back in the tool result with the matched markers, so
+# a model with steps left can re-express at Jason's altitude.
+
+CONCLUDE_LEAD_CHARS = int(os.environ.get("LEVIATHAN_CONCLUDE_LEAD_CHARS", "900"))
+
+
+def _with_reclass(out: dict, reclass_result) -> dict:
+    """Attach the kind_reclassification outcome to a conclude result.
+
+    One definition shared by every conclude return path — D2 added three
+    more, and a reclassification silently missing from one of them would be
+    the phantom-actuator shape the payload was built to prevent."""
+    if reclass_result is None:
+        return out
+    if reclass_result.get("ok"):
+        out["kind_reclassification"] = {
+            "applied": True,
+            "goal_id": reclass_result["goal_id"],
+            "from_kind": reclass_result["from_kind"],
+            "to_kind": reclass_result["to_kind"],
+            "swept_flags": reclass_result.get("swept_flags"),
+        }
+    else:
+        # Only the knob-off refusal reaches here (every other refusal
+        # blocked the conclude). Loud, not silent.
+        out["kind_reclassification"] = {
+            "applied": False,
+            "error": reclass_result.get("error"),
+        }
+    return out
+
+
+def conclude_delivery_enabled() -> bool:
+    """Knob for conclude-time delivery (on|off, default on). Read per-call so
+    a live flip takes effect without a restart (salience_gate_mode
+    discipline)."""
+    return os.environ.get(
+        "LEVIATHAN_CONCLUDE_DELIVERY", "on").strip().lower() != "off"
+
+
+def _conclusion_lead(title: str, report: str, cap: int = None) -> str:
+    """The Matrix-facing lead for a concluded deliberation: title + the head
+    of the report, cut at a paragraph boundary where one exists.
+
+    Deterministic on purpose — no model call inside a tool. Reports written
+    to the seeded spec lead with the recommendation, so the head IS the
+    answer; the full text stays queryable."""
+    cap = CONCLUDE_LEAD_CHARS if cap is None else cap
+    body = (report or "").strip()
+    truncated = False
+    if len(body) > cap:
+        cut = body[:cap]
+        boundary = cut.rfind("\n\n")
+        if boundary > cap // 3:
+            body = cut[:boundary].rstrip()
+        else:
+            body = cut.rstrip() + " …"
+        truncated = True
+    lead = f"📋 Concluded: {title}\n\n{body}"
+    if truncated:
+        lead += "\n\n(Lead only — the full report is stored with the deliberation.)"
+    return lead
+
+
+def _deliver_conclusion(db, matrix, title: str, report: str) -> dict:
+    """Hand a concluded deliberation's summary to Locutus in the same call.
+
+    Best-effort by contract: the conclude has already been written, and no
+    delivery fault may undo or fail it. Returns a dict describing what
+    happened so the tool result can tell the model whether Jason has it.
+    """
+    try:
+        result = locutus.deliver(db, matrix, _conclusion_lead(title, report),
+                                 urgency="routine")
+    except Exception as e:
+        print(f"⚠️  [CONCLUDE_DELIVERY] failed (conclusion stands): "
+              f"{type(e).__name__}: {e}")
+        return {"attempted": True, "outcome": "error", "error": str(e)}
+
+    if result.get("refused"):
+        print(f"⛔ [CONCLUDE_DELIVERY] summary refused by the salience gate "
+              f"(matched: {', '.join(result.get('matched') or [])})")
+        return {"attempted": True, "outcome": "refused",
+                "matched": result.get("matched") or []}
+    if result.get("sent"):
+        print("📤 [CONCLUDE_DELIVERY] summary delivered to Jason.")
+        return {"attempted": True, "outcome": "sent"}
+    if result.get("held"):
+        print(f"📥 [CONCLUDE_DELIVERY] summary held in the living draft "
+              f"({result.get('reason')}).")
+        return {"attempted": True, "outcome": "held",
+                "reason": result.get("reason")}
+    return {"attempted": True, "outcome": "unknown", "raw": result}
+
+
+def _make_deliberation_tools(db, brainstormer, matrix=None) -> dict:
     """Extended-deliberation tools (DELIBERATION_SPEC Part 2).
 
     Stable closures over db + the brainstormer (for cycle provenance via
@@ -2931,13 +3047,72 @@ def _make_deliberation_tools(db, brainstormer) -> dict:
                     "to_kind": reclass_result["to_kind"],
                 }
             return json.dumps(out)
+        # ── D2: deliver the conclusion NOW, in this call (see the module
+        # comment above _make_deliberation_tools). Only when a matrix is
+        # wired and the knob is on; otherwise fall through to the legacy
+        # hint ladder, which asks the model to send.
+        delivery = None
+        if matrix is not None and conclude_delivery_enabled():
+            delib_row = None
+            try:
+                delib_row = db.get_deliberation(deliberation_id)
+            except Exception:
+                pass
+            title = (delib_row or {}).get("title") or deliberation_id
+            delivery = _deliver_conclusion(db, matrix, title, report)
+
+        if delivery is not None and delivery.get("outcome") == "sent":
+            out = {
+                "ok": True, "deliberation_id": deliberation_id,
+                "status": "concluded", "report_chars": len(report),
+                "delivered": delivery,
+                "hint": ("The conclusion summary was ALREADY delivered to "
+                         "Jason as part of this call. Do NOT matrix_send "
+                         "another summary of it — that would be the "
+                         "duplicate-report shape. The full report stays "
+                         "readable via database_query on deliberations."),
+            }
+            return json.dumps(_with_reclass(out, reclass_result))
+        if delivery is not None and delivery.get("outcome") == "held":
+            out = {
+                "ok": True, "deliberation_id": deliberation_id,
+                "status": "concluded", "report_chars": len(report),
+                "delivered": delivery,
+                "hint": ("The conclusion summary is queued in the living "
+                         "draft and delivers on its own when the send door "
+                         "opens (or the moment Jason messages). Do NOT "
+                         "matrix_send another copy. Use "
+                         "read_pending_draft / rewrite_pending_draft if it "
+                         "needs refining before it goes."),
+            }
+            return json.dumps(_with_reclass(out, reclass_result))
+        if delivery is not None and delivery.get("outcome") == "refused":
+            out = {
+                "ok": True, "deliberation_id": deliberation_id,
+                "status": "concluded", "report_chars": len(report),
+                "delivered": delivery,
+                "hint": ("The conclusion was NOT delivered: its summary read "
+                         "as internal housekeeping under the §57 altitude "
+                         "contract (matched: "
+                         + ", ".join(delivery.get("matched") or [])
+                         + "). If this conclusion is genuinely something "
+                         "Jason needs, re-express what it MEANS for him — "
+                         "the decision, the outcome, the risk — without the "
+                         "internal mechanics, and matrix_send that. If it is "
+                         "ops housekeeping (a post-mortem, a cleanup "
+                         "conclusion), it correctly stays internal and the "
+                         "report remains queryable."),
+            }
+            return json.dumps(_with_reclass(out, reclass_result))
+
         # §57 cheap-fix: this hint used to be unconditional and louder than
         # the model's own salience judgment — 618486 sent three structurally
         # identical post-mortem summaries in ~20 minutes, the third over the
         # planner's explicit "might be noise" reasoning, "however, the system
         # hint explicitly suggests it". When a summary just went out (another
         # conclude within the window) or a held draft is already queued, the
-        # hint now says the opposite.
+        # hint now says the opposite. Reached when mechanical delivery is
+        # off/unavailable, or errored — the model is the fallback path.
         hint = ("Send Jason a short summary via matrix_send — lead with "
                 "the recommendation, name the options you held in "
                 "competition and why the losers lost, end with the open "
@@ -2972,23 +3147,11 @@ def _make_deliberation_tools(db, brainstormer) -> dict:
             "status": "concluded", "report_chars": len(report),
             "hint": hint,
         }
-        if reclass_result is not None:
-            if reclass_result["ok"]:
-                out["kind_reclassification"] = {
-                    "applied": True,
-                    "goal_id": reclass_result["goal_id"],
-                    "from_kind": reclass_result["from_kind"],
-                    "to_kind": reclass_result["to_kind"],
-                    "swept_flags": reclass_result["swept_flags"],
-                }
-            else:
-                # Only the knob-off refusal reaches here (every other
-                # refusal blocked the conclude above). Loud, not silent.
-                out["kind_reclassification"] = {
-                    "applied": False,
-                    "error": reclass_result.get("error"),
-                }
-        return json.dumps(out)
+        if delivery is not None:
+            # error / unknown outcomes land here: say so rather than let the
+            # result imply Jason was reached.
+            out["delivered"] = delivery
+        return json.dumps(_with_reclass(out, reclass_result))
 
     return {
         "start_deliberation": start_deliberation,

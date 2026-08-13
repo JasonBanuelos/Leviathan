@@ -509,6 +509,37 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-08-13 — DONE: **GOAL_DAG_REVIEW D2** — conclude-time delivery.
+  The #8 report loss, fixed at the mechanism instead of the prompt: a
+  concluded deliberation's obligation now actuates AT the terminal.
+  `conclude_deliberation` hands the head of the report to
+  `locutus.deliver()` in the same call (`_conclusion_lead` builds a
+  deterministic title + paragraph-boundary-cut lead — no model call
+  inside a tool; `_deliver_conclusion` maps the outcome). Job 631401's
+  shape is what this closes: conclude on brainstormer step 40/40, no
+  steps left, straight to busy, Jason read it out of the DB two days
+  later — under strict-priority scheduling with one active project,
+  anything parked on "a later idle cycle" can starve unboundedly.
+  **Routed through the salience gate, not around it** (unlike the #7
+  report): machinery opens deliberations too — done-gate post-mortems,
+  reactivation post-mortems, direction_unserved — and those concluding
+  is precisely the housekeeping the §57 altitude contract exists to
+  stop. The gate now makes that discrimination mechanically, which is
+  what the old hint asked the model to do by judgment. A refusal is NOT
+  silent loss: matched markers plus the re-express path come back in the
+  tool result. Best-effort by contract — a transport fault, a gate
+  refusal, or a missing matrix never undoes or fails the conclude, and
+  the result never claims Jason was reached when he wasn't. Knobs
+  `LEVIATHAN_CONCLUDE_DELIVERY` (on|off) / `_LEAD_CHARS` (900); with no
+  matrix wired or the knob off, the legacy hint ladder is restored
+  unchanged, so nothing regresses. `_with_reclass` extracted so the
+  kind_reclassification payload can't go missing from any of the four
+  new return paths (that would be the phantom-actuator shape the payload
+  exists to prevent). brainstormer.yaml + seed_horizon_deliberation.py
+  updated: they demanded a manual `matrix_send` after concluding, which
+  would now duplicate — they now demand **front-loading** instead, since
+  the head of the report IS the delivered message. test_conclude_delivery.py
+  (46); full offline suite green (40 files).
 - 2026-08-12 — DONE (unnumbered; the journal open question from the
   07-20 handoff, decided Jason + Claude this session): the documentation
   role split. The briefing journal was two documents fighting one

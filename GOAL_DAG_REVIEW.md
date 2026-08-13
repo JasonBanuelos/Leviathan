@@ -95,7 +95,22 @@ Watch the live evidence first (DEPLOY_NEXT §11's manual unpause IS this
 verb human-operated); spec the pacing/gate strictness from how often the
 idle lane reaches a confident grounded choice vs. a genuine Jason-question.
 
-### D2 (P0) — Terminal obligations wait for idle slots that a busy system never grants
+### D2 (P0, **SHIPPED 2026-08-13**) — Terminal obligations wait for idle slots that a busy system never grants
+
+**Fix shipped as specified below.** `conclude_deliberation` now hands the
+head of the report to `locutus.deliver()` in the same call
+(`_deliver_conclusion` / `_conclusion_lead` in run_cognitive.py; knob
+`LEVIATHAN_CONCLUDE_DELIVERY`, lead cap `LEVIATHAN_CONCLUDE_LEAD_CHARS`).
+Routed through the salience gate rather than bypassing it — machinery
+opens post-mortem deliberations too, and those concluding is exactly the
+housekeeping the §57 contract keeps away from Jason; the gate makes that
+call mechanically instead of asking the model to. A refusal is not silent
+loss: the matched markers come back in the tool result with the
+re-express path. Delivery is best-effort by contract — no fault may undo
+the conclude. brainstormer.yaml and the #22 horizon seed were updated to
+stop demanding a manual send (which would now duplicate) and to demand
+front-loading instead, since the head of the report IS the message.
+test_conclude_delivery.py (46); suite green (40 files).
 
 The #8 delivery loss, generalized. A concluded deliberation carries an
 obligation (deliver the report through Locutus), but delivery depended on

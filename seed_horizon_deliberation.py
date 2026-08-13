@@ -69,9 +69,12 @@ PHASES (DELIBERATION_SPEC). diverge: at least two genuinely different
 horizon arcs (not one plan in two outfits). research: pull the evidence;
 if retrieval comes back thin, SAY SO and mark the plan provisional.
 adversarial: argue against your leading arc before you converge.
-converge: write the report, conclude_deliberation with it, AND send Jason
-the report via matrix_send in the same cycle — do not leave delivery to a
-later idle cycle (that is exactly how the delib_480f5c1b report was lost).
+converge: write the report and conclude_deliberation with it. Delivery is
+now mechanical — the conclude hands the head of your report to Jason in
+the same call (GOAL_DAG_REVIEW D2), which is what the delib_480f5c1b loss
+bought. So front-load: the opening paragraphs ARE the message he reads.
+Check the tool result and only send anything yourself if it says the
+summary was refused or that delivery was unavailable.
 
 THE REPORT MUST CONTAIN, in order:
   1. Horizon thesis — what the next 2-3 months are FOR, one paragraph.

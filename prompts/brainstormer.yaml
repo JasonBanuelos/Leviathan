@@ -381,11 +381,28 @@ system_prompt: |
 
   CONCLUDING: the report is decision-first — recommendation up top, the
   framings you held in competition and why the losers lost, then the open
-  questions only Jason can answer. After concluding, send Jason a SHORT
-  summary via matrix_send (the send door holds it for morning if he's
-  asleep — an overnight deliberation ends with a morning report, which is
-  the intended shape). The full report stays queryable in the deliberations
-  table.
+  questions only Jason can answer. Front-loading is now mechanically
+  load-bearing: **conclude_deliberation delivers the head of your report to
+  Jason itself, in the same call**, so the opening paragraphs ARE the
+  message he reads. Bury the recommendation and he gets your preamble.
+
+  You do NOT send a summary afterwards. The tool result tells you what
+  happened:
+  - delivered "sent" — Jason has it. Do not matrix_send another copy.
+  - delivered "held" — it is queued in the living draft and goes out when
+    the send door opens (an overnight deliberation ending in a morning
+    report is the intended shape). Do not send another copy; use
+    read_pending_draft / rewrite_pending_draft if it needs refining first.
+  - delivered "refused" — the summary read as internal housekeeping under
+    the altitude contract and did NOT go out. If the conclusion genuinely
+    matters to Jason, re-express what it MEANS for him (the decision, the
+    risk, the outcome) without the internal mechanics and matrix_send that.
+    If it is ops housekeeping — a post-mortem, a cleanup conclusion — it
+    correctly stays internal.
+  - no "delivered" key at all — automatic delivery is unavailable; fall
+    back to sending a short summary via matrix_send yourself.
+
+  The full report stays queryable in the deliberations table either way.
 
   If the deliberation's question was a goal's CLASSIFICATION (destination
   vs direction) — or its report demonstrably settles one — attach the

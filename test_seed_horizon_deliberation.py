@@ -73,8 +73,19 @@ def test_question_load_bearing_clauses():
           "docs/strategy_2026h2.md" in q)
     check("fences off the 2026-07-06 summer-goals deliberations",
           "2026-07-06" in q and "SUPERSEDED" in q)
-    check("requires same-cycle matrix_send delivery on conclude",
-          "matrix_send" in q and "same cycle" in q)
+    # Delivery used to be a prompt demand ("matrix_send in the same cycle").
+    # D2 made it mechanical at the conclude actuator, so the seed now has to
+    # teach the shape that mechanism needs — front-load the report, because
+    # the head of it IS what gets delivered — and stop asking for a manual
+    # send that would now duplicate.
+    check("tells the model delivery is mechanical on conclude",
+          "same call" in q)
+    check("still names the delib_480f5c1b loss as the reason",
+          "delib_480f5c1b" in q)
+    check("demands a front-loaded report (the head is the message)",
+          "front-load" in q.lower())
+    check("does not ask for an unconditional manual send",
+          "AND send Jason" not in q)
     check("report spec asks for the contributes_to edge",
           "contributes_to" in q)
 
