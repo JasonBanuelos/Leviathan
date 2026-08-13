@@ -219,9 +219,81 @@ review**.
 - DeepMind, delegation-rules study (2026-02) — agent-to-agent delegation
   norms.
 
-**Still to find:** long-horizon memory/continuity work; AI-for-science
-research-lifecycle benchmarks (an "Act As a Real Researcher" suite
-surfaced in search and looks directly on-topic).
+**Still to find:** AI-for-science research-lifecycle benchmarks (an
+"Act As a Real Researcher" suite surfaced in search and looks
+directly on-topic).
+
+### 2c. A2's competitive landscape (background scan, 2026-08-13)
+
+⚠️ **Verification status is the headline.** The scan ran from a sandbox
+whose egress proxy blocks **arxiv.org, aclanthology.org, openreview.net,
+semanticscholar.org, research.google, anthropic.com, huggingface.co,
+neurips.cc** — only github.com was reachable among source hosts. Almost
+everything below is **search-snippet-level** and must be re-verified
+from primary sources before it enters any document. Jason has open
+egress; downloading these is a cheap, high-value task.
+
+**Finding: "multi-agent as context-scaling" is NOT a novel claim.** It
+is a four-year lineage with a 2026 theory paper. A2's novelty must move.
+
+- **Xu et al., *When Does Divide and Conquer Work for Long Context LLM?
+  A Noise Decomposition Framework*, arXiv 2506.16411, ICLR 2026**
+  (repo verified; paper not read). Decomposes long-context failure into
+  task noise / model noise / aggregator noise and derives when chunked
+  multi-agent processing beats single-shot. **Its headline result is
+  this project's premise:** model noise grows *superlinearly* with input
+  length, so a weaker model with chunk-based processing surpasses a
+  stronger model applied single-shot at large inputs. **Pitch against
+  this paper, not against Kim et al.** — and see the reframe below.
+- *LongAgent: Scaling LMs to 128k Context through Multi-Agent
+  Collaboration*, arXiv 2402.11550 (2024-02) — the claim is the title.
+- *Chain-of-Agents*, arXiv 2406.02818, NeurIPS 2024 — worker chain +
+  manager; reported to beat both RAG and full-context.
+- *ExtAgents*, arXiv 2505.21471, ACL 2026 — tests to 1M tokens; reports
+  Chain-of-Agents **degrading** from 32K→1024K, a live negative result
+  for naive chunk-chaining at scale.
+- *LLM×MapReduce* (2410.09342, ACL 2025); *Divide and Conquer via
+  Multi-Agent Question-driven Collaboration* (2505.20625).
+- Shared-store variants closest to this system's DB substrate:
+  *Blackboard System* (2510.01285); *AgentFugue* (2605.24486), whose
+  "shared reasoning hub" already draws the scaling-out-is-not-just-more-
+  compute distinction; *HMARS* (2606.28349).
+- Distinguish from **single-agent** memory management, which is a
+  different family and won't carry novelty: MemGPT/Letta (2310.08560),
+  RAPTOR, Context-Folding (2510.11967), ACON (2510.00615).
+
+**The motivation survives (this was the risk).** In-context degradation
+still binds well below advertised windows. **NoLiMa** (Modarressi et
+al., ICML 2025, arXiv 2502.05167 — *results table verified from the
+repo*) defines "effective length" as the longest context retaining ≥85%
+of base score: GPT-4.1 base 97.0 → **effective 16K**; GPT-4o 99.3 →
+**8K**; Claude 3.5 Sonnet 87.6 → **4K**; Llama 3.3 70B and Gemini 1.5
+Pro → **2K**. Chroma's *Context Rot* (2025-07, 18 models, snippet only)
+reports onset far below limits, ~300–400K for 1M-window models.
+
+**The gap that is actually open (verified).** No controlled study of
+multi-agent context-scaling over **days/weeks/months of accumulated
+project state**. The RUC-NLPIR *Awesome-Long-Horizon-Agents* survey
+(verified) defines H1 intra-context (minutes) / H2 cross-context
+(hours–days) / H3 cross-task streams, and states that papers at the
+days-to-weeks horizon "remain limited." Existing memory benchmarks
+(LongMemEval, DynamicMem, AMA-Bench) evaluate **single-agent recall**,
+not multi-agent decomposition.
+
+**Reframe — the competitor is the precedent.** 2506.16411 shows
+weak-model-plus-decomposition beating strong-model-single-shot **for
+information processing**. A1 claims the analogous substitution **for
+judgment**, over horizons nobody in this literature has tested. So the
+paper that removes A2's novelty simultaneously *legitimises A1's shape*:
+the substitution is established in one domain; this work extends it to a
+harder one. Cite it as precedent, not as a rival.
+
+**Consequence for the thesis.** A2's defensible residue is a
+**conjunction**, not the general claim: persistent-database composition
+substrate **+** multi-session accumulated state **+** code/system
+corpora rather than document QA. That is narrower than "arbitrary
+scale" and is another argument for A1 as the thesis with A2 as a
+supporting contribution.
 
 ---
 
