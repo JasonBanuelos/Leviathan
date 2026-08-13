@@ -43,24 +43,80 @@ The two axes, stated separately:
   and breadth grow.
 
 **Why they are one thesis and not two.** Both substitute structure for
-raw capability; both fail the same way. Google Research's *Towards a
-Science of Scaling Agent Systems* (Dec 2025) measured this directly:
-across 180 controlled configurations, independent multi-agent systems
-amplified errors **17.2×** relative to single-agent baselines, and
-centralized coordination only reduced that to **4.4×**. Error
-amplification is the measured central obstacle to the organization
-axis — and accumulation over long horizons is the same pathology on the
-time axis. This project's failure taxonomy names both mechanisms from a
-live deployment: **phantom actuators** (intent that never actuates —
-the coherence failure of a hierarchy) and the 618486 shape (fake
-completions accumulating until they read as history — the temporal
-one).
+raw capability, and both are bounded by the same thing: whether the
+system can tell when it is wrong.
 
-That is the position: the field has *quantified* error amplification
-architecturally; this work offers a **mechanism-level** account of how
-it happens in a real long-running deployment, and a set of actuator-side
-gates that bound it. Chapters 4–5 therefore are not preamble — they are
-the load-bearing contribution both axes depend on.
+⚠️ **Correction, 2026-08-12 (read the paper, not the summary).** An
+earlier draft of this file claimed error amplification was "the
+measured central obstacle" on the organization axis, citing 17.2× /
+4.4× from Kim et al., *Towards a Science of Scaling Agent Systems*
+(arXiv 2512.08296v3). Those trace-level numbers are real —
+single-agent 1.0, centralized 4.4, hybrid 5.1, decentralized 7.8,
+independent 17.2 — but **the paper's own regression finds error
+amplification is not a significant predictor of performance once other
+coordination metrics are controlled** (𝛽̂ = 0.014, *p* = 0.658). The
+authors attribute architecture differences to efficiency and overhead
+"rather than error propagation per se." The configuration count is
+**260**, not 180. Do not build the thesis on the headline number; it is
+a striking figure the authors themselves decline to treat as the
+mechanism. *(This is the project's own failure mode committed against
+itself: a number that made a good story, made load-bearing before it
+was checked.)*
+
+The honest version of the unification: both axes buy capability the
+model doesn't have, and both are only productive if claims can be
+falsified as they accumulate — across time on A1, across delegation
+levels on A2. This project's taxonomy names both mechanisms from a live
+deployment: **phantom actuators** (intent that never actuates — the
+hierarchy's coherence failure) and the 618486 shape (fake completions
+accumulating until they read as history — the temporal one). Chapters
+4–5 supply a **mechanism-level** account and actuator-side gates, where
+the literature is architectural and statistical.
+
+### 1b. What the literature does to these claims
+
+**A1 is in better shape than expected.** Kim et al.'s most robust
+finding is a **capability ceiling** (𝛽 = −0.236, *p* = 0.004,
+surviving cluster-robust inference): tasks where the single-agent
+baseline already exceeds ~45% see *negative* returns from added agents,
+and MAS gains are substantially larger for weaker base models, where
+architecture "may compensate for single-agent limitations." That is
+A1's direction, measured by someone else. And Anthropic's own hedge is
+an opening: they state it is "genuinely unclear whether today's
+training methods and architectures could unlock" research taste — an
+architecture-side answer is exactly what A1 proposes.
+
+**A2 as stated is in trouble, and this must be confronted head-on.**
+Across 260 configurations the mean MAS improvement is **−0.3%** (95% CI
+−58.7% to +77.2%). Multi-agent variants *universally* degrade on tasks
+requiring sequential constraint satisfaction (−39% to −70%); tool-heavy
+tasks pay a coordination tax (𝛽 = −0.096, *p* = 0.002); on SWE-bench
+every MAS architecture underperforms single-agent. Leviathan's work is
+sequential *and* tool-heavy. A committee that knows this paper will
+open with it.
+
+Two defensible responses, both requiring explicit argument rather than
+assumption:
+1. **Different construct.** Their MAS is *parallel fan-out on one task
+   under a fixed token budget*; the measured cost is budget
+   fragmentation. This system is *sequential decomposition with
+   persistent state between levels and across episodes* — not the same
+   thing, and not covered by their configurations. Say so plainly and
+   defend it; do not let it pass as obvious.
+2. **This architecture is already on the favorable side of their own
+   findings.** It is centralized (single orchestrator, single-active-
+   project invariant) and carries validation bottlenecks (reviewer
+   probe floor, done-gate, F4 context gate) — precisely the properties
+   they credit with containing error propagation. That convergence is
+   worth stating: the design arrived independently at their
+   recommendation.
+
+**The gap to occupy, in their own words.** Kim et al.'s limitations
+section: current agentic benchmarks "do not yet include **long-horizon
+temporal dependencies or real-world feedback loops**." The most rigorous
+scaling study of agent systems to date explicitly stops where A1
+begins. That sentence is the strongest single justification for this
+work's existence and belongs in the introduction.
 
 ⚠️ **Scope discipline:** do not write "arbitrary scale." It is
 unfalsifiable and a committee will attack it. Bound the claim — e.g.
@@ -111,24 +167,41 @@ already collected. Most students propose nearly everything at prelim;
 here the proposed work is essentially **chapter 8 plus the literature
 review**.
 
-### 2b. Starting bibliography (found 2026-08-12; none read in full yet)
+### 2b. Starting bibliography
 
-Unverified beyond search-result summaries — **read before citing.**
+**READ IN FULL (2026-08-12) — safe to cite:**
+- **Kim et al., *Towards a Science of Scaling Agent Systems*, arXiv
+  2512.08296v3** (Google Research + Google DeepMind + MIT; v3 dated
+  2026-04-08). 260 configurations, 6 agentic benchmarks, 5 architectures
+  (single-agent; independent / centralized / decentralized / hybrid
+  multi-agent), 3 LLM families, standardized tools/prompts/**matched
+  total token budgets**. Mixed-effects regression, cross-validated
+  R²=0.373 (0.413 with a task-grounded capability metric); picks the
+  best architecture for 87% of held-out configurations. Findings:
+  capability ceiling (𝛽=−0.236, *p*=0.004, most robust); tool–
+  coordination trade-off (𝛽=−0.096, *p*=0.002); trace-level error
+  amplification 1.0 / 4.4 / 5.1 / 7.8 / 17.2 by architecture **but not
+  significant in regression** (*p*=0.658); mean MAS effect −0.3%, range
+  +80.8% (decomposable finance) to −70.0% (sequential planning);
+  decomposability, not complexity, is the discriminator. **The single
+  most important citation** — it is simultaneously the strongest threat
+  to A2, empirical support for A1's direction, and the methodological
+  template for chapter 8 (token-matched controlled configurations is
+  exactly the design ch. 8 needs).
+- **Anthropic, *When AI builds itself* (Favaro & Clark, 2026-06).**
+  "The doing vs. the deciding." Research taste — which problems matter,
+  which results to trust, when an approach is a dead end — as the
+  human-held remainder. Contains an explicit *"What if we're wrong?"*
+  section: they concede it is "genuinely unclear whether today's
+  training methods and architectures could unlock that capacity," and
+  argue that even absent research taste, compounding acceleration
+  follows from humans steering more work each. **This is the paper A1
+  argues with, and that concession is the door A1 walks through.**
+  Also carries first-person researcher quotes about displacement and
+  lost human collaboration that are worth citing in a discussion
+  section, not just the metrics.
 
-**Positioning against (the taste / capability framing):**
-- Anthropic, *When AI builds itself* (Favaro & Clark, 2026-06). "The
-  doing vs. the deciding"; >80% of merged Anthropic code Claude-authored
-  as of May 2026; by Opus 4.7 the model's proposed next step beats the
-  human researcher's ~half the time. Research taste as the last
-  human-held piece. **This is the paper A1 argues with.**
-
-**The organization axis (A2) — the field Jason half-remembered:**
-- Google Research, *Towards a Science of Scaling Agent Systems*
-  (2025-12). 180 controlled configurations; 17.2× error amplification
-  for independent multi-agent systems, 4.4× with centralized
-  coordination. **The single most important citation for A2** — it
-  supplies the quantified obstacle this work claims to bound, and it is
-  also a methodological model for chapter 8's design.
+**Unverified — search summaries only, read before citing:**
 - Google DeepMind et al., *From AGI to ASI* (2026-06, arXiv). ASI via a
   collective of coordinating specialized agents dividing cognitive
   labor — the "corporation of agents" framing.
