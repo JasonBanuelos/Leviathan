@@ -236,22 +236,44 @@ egress; downloading these is a cheap, high-value task.
 **Finding: "multi-agent as context-scaling" is NOT a novel claim.** It
 is a four-year lineage with a 2026 theory paper. A2's novelty must move.
 
-- **Xu et al., *When Does Divide and Conquer Work for Long Context LLM?
-  A Noise Decomposition Framework*, arXiv 2506.16411, ICLR 2026**
-  (repo verified; paper not read). Decomposes long-context failure into
-  task noise / model noise / aggregator noise and derives when chunked
-  multi-agent processing beats single-shot. **Its headline result is
-  this project's premise:** model noise grows *superlinearly* with input
-  length, so a weaker model with chunk-based processing surpasses a
-  stronger model applied single-shot at large inputs. **Pitch against
-  this paper, not against Kim et al.** — and see the reframe below.
-- *LongAgent: Scaling LMs to 128k Context through Multi-Agent
-  Collaboration*, arXiv 2402.11550 (2024-02) — the claim is the title.
-- *Chain-of-Agents*, arXiv 2406.02818, NeurIPS 2024 — worker chain +
-  manager; reported to beat both RAG and full-context.
-- *ExtAgents*, arXiv 2505.21471, ACL 2026 — tests to 1M tokens; reports
-  Chain-of-Agents **degrading** from 32K→1024K, a live negative result
-  for naive chunk-chaining at scale.
+**READ IN FULL 2026-08-13 (Jason supplied PDFs) — safe to cite:**
+
+- **Xu, Zhu, Wang, Wang, Athiwaratkun, Wang, Zou, Zhang, *When Does
+  Divide and Conquer Work for Long Context LLM? A Noise Decomposition
+  Framework*, arXiv 2506.16411v2, ICLR 2026** (UChicago / Together AI /
+  Duke / Google DeepMind / Stanford). Decomposes long-context failure
+  into **task noise** (cross-chunk dependence), **model noise**
+  (confusion growing with context size), and **aggregator noise**
+  (imperfect integration of partial results). *Proposition 3.1 (The
+  D&C Advantage)*: if the strong model's loss grows super-linearly in
+  input length T while per-chunk error stays bounded, D&C loss is O(T)
+  and a critical threshold T₀ exists beyond which D&C strictly wins —
+  hence a weaker chunked system surpassing GPT-4o single-shot on large
+  inputs. Operating condition (§N.3): **"short, structured worker
+  outputs (small L_agg)"** plus moderate cross-chunk synergy. Evaluated
+  on six single-session, read-only comprehension tasks (KV retrieval,
+  math find, summarization, dialogue character inference, QA ±choices)
+  built on InfiniteBench / LongBench-V2. **The most important paper for
+  A2 — but as the analytical vocabulary, not the rival. See §2d.**
+- **Zhang, Sun, Chen, Pfister, Zhang, Arik, *Chain-of-Agents*, arXiv
+  2406.02818, NeurIPS 2024.** Two stages: worker agents read
+  consecutive chunks and **communicate sequentially, each passing a
+  message to the next**; a manager then synthesizes the chain's evidence
+  into the answer. The composition medium is a message chain between
+  model calls.
+- **Liu, Wan, Li, Yan, Huang, Liu, *Scaling External Knowledge Input
+  Beyond Context Windows of LLMs via Multi-Agent Collaboration*
+  (ExtAgents), arXiv 2505.21471v2, ACL 2026** (Tsinghua / AIR /
+  Alibaba). Confirms the negative result directly: existing SOTA
+  multi-agent systems "fail to consistently improve task performance
+  with scaled external knowledge input, and even degrade performance
+  compared to truncated input." Diagnoses **knowledge synchronization**
+  — agents comprehending distributed context and producing condensed
+  hand-offs — as a core orchestration bottleneck; fixes it with global
+  synchronization and scales to 1024k tokens. Also contributes
+  ∞Bench+.
+- *LongAgent*, arXiv 2402.11550 (2024-02) — the claim is the title.
+  Snippet-level only; cite after checking.
 - *LLM×MapReduce* (2410.09342, ACL 2025); *Divide and Conquer via
   Multi-Agent Question-driven Collaboration* (2505.20625).
 - Shared-store variants closest to this system's DB substrate:
@@ -294,6 +316,56 @@ substrate **+** multi-session accumulated state **+** code/system
 corpora rather than document QA. That is narrower than "arbitrary
 scale" and is another argument for A1 as the thesis with A2 as a
 supporting contribution.
+
+### 2d. Where A2's contribution actually sits (after reading, 2026-08-13)
+
+State the contribution **inside Xu et al.'s vocabulary**, not against
+it. Adopting a competitor's framework to locate your own delta is the
+strongest available move: it demonstrates command of the theory and
+makes the difference legible in one sentence.
+
+**The observation.** In all three read papers the composition medium is
+**model-mediated**: a sequential message chain between workers plus a
+synthesizing manager (Chain-of-Agents), a global synchronization step
+(ExtAgents), or an aggregator model call (Xu et al.). Xu et al. name
+**aggregator noise** as one of three irreducible error terms, and their
+stated operating condition is that worker outputs be *short and
+structured* so L_agg stays small. ExtAgents independently diagnoses the
+same thing — hand-off comprehension — as the bottleneck that makes
+existing systems degrade past 128k.
+
+**The claim.** This system's composition medium is a **schema'd
+persistent store**, not a model call. Worker output is structured *by
+construction* (`memory_entries` with category/tags/goal_id; `tasks`
+with `result_summary` + `reviewer_verdict`; deliberation journals with
+typed `delta_kind`), and downstream stages **query** it rather than
+re-comprehending a condensed blob. That is a direct attack on the
+L_agg term the theory names as fundamental — bounded by schema instead
+of by a summarizer's fidelity. Nobody in this literature tests it,
+because none of these systems has a durable store; they all
+re-comprehend.
+
+**It also changes the T.** Xu et al.'s Proposition 3.1 is asymptotic in
+input length within a single session. Here T accumulates **across
+sessions, over months**. The proposition has never been instantiated
+where T grows by accretion rather than by prompt size.
+
+**And it may dissolve their task-noise term rather than pay it.**
+Cross-chunk dependence is costly precisely because chunks are processed
+in isolation and cannot see one another. Random-access reads against a
+shared store are not chunking — they are externalized working memory,
+arguably a fourth architecture their taxonomy does not contain.
+
+⚠️ **The corresponding risk, stated honestly.** Xu et al.'s theory
+predicts D&C *fails* when cross-chunk dependence is high — and this
+system's workload (build → test → review → fix) is about as
+dependence-heavy as it gets. The theory forecasts trouble. Two honest
+outcomes: either the store measurably changes the task-noise term
+(a positive result, and the interesting one), or it does not and this
+work reports the boundary (a negative result worth publishing). Chapter
+8 should be designed so that **both outcomes are informative**, which
+is also the surest defense against a committee that has read this
+paper.
 
 ---
 
