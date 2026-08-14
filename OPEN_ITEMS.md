@@ -115,6 +115,48 @@ rather than the point. Deliverable: **`writeup/PRELIM_SKELETON.md`**
 the threats to validity). The same artifact serves the paper, the
 prelim, and the hiring case — which is why it sits first here.
 
+### 29 · Land the first governed self-modification — the semester's north star
+*Opened 2026-08-13.* The promote-and-confirm machinery exists
+(PROMOTE_CONFIRM_MVP_SPEC, SELF_MOD_GOVERNANCE_SPEC, promotion.py,
+the ledger, quoted-vs-real validation, watchdog+git as the durable
+path) and **has never successfully promoted a change**. That makes
+self-modification a design contribution today, not an empirical one.
+
+**Why this is the semester's target.** It is simultaneously the
+capstone chapter (#28 ch. 10), the most scale-invariant work in the
+project (#27 — it gets *more* necessary as models improve, not less),
+directly on the recursive-self-improvement path the labs say they are
+racing, and — rare for this project — **falsifiable**: "the system
+promoted N changes to itself under governance; here is what the gates
+caught and what got through" is a real done_condition. "Improve the
+system" is not.
+
+**The claim it unlocks:** self-modification is where the grounding work
+stops being prudent and becomes necessary — a system that silences its
+own error sensors, given the ability to edit itself, edits away the
+sensors (618486's actuator logic one level up). The precondition for
+safe RSI is that a system *cannot edit away its own oversight*.
+
+**First move is diagnostic, not constructive.** Find out why nothing
+has ever promoted. Built-and-never-fired is itself a finding, and the
+cause may be small — a gate that never opens, a path that errors
+silently, a confirm step nothing reaches. Blocked behind the enforce
+deploy like everything else.
+
+**Then the empirical work:** N governed promotions, the record of what
+the gates caught vs. what slipped, and at least one *refused*
+self-modification (a refusal is the more interesting data point).
+
+*Later demonstration target, explicitly NOT the first one:* Jason's
+3D-models-and-video-games idea — the system extending itself toward
+asset generation and game integration. Most of that is acquiring a
+large external tool rather than self-modification proper, so it is the
+wrong shape for a first promotion; it is an excellent later
+demonstration, and worth keeping visible as one. *(2026-08-13
+conversation: it is also the first thing in months where the project
+and something Jason actually wants point the same direction — which is
+its own reason not to lose it.)*
+
 ### 19 · Structural lane has no execution verb
 Job 627421 (18.5h, no active project): every one of the run's 62
 brainstormer decisions came from a structural cycle, and the lane

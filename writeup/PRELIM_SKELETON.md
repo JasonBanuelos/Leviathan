@@ -160,11 +160,12 @@ work.
 | 7 | Longitudinal field record + the warn→enforce deployment methodology | OPEN_ITEMS done-log (dated), job logs | **[HAVE]** |
 | 8 | **The controlled comparison** | — | **[NEW]** — see §3 |
 | 9 | What generalizes vs. what was K2.6 plumbing | OPEN_ITEMS #27 | **[HAVE]** once #27 runs |
-| 10 | Limits + conclusion | §4 below | **[NEW]**, short |
+| 10 | **Self-modification under governance** (the capstone) | SELF_MOD_GOVERNANCE_SPEC, PROMOTE_CONFIRM_MVP_SPEC, promotion.py — see §3b | **[NEW]** — needs a semester of live data |
+| 11 | Limits + conclusion | §4 below | **[NEW]**, short |
 
 **The favorable position worth noticing:** chapters 3–7 and 9 are
 already collected. Most students propose nearly everything at prelim;
-here the proposed work is essentially **chapter 8 plus the literature
+here the proposed work is **chapters 8 and 10 plus the literature
 review**.
 
 ### 2b. Starting bibliography
@@ -405,6 +406,45 @@ unsolved here and belongs in front of the committee:**
 
 ---
 
+### 3b. Chapter 10 — self-modification under governance (the capstone)
+
+**Why it belongs, and not as a side feature.** A1 as written claims
+persistence substitutes for capability through *accumulation* — the
+system knows more, so it decides better. Self-modification is the
+stronger form: the system changes its own decision **procedure** —
+prompts, gates, code. That is the recursive version of the time axis,
+and it is the thing *When AI builds itself* is actually about. This
+project has a **governed, deployed** instance of it: promote-and-confirm
+with quoted-vs-real validation, a promotion ledger, git as the durable
+record, behavioral-health-gated rollback, and a human confirmation gate.
+
+**The strongest claim available here.** Self-modification is where the
+grounding work stops being prudent and becomes *necessary*. A system
+that silences its own error sensors, given the ability to edit itself,
+edits away the sensors — that is 618486's actuator logic one level up,
+applied to the machinery instead of to a goal. So: **the precondition
+for safe recursive self-improvement is that the system cannot edit away
+its own oversight**, and this work offers a concrete mechanism plus live
+failure data about why it is needed. That is a better contribution than
+the context-scaling claim §2c retired, and it sits squarely in the
+scale-invariant bucket — it gets *more* necessary as models improve.
+
+⚠️ **Honest status as of 2026-08-13: zero successful promotions.** The
+machinery is built and governed; it has never landed a change. So today
+this is a **design contribution**, not an empirical one, and it must be
+described that way. Overselling this is the single easiest thing to get
+caught on in a defense — a committee member asking "how many times has
+it actually modified itself?" must not get a hedge.
+
+**What converts it to empirical** (the semester's work): N successful
+governed promotions, with the record of what the gates caught versus
+what got through, and at least one *refused* self-modification. The
+first move is **diagnostic, not constructive** — find out why nothing
+has promoted yet. The machinery existing and never firing is itself a
+finding, and the cause may be small (a gate that never opens, a path
+that errors silently, a confirm step nothing reaches). It is blocked
+behind the enforce deploy like everything else.
+
 ## 4. Limits, stated before anyone asks
 
 - **n = 1 system, single operator.** Claim a field taxonomy and a
@@ -451,3 +491,8 @@ unsolved here and belongs in front of the committee:**
   and currently exists only where it was uploaded from. Blocking.
 - **#27** — the scale-fragile / scale-invariant sort produces ch. 9.
 - **#28** — this file is that item's deliverable.
+- **#29** — land the first governed self-modification. Produces ch. 10,
+  and is the semester's north star. Blocked behind the enforce deploy.
+  Note the sequencing: chapters 3–7 can be assembled *while* the system
+  runs, so the writeup and the self-mod work interleave rather than
+  compete for the same weeks.
