@@ -180,9 +180,10 @@ Messages ({len(contents)} unread, oldest first):
 Classification:"""
 
     try:
-        # One-word routing decision: runs on the classifier role's model
-        # (default Kimi-K2.6-non-thinking — no reasoning pass, so the
-        # fast-path is actually fast; override via MINI_VT_MODEL_CLASSIFIER).
+        # One-word routing decision: runs on the classifier role's model —
+        # the model family's "light" tier, so there is minimal reasoning
+        # pass and the fast-path is actually fast (agents._ROLE_TIERS;
+        # override via MINI_VT_MODEL_CLASSIFIER).
         # request_slot paces the call and holds an in-flight slot like every
         # other LLM call — this site previously bypassed the limiter.
         with get_rate_limiter().request_slot(label="classifier"):

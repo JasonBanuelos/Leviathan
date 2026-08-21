@@ -262,6 +262,24 @@ collapsed into the living draft under a flush-hold, `read_pending_draft`
 / `rewrite_pending_draft` brainstormer tools; knob
 `LEVIATHAN_SALIENCE_GATE` (enforce|warn|off) defaults to the
 `LEVIATHAN_DONE_GATE` value, so the enforce flip arms this gate too),
+> 🚨 **BLOCKER ADDED 2026-08-21 — read before running any step below.**
+> ARC **retired Kimi-K2.6**; it is absent from the current model docs
+> (`docs.arc.vt.edu/ai/011_llm_api_arc_vt_edu`). Every hardcoded
+> `Kimi-K2.6*` model id is dead, so a boot on the old config fails on
+> **every** API call. Fixed in code the same day: models now resolve
+> through a family/tier table (`agents._MODEL_FAMILIES`, default family
+> `Kimi-K3`), switchable with `LEVIATHAN_MODEL_FAMILY`.
+> **Deploy action required:** check ARC's `.env` for a stale
+> `MINI_VT_MODEL` / `MINI_VT_MODEL_<ROLE>` pin naming K2.6 and remove or
+> update it — an explicit pin still overrides the table, and boot now
+> prints a loud `⚠️ … not in ARC's served lineup` warning if one survives.
+> Same doc change: the **hourly and per-minute request limits are gone**
+> (only 10 concurrent requests and 8,000 tokens per non-streaming request
+> remain), so `rate_limiter` pacing now defaults to disarmed — expect no
+> `[RateLimit] pacing …` lines and faster cycles. GLM-5.2, gpt-oss-120b
+> and DeepSeek-V4-Flash (512k context) are also now available, which
+> unblocks OPEN_ITEMS #14.
+
 **the #3 offsite backup leg** (backup_db.py mirrors to
 `LEVIATHAN_OFFSITE_REMOTE` via rclone when set — inert until the
 one-time `rclone config`; see RELAUNCH_RUNBOOK's optional step), and

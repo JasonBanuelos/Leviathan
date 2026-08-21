@@ -1,8 +1,19 @@
 """
 Rate-aware scheduler — Stage 1 sub-stage 1d.
 
+⚠️ **Status 2026-08-21: burst/hourly pacing is DISARMED by default.** ARC's
+published limits changed — the per-minute and hourly request ceilings this
+module was built to pace against no longer appear in the docs. The only
+documented limits are 10 concurrent requests (rejected, not queued, when
+exceeded) and 8,000 tokens per non-streaming request. So `request_slot()`'s
+concurrency semaphore is now the load-bearing half and the pacer is inert
+unless `LEVIATHAN_BURST_LIMIT` / `_HOURLY_LIMIT` are set positive. The pacer
+is kept rather than deleted because a removed limit can be reinstated, and
+re-deriving a correct sliding-window pacer under deadline is expensive. The
+history below explains why it was built and stays accurate for that era.
+
 Why this exists (audit H.1/H.5 + the job 537173 full-log review, briefing §45):
-in the fast-call K2.6 regime the binding constraint is the *per-minute burst*
+in the fast-call K2.6 regime the binding constraint was the *per-minute burst*
 ceiling (~30 req/min on the shared model), and it is tripped by a single
 agent's sequential step loop — NOT by parallel fanout. A 30-step brainstormer
 cycle at ~1-2 s/call issues ~30 requests inside one minute and 429s on its
@@ -69,9 +80,23 @@ class RateLimiter:
         sleeper=time.sleep,
         clock=time.monotonic,
     ):
+        # ARC's published limits changed (docs read 2026-08-21): the
+        # per-minute and hourly request ceilings this limiter was built to
+        # pace against are GONE. The only documented limits are now 10
+        # concurrent requests and 8,000 tokens per non-streaming request.
+        # So burst/hourly pacing defaults to DISABLED (0) — it now buys
+        # nothing but latency — while the machinery is kept intact, because
+        # a provider that removed a limit can reinstate one, and re-deriving
+        # a correct sliding-window pacer under deadline is the expensive
+        # version of this. Set LEVIATHAN_BURST_LIMIT / _HOURLY_LIMIT to a
+        # positive number to arm it again.
+        #
+        # Concurrency is a different axis and is still enforced hard: the
+        # docs say excess requests are *rejected*, not queued, so the
+        # semaphore in request_slot() is load-bearing.
         self.burst_limit = (
             burst_limit if burst_limit is not None
-            else _env_int("LEVIATHAN_BURST_LIMIT", 30)
+            else _env_int("LEVIATHAN_BURST_LIMIT", 0)
         )
         self.burst_window = (
             burst_window if burst_window is not None
@@ -79,7 +104,7 @@ class RateLimiter:
         )
         self.hourly_limit = (
             hourly_limit if hourly_limit is not None
-            else _env_int("LEVIATHAN_HOURLY_LIMIT", 1000)
+            else _env_int("LEVIATHAN_HOURLY_LIMIT", 0)
         )
         # Headroom below the hard ceiling for races and other roles' calls.
         self.safety_margin = (
@@ -104,7 +129,14 @@ class RateLimiter:
         self.total_wait = 0.0
 
     @property
+    def pacing_enabled(self) -> bool:
+        """False when burst pacing is disarmed (the ARC 2026-08 default)."""
+        return self.burst_limit > 0
+
+    @property
     def effective_burst(self) -> int:
+        if not self.pacing_enabled:
+            return 0
         return max(1, self.burst_limit - self.safety_margin)
 
     def _prune(self, now: float) -> None:
@@ -128,6 +160,16 @@ class RateLimiter:
         """Block until a call may proceed under the burst ceiling, then record
         it. Returns the seconds waited (0.0 when no wait was needed)."""
         waited = 0.0
+        if not self.pacing_enabled:
+            # Disarmed: still record the call so snapshot()/vitals keep
+            # counting throughput honestly, but never sleep.
+            with self._lock:
+                now = self._clock()
+                self._prune(now)
+                if record:
+                    self._times.append(now)
+                    self.total_calls += 1
+            return 0.0
         while True:
             with self._lock:
                 now = self._clock()
@@ -190,7 +232,10 @@ class RateLimiter:
             # Leave one in-flight slot free for the parent / other roles so a
             # full fanout cannot starve the rest of the pipeline.
             free_slots = max(0, self.max_concurrent - self._in_flight - 1)
-        if expected_calls_per_child <= 0:
+        # With pacing disarmed the burst budget is not a constraint at all,
+        # so concurrency alone bounds the fanout. Without this the
+        # zero-budget `remaining` would collapse every fanout to 0 children.
+        if not self.pacing_enabled or expected_calls_per_child <= 0:
             return min(desired, free_slots)
         return max(0, min(desired, free_slots,
                           remaining // expected_calls_per_child))

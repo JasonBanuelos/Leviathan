@@ -119,14 +119,25 @@ def test_composer_call_shape():
 
 
 def test_model_resolution():
-    print("model resolution (agents role table):")
-    check("role default is the non-thinking variant",
-          agents._ROLE_MODEL_DEFAULTS.get("locutus") == "Kimi-K2.6-non-thinking")
+    print("model resolution (agents family/tier table):")
+    # The composer shapes short prose over an already-deterministic digest,
+    # so it takes the family's "light" tier rather than a literal model id —
+    # ARC retired Kimi-K2.6, and hardcoding ids here is how the last one
+    # rotted (see the family table in agents.py).
+    check("locutus is on the light tier",
+          agents._ROLE_TIERS.get("locutus") == "light")
     fc = FakeClient(content="Prose.")
-    with env(MINI_VT_MODEL_LOCUTUS=None):
+    with env(MINI_VT_MODEL_LOCUTUS=None, LEVIATHAN_MODEL_FAMILY=None):
+        expected = agents._MODEL_FAMILIES[agents.DEFAULT_MODEL_FAMILY]["light"]
         locutus.make_report_composer(client=fc)("p")
         check("resolves through get_model_name('locutus')",
-              fc.calls[-1]["model"] == "Kimi-K2.6-non-thinking")
+              fc.calls[-1]["model"] == expected)
+        check("and that id is one ARC actually serves",
+              expected in agents._KNOWN_MODEL_IDS)
+    with env(MINI_VT_MODEL_LOCUTUS=None, LEVIATHAN_MODEL_FAMILY="GLM-5.2"):
+        locutus.make_report_composer(client=fc)("p")
+        check("follows a family switch",
+              fc.calls[-1]["model"] == "GLM-5.2-non-thinking")
     with env(MINI_VT_MODEL_LOCUTUS="Custom-Model"):
         locutus.make_report_composer(client=fc)("p")
         check("MINI_VT_MODEL_LOCUTUS env override wins",

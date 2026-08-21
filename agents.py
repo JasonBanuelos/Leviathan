@@ -82,43 +82,120 @@ def get_api_client() -> OpenAI:
     )
 
 
-# Per-role model defaults (briefing §1a.5 item 7, unblocked by ARC's 2026-06
-# model lineup). These are deliberate role configuration — like temperature —
-# so they take precedence over the global MINI_VT_MODEL pin. ARC's variants
-# are pre-configured thinking budgets on the same K2.6 weights:
-#   Kimi-K2.6                  thinking_token_budget: 4000 (default)
-#   Kimi-K2.6-thinking-high    thinking_token_budget: 8000
-#   Kimi-K2.6-thinking-low     thinking_token_budget: 1000
-#   Kimi-K2.6-non-thinking     {"thinking": false}
-# The brainstormer gets the doubled budget (its decide steps and structural
-# cycles are where marginal deliberation pays; at current sub-minute serving
-# latency the extra cost is seconds). The classifier fast-path is a one-word
-# routing decision and runs on the non-thinking variant. Roles without an
-# entry resolve through MINI_VT_MODEL as before.
-_ROLE_MODEL_DEFAULTS = {
-    "brainstormer": "Kimi-K2.6-thinking-high",
-    "classifier": "Kimi-K2.6-non-thinking",
-    # The report-narrative composer (locutus.make_report_composer) writes
-    # two short grounded paragraphs over an already-deterministic digest —
-    # prose shaping, not deliberation — so it runs non-thinking like the
-    # classifier. Override via MINI_VT_MODEL_LOCUTUS.
-    "locutus": "Kimi-K2.6-non-thinking",
+# ARC's served model lineup (docs.arc.vt.edu/ai/011_llm_api_arc_vt_edu,
+# read 2026-08-21). **Kimi-K2.6 — what this project ran on through 2026-07 —
+# is RETIRED and no longer appears on the page at all.** Pinning it now fails
+# every call, which is why the table below replaced hardcoded K2.6 strings.
+#
+# Roles pick a TIER within a family rather than a literal model id. That
+# makes a family switch one env var (LEVIATHAN_MODEL_FAMILY) instead of a
+# code edit — which is what OPEN_ITEMS #14's cross-family work and the
+# chapter-8 multi-family sweep both need.
+#
+# The suffixes are deliberately NOT derived from a base name + pattern: they
+# are not uniform across families (Kimi-K3 has no non-thinking variant;
+# DeepSeek's top tier is -thinking-max, not -high; gpt-oss's base is medium
+# effort while Kimi's and GLM's base is max). A base+suffix scheme would
+# silently synthesise model ids that ARC does not serve, so the table is
+# explicit and every id in it is copied from the docs page.
+#
+# Tiers: "heavy" = most deliberation (the brainstormer's decide steps and
+# structural cycles are where marginal reasoning pays), "default" = the
+# middle setting every unlisted role gets, "light" = fast routing/prose calls.
+_MODEL_FAMILIES = {
+    "Kimi-K3": {                                     # 128k context
+        "heavy": "Kimi-K3",                          # reasoning_effort: max
+        "default": "Kimi-K3-thinking-high",
+        "light": "Kimi-K3-thinking-low",
+    },
+    "GLM-5.2": {                                     # 128k context
+        "heavy": "GLM-5.2",                          # reasoning_effort: max
+        "default": "GLM-5.2-thinking-high",
+        "light": "GLM-5.2-non-thinking",
+    },
+    "gpt-oss-120b": {                                # 128k context
+        "heavy": "gpt-oss-120b-thinking-high",
+        "default": "gpt-oss-120b",                   # reasoning_effort: medium
+        "light": "gpt-oss-120b-thinking-low",
+    },
+    "DeepSeek-V4-Flash": {                           # 512k context
+        "heavy": "DeepSeek-V4-Flash-thinking-max",
+        "default": "DeepSeek-V4-Flash",              # reasoning_effort: high
+        "light": "DeepSeek-V4-Flash-thinking-low",
+    },
+}
+
+DEFAULT_MODEL_FAMILY = "Kimi-K3"
+
+# ARC caps a NON-STREAMING request at 8,000 tokens (docs, 2026-08-21;
+# rationale given is timeout risk, and the documented remedy is streaming).
+# Every runner this project constructs already passes stream=True, so the
+# cap is not on the hot path — this bound exists so a runner built without
+# streaming (a stripped harness, a one-off script, a future call site) fails
+# by truncating rather than by tripping a server-side rejection mid-cycle.
+MAX_NONSTREAMING_TOKENS = int(
+    os.environ.get("LEVIATHAN_MAX_NONSTREAMING_TOKENS", "8000"))
+
+# Role → tier. Roles absent here take the family's "default" tier.
+_ROLE_TIERS = {
+    "brainstormer": "heavy",
+    # The classifier fast-path is a one-word routing decision, and the
+    # report-narrative composer (locutus.make_report_composer) shapes two
+    # short paragraphs over an already-deterministic digest. Neither is
+    # deliberation. Override either via MINI_VT_MODEL_<ROLE>.
+    "classifier": "light",
+    "locutus": "light",
+}
+
+# Every model id ARC serves, for validating an explicit pin. A stale .env
+# carrying MINI_VT_MODEL=Kimi-K2.6 would otherwise fail on the first API
+# call of a fresh deploy rather than at boot, which is the expensive place
+# to find out.
+_KNOWN_MODEL_IDS = {
+    name for fam in _MODEL_FAMILIES.values() for name in fam.values()
 }
 
 
+def model_family() -> str:
+    fam = os.environ.get("LEVIATHAN_MODEL_FAMILY", DEFAULT_MODEL_FAMILY).strip()
+    if fam not in _MODEL_FAMILIES:
+        print(f"⚠️  Unknown LEVIATHAN_MODEL_FAMILY={fam!r} — using "
+              f"{DEFAULT_MODEL_FAMILY}. Known: {', '.join(_MODEL_FAMILIES)}")
+        return DEFAULT_MODEL_FAMILY
+    return fam
+
+
+def _validated_pin(value: str, source: str) -> str:
+    """An explicit model pin, warning loudly if ARC does not serve it."""
+    if value not in _KNOWN_MODEL_IDS:
+        print(f"⚠️  {source}={value!r} is not in ARC's served lineup "
+              f"(docs read 2026-08-21). Kimi-K2.6 was RETIRED — if this is a "
+              f"stale .env, every API call will fail. Known ids: "
+              f"{', '.join(sorted(_KNOWN_MODEL_IDS))}")
+    return value
+
+
 def get_model_name(role: str | None = None) -> str:
-    # Resolution order: MINI_VT_MODEL_<ROLE> env override > role default
-    # (table above) > MINI_VT_MODEL > current base model. The base-model
-    # fallback exists so a missing env var doesn't silently downgrade to an
-    # older build; prefer pinning MINI_VT_MODEL explicitly in .env.
+    """Resolution order: MINI_VT_MODEL_<ROLE> > the role's family tier >
+    MINI_VT_MODEL > the family's default tier.
+
+    Role tiers still outrank the global MINI_VT_MODEL pin (unchanged from
+    the K2.6 table it replaced): per-role reasoning depth is deliberate
+    configuration, like temperature, and a global pin should not silently
+    flatten it.
+    """
     if role:
         explicit = os.environ.get(f"MINI_VT_MODEL_{role.upper()}")
         if explicit:
-            return explicit
-        role_default = _ROLE_MODEL_DEFAULTS.get(role)
-        if role_default:
-            return role_default
-    return os.environ.get("MINI_VT_MODEL", "Kimi-K2.6")
+            return _validated_pin(explicit, f"MINI_VT_MODEL_{role.upper()}")
+    family = _MODEL_FAMILIES[model_family()]
+    tier = _ROLE_TIERS.get(role or "")
+    if tier:
+        return family[tier]
+    pinned = os.environ.get("MINI_VT_MODEL")
+    if pinned:
+        return _validated_pin(pinned, "MINI_VT_MODEL")
+    return family["default"]
 
 
 # =====================================================================
@@ -2269,6 +2346,7 @@ class AgentRunner:
                 messages=messages,
                 response_format=response_format,
                 temperature=self.temperature,
+                max_tokens=MAX_NONSTREAMING_TOKENS,
                 extra_body=self.extra_body or None,
             )
             elapsed = _time.time() - t0
@@ -2302,6 +2380,7 @@ class AgentRunner:
                     messages=augmented_messages,
                     response_format={"type": "json_object"},
                     temperature=self.temperature,
+                    max_tokens=MAX_NONSTREAMING_TOKENS,
                     extra_body=self.extra_body or None,
                 )
                 elapsed = _time.time() - t0
