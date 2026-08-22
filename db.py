@@ -2083,6 +2083,68 @@ class MiniDatabase:
             print(f"⚠️  refused-close deliberation open failed (non-fatal): {e}")
             return refusals, None
 
+    def increment_goal_failure_count(self, goal_id: str, reason: str):
+        """Gen-2 failure tracking: mark a goal as failed and record the
+        reason. Never raises — failure bookkeeping must not crash the path
+        it is recording.
+        """
+        try:
+            with self._get_connection() as conn:
+                conn.execute(
+                    "UPDATE goals SET failure_state = 'failed', "
+                    "last_failure_reason = ?, "
+                    "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (reason, goal_id),
+                )
+                conn.commit()
+        except Exception as e:
+            print(f"⚠️  failure-tracking write failed (non-fatal): {e}")
+            return None
+
+    def get_goal_failure_stats(self, goal_id: str) -> dict:
+        """Gen-2 failure tracking: read a goal's failure state. Returns a
+        dict with keys failure_state, last_failure_reason,
+        recovery_attempt_count, last_recovery_at ({} if the goal is unknown
+        or the read fails). Never raises.
+        """
+        try:
+            with self._get_connection() as conn:
+                row = conn.execute(
+                    "SELECT failure_state, last_failure_reason, "
+                    "recovery_attempt_count, last_recovery_at "
+                    "FROM goals WHERE id = ?",
+                    (goal_id,),
+                ).fetchone()
+            if not row:
+                return {}
+            return {
+                "failure_state": row["failure_state"],
+                "last_failure_reason": row["last_failure_reason"],
+                "recovery_attempt_count": row["recovery_attempt_count"],
+                "last_recovery_at": row["last_recovery_at"],
+            }
+        except Exception as e:
+            print(f"⚠️  failure-tracking read failed (non-fatal): {e}")
+            return {}
+
+    def reset_goal_failure(self, goal_id: str):
+        """Gen-2 failure tracking: clear a goal's failure state and zero its
+        recovery bookkeeping (called when recovery succeeds). Never raises.
+        """
+        try:
+            with self._get_connection() as conn:
+                conn.execute(
+                    "UPDATE goals SET failure_state = NULL, "
+                    "last_failure_reason = NULL, "
+                    "recovery_attempt_count = 0, last_recovery_at = NULL, "
+                    "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (goal_id,),
+                )
+                conn.commit()
+        except Exception as e:
+            print(f"⚠️  failure-tracking write failed (non-fatal): {e}")
+            return None
+
     def reclassify_goal_kind(self, goal_id: str, to_kind: str, reason: str,
                              evidence: Optional[str] = None,
                              source: str = "jason_cli",
