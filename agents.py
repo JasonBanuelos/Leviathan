@@ -368,6 +368,7 @@ class BrainstormerAction(BaseModel):
         "scratchpad_write",
         "scratchpad_append",
         "trap_write",
+        "trap_query",
         "search_jason_messages",
         "read_jason_message",
         "set_jason_timezone",
@@ -437,6 +438,18 @@ class BrainstormerAction(BaseModel):
         "'trap_write'). The traps store is goal-independent and durable; "
         "append a hard-won failure-mitigation note. Hard cap ~8000 chars "
         "shared across all entries; over-cap appends return an error."
+    )
+    trap_query: Optional[str] = Field(
+        default=None,
+        description="FTS5 query string for action='trap_query'. Searches the "
+        "global traps store (hard-won failure-mitigation notes) and returns "
+        "ranked matches. Use before attempting a fix to check 'have we seen "
+        "this failure before?'"
+    )
+    trap_limit: Optional[int] = Field(
+        default=None,
+        description="Max results for action='trap_query' (default 5, capped "
+        "server-side)."
     )
     message_id: Optional[int] = Field(
         default=None,
@@ -1760,6 +1773,15 @@ class AgentRunner:
             if "trap_write" in tools:
                 return tools["trap_write"](text)
             return '{"error": "No trap_write tool available"}'
+
+        elif action == "trap_query":
+            q = parsed.trap_query or ""
+            limit = parsed.trap_limit or 5
+            print(f"      [Trap query]: {q[:120]} (limit {limit})")
+            if "trap_query" in tools:
+                result = tools["trap_query"](q, limit)
+                return result if isinstance(result, str) else json.dumps(result)
+            return '{"error": "No trap_query tool available"}'
 
         elif action == "search_jason_messages":
             q = parsed.query or ""

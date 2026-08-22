@@ -3588,6 +3588,16 @@ class MiniDatabase:
         with self._get_connection() as conn:
             return append_trap(conn, text)
 
+    def trap_query(self, query: str, limit: int = 5) -> dict:
+        """FTS5 search over the global traps store, goal-independent.
+
+        Thin wrapper over the module-level trap_query(conn, query, limit):
+        opens a configured connection and delegates. Returns the dict
+        ({count, results, query} or {error, query}).
+        """
+        with self._get_connection() as conn:
+            return trap_query(conn, query, limit)
+
     def clear_scratchpad(self, goal_id: str) -> None:
         """Empty the scratchpad without deleting the row. Used by the
         consolidator after distilling pad content into memory entries."""
