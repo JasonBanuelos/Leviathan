@@ -492,6 +492,27 @@ class MiniDatabase:
         );
 
         -- =================================================================
+        -- FAILURES (durable failure-capture store)
+        -- =================================================================
+        -- Append-only record of task/goal failures for later analysis.
+        -- CREATE TABLE IF NOT EXISTS doubles as the migration path for
+        -- existing DBs. Written only by record_failure, which never raises.
+        CREATE TABLE IF NOT EXISTS failures (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id TEXT REFERENCES tasks(id),
+            goal_id TEXT,
+            failure_kind TEXT,
+            task_goal TEXT,
+            worker_prompt_excerpt TEXT,
+            verdict_excerpt TEXT,
+            root_cause TEXT,
+            recovery_action TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_failures_kind ON failures(failure_kind);
+        CREATE INDEX IF NOT EXISTS idx_failures_task ON failures(task_id);
+
+        -- =================================================================
         -- MESSAGES (existing, unchanged)
         -- =================================================================
         CREATE TABLE IF NOT EXISTS messages (
@@ -1115,6 +1136,70 @@ class MiniDatabase:
             cursor = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,))
             row = cursor.fetchone()
             return dict(row) if row else None
+
+    def record_failure(
+        self,
+        task_id=None,
+        goal_id=None,
+        failure_kind=None,
+        task_goal=None,
+        worker_prompt_excerpt=None,
+        verdict_excerpt=None,
+        root_cause=None,
+        recovery_action=None,
+    ) -> None:
+        """Insert one row into the failures table.
+
+        Failure capture must never crash the pipeline: any error is
+        swallowed with a printed warning. Both excerpts are truncated to
+        2000 chars before insert.
+        """
+        try:
+            if worker_prompt_excerpt is not None:
+                worker_prompt_excerpt = str(worker_prompt_excerpt)[:2000]
+            if verdict_excerpt is not None:
+                verdict_excerpt = str(verdict_excerpt)[:2000]
+            query = (
+                "INSERT INTO failures (task_id, goal_id, failure_kind, "
+                "task_goal, worker_prompt_excerpt, verdict_excerpt, "
+                "root_cause, recovery_action) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+            )
+            with self._get_connection() as conn:
+                conn.execute(query, (
+                    task_id, goal_id, failure_kind, task_goal,
+                    worker_prompt_excerpt, verdict_excerpt,
+                    root_cause, recovery_action,
+                ))
+                conn.commit()
+        except Exception as e:
+            print(f"⚠️ record_failure failed: {e}")
+
+    def query_failures(self, failure_kind=None, task_id=None, limit=10) -> list[dict]:
+        """Return recent failures, newest first, optionally filtered.
+
+        Never raises: on any error returns an empty list.
+        """
+        try:
+            query = "SELECT * FROM failures"
+            params = []
+            clauses = []
+            if failure_kind is not None:
+                clauses.append("failure_kind = ?")
+                params.append(failure_kind)
+            if task_id is not None:
+                clauses.append("task_id = ?")
+                params.append(task_id)
+            if clauses:
+                query += " WHERE " + " AND ".join(clauses)
+            query += " ORDER BY created_at DESC LIMIT ?"
+            params.append(limit)
+            with self._get_connection() as conn:
+                cursor = conn.execute(query, params)
+                return [dict(row) for row in cursor.fetchall()]
+        except Exception as e:
+            print(f"⚠️ query_failures failed: {e}")
+            return []
 
     def get_root_tasks(self, status: Optional[str] = None) -> list[dict]:
         query = "SELECT * FROM tasks WHERE parent_id IS NULL"
