@@ -1,5 +1,53 @@
 # Root cause — plan-children close on cycle completion, not work success
 
+> ## ⚠️ FOURTH REVISION, 14:10 — the impact claim was wrong; the system caught it
+>
+> The revision below says of the 17:22:08 phantom closure: *"Nothing was
+> built and nothing recorded that."* **That is false, and commit `ce43c32`
+> repeats it.** The work WAS built. Verified in `.staged/` by reading the
+> files:
+>
+> | Claim | Verified |
+> |---|---|
+> | `db.py:3736` `append_failure_to_scratchpad()` | ✅ cap-aware, never raises |
+> | `handler.py` 191 / 1092 / 1127 / 1165 | ✅ four capture sites, one per failure path (`review_absent`, `worker_exception`, `worker_no_finish`, `reviewer_rejected`) |
+> | `run_cognitive.py:468` reviewer-rejected capture | ✅ wired |
+>
+> That is Part 1 of the failure-memory build, implemented and coherent.
+>
+> **How I got it wrong:** I read task-graph state and inferred "no work
+> happened" from statuses and empty `result_summary` fields. I never opened
+> the files. The system did, and reached the correct conclusion from the
+> better evidence.
+>
+> **What still stands:** the phantom closure is real. `task_6c353c7a` was
+> marked `done` in the same second its shadow was marked `failed`, with an
+> empty `result_summary`. Status meaning "a cycle ran" is still wrong and
+> `ce43c32` is still the right fix.
+>
+> **What does not stand:** the claim that phantom closures cause silent
+> LOSS of work. In these cases sibling tasks did the work on a path the
+> task-graph view did not show. The defect is a bookkeeping lie, not a
+> productivity black hole — materially smaller than this document argued.
+> The four-month "156 done children while the capability kept needing
+> rebuilding" story is therefore ALSO unproven: some of that may be real
+> work in `.staged/` that was never promoted, not work that never happened.
+> Do not cite it as established without checking the artifacts.
+>
+> **And the "it cannot self-diagnose" argument was wrong.** I claimed the
+> system provably could not detect this, because from the inside the work
+> completed. It detected it — by leaving the task graph and checking the
+> filesystem — then resolved both dead shadows via `resolved_task_ids`
+> with the reason "superseded duplicate dispatches… the identical work
+> verifiably landed via done twins," and separately flagged the stale
+> `.staged/run_cognitive.py` as missing the CREATED_WORK fix, having read
+> that commit through git_ingest. Its causal story was inverted (it read
+> the shadow as a duplicate rather than a child of the cycle), but its
+> conclusion and its action were right.
+>
+> Keep the fix. Discount the impact claims. Read artifacts before asserting
+> that work did not happen.
+
 > ## ⚠️ THIRD REVISION, 13:25 — observed live, and the earlier diagnosis was wrong
 >
 > This document twice said plan-children are **never closed**. They are.
