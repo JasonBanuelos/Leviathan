@@ -1,16 +1,40 @@
 # DEPLOY_NEXT — copy-paste sheet for the next redeploy
 
 *This is the concrete instantiation of RELAUNCH_RUNBOOK.md. **Updated
-2026-07-20: this is now the ENFORCE-FLIP redeploy from
-`claude/grounding-deploy-restart-verify-t2863a`** (the branch pointer
-lives authoritatively in the NEXT RESTART block below; §1 and the header
-were reconciled to it so the sheet is safe top-to-bottom). The prior
+2026-08-21: this is the ENFORCE-FLIP redeploy from
+`claude/grounding-deploy-spec-review-qdndo1`** (was `…-t2863a` — see the
+BRANCH CORRECTION below; the pointer is now consistent in the header, §1
+and the NEXT RESTART block, so the sheet is safe top-to-bottom). The prior
 instantiation was the 2026-07-16 warn boot from
 `claude/grounding-part2-directions-g6towd`; its one-time live-DB ops
 (listed under "Already done" below) remain done — do not redo them. The
 runbook stays the permanent process; this file is throwaway — run it top
 to bottom, then delete or overwrite it next deploy. Every command is
 copy-pasteable; ⚠️ marks a judgment point that needs your eyes.*
+
+> **🚨 BRANCH CORRECTION (2026-08-21).** This sheet previously pointed §1
+> at `claude/grounding-deploy-restart-verify-t2863a`. **That branch does
+> not contain the Kimi-K2.6 retirement fix** (`bd65593`) that the ARC
+> blocker below demands — deploying it means every API call fails on the
+> first cycle. The fix lives only on `…-qdndo1`, 13 commits ahead.
+> Cherry-picking `bd65593` back onto `t2863a` was evaluated and **rejected**:
+> it conflicts in `agents.py` (the very file that carries the model table)
+> and modify/deletes `test_report_composer.py`, which `2faed92` created —
+> i.e. it requires hand-resolving the boot-critical file and dropping its
+> test. Of the 13 commits `qdndo1` adds, **10 are docs-only** (`writeup/`,
+> OPEN_ITEMS, README, GOAL_DAG_REVIEW, ENGINEERING_PRACTICE, briefing);
+> the runtime delta is just `2faed92` (Locutus composer — inert behind
+> `LEVIATHAN_REPORT_AUTO`) and `28b3a3f` (**D2 conclude-delivery — ON by
+> default**, see the watch list). Deploy `qdndo1`.
+
+> **⚠️ NO `sqlite3` CLI ON THE ARC NODES.** Every `sqlite3 …` one-liner in
+> the original sheet is unrunnable here (`which sqlite3` → nothing). All of
+> them below have been rewritten as `python3 -` heredocs. Python's bundled
+> sqlite3 is 3.51.1 **with FTS5**, so writes-via-python3 remain fine.
+
+> **NOTE — schema names, for hand-written queries.** `goals` has
+> `description` (NOT `goal`); `goal_edges` uses `from_goal` / `to_goal` /
+> `relation` (NOT `src_goal_id` / `dst_goal_id`).
 
 **What ships this boot (enforce flip):** everything the warn boot carried
 (GROUNDING Part 2 direction handling + structural terminal-mode routing +
@@ -27,6 +51,23 @@ contents + per-gate watch items are in the NEXT RESTART block at the end.
   are typed. Verify below, don't redo.
 - `sweep_ungrounded_done.py` — reports clean.
 - `retire_task.py task_6ca4083a --include-children --apply` — done.
+- **§5 retirements — VERIFIED SETTLED 2026-08-21.** All four roots
+  (`task_03d97f89`, `task_23b448e7`, `task_f567e586`, `task_248d82f4`) are
+  terminal with **0 open descendants** across their 26/23/13/52-child
+  subtrees. The round-2 tool worked. §5 is now a verify-only step.
+- **§6 kind-typing — ALREADY APPLIED 2026-08-21.** All seven goals already
+  read `destination`. §6 is now a verify-only step.
+- **The §4c destination→direction edges are WIRED** (2026-08-21): the graph
+  audit reports **0 orphans**. This includes both edges the post-boot list
+  said to create by hand — see §7 and the post-boot block.
+
+**Deploy-state changes already applied to `.env` (2026-08-21):**
+- `MINI_VT_MODEL="Kimi-K2.6"` **removed** (the retired pin; roles now
+  resolve through `agents._MODEL_FAMILIES`, family `Kimi-K3`).
+- `LEVIATHAN_DONE_GATE` flipped `warn` → `enforce`. Exactly one such line.
+- Pre-deploy `.env`, the discarded `db.py` `trap_query()` append, and the
+  job-631401 salvage are preserved at
+  `~/leviathan_salvage/20260821-predeploy/`.
 
 ---
 
@@ -39,25 +80,36 @@ squeue -u j23
 
 ## 1. Pull the deploy branch
 
+✅ **DONE 2026-08-21** — recorded here so the sheet stays a faithful log;
+skip to §2 unless you are re-running from a clean slate.
+
 ⚠️ First clean the dirty live checkout (job 631401's stray `trap_query()`
 append to live `db.py`, ~03:00 07-17 — see the DIRTY CHECKOUT note in the
 NEXT RESTART block): `git status`, `git diff db.py`, then
-`git checkout -- db.py`. Keep `.staged/`, `quarantine/`, and the stray
-root test files (don't let a `git clean` eat them).
+`git checkout -- db.py`. **Preserve it first** — it is review material, not
+garbage. Keep `.staged/` and the stray root test files (don't let a
+`git clean` eat them). Note `quarantine/` does **not** exist on this
+checkout, despite the older note below.
 
 ```bash
-git fetch origin claude/grounding-deploy-restart-verify-t2863a
-git checkout claude/grounding-deploy-restart-verify-t2863a
-git pull
-# confirm you are at the intended tip (fdb07de or later):
+# preserve, then discard (scratchpad dies with the session job — use $HOME)
+D=~/leviathan_salvage/$(date +%Y%m%d)-predeploy; mkdir -p $D
+git diff db.py > $D/db.py.trap_query.patch; cp db.py $D/db.py.live-dirty
+cp .env $D/env.pre-deploy.bak
+git checkout -- db.py logs/cognitive-631401.err
+
+git fetch origin claude/grounding-deploy-spec-review-qdndo1
+git checkout -B deploy/qdndo1-$(date +%Y%m%d) origin/claude/grounding-deploy-spec-review-qdndo1
+# confirm you are at the intended tip (bd65593 or later):
 git log --oneline -1
 ```
 
-Then apply the enforce flip before booting (per the NEXT RESTART block):
+Then apply the enforce flip **and clear the retired model pin** before
+booting:
 
 ```bash
+sed -i '/^MINI_VT_MODEL=/d' .env                                    # K2.6 is RETIRED
 sed -i 's/^LEVIATHAN_DONE_GATE=.*/LEVIATHAN_DONE_GATE=enforce/' .env
-# (or delete the line — enforce is the default)
 ```
 
 ## 2. Snapshot the DB (before anything opens it)
@@ -70,25 +122,67 @@ cp data/cognitive_run.db data/cognitive_run.db.pre.$(date +%s)
 
 ```bash
 python3 -c "import run_cognitive"
-for t in test_*.py; do python3 "$t" >/dev/null 2>&1 && echo "PASS $t" || echo "FAIL $t"; done
+for t in test_*.py; do timeout 300 python3 "$t" >/dev/null 2>&1 && echo "PASS $t" || echo "FAIL $t"; done
 ```
 Any `FAIL`: stop and fix before booting.
+✅ **2026-08-21: 40/40 PASS** on `qdndo1` — including `test_conclude_delivery`
+and `test_report_composer` (the two runtime commits `qdndo1` adds over
+`t2863a`) and `test_rate_limiter` (bd65593's disarm).
+
+Also verify the model fix resolves — this is the whole point of this
+deploy, and it costs nothing to check offline:
+
+```bash
+set -a; source .env; set +a
+python3 -c "
+import agents; print('family:', agents.model_family())
+for r in [None,'brainstormer','classifier','locutus','worker','reviewer','consolidator']:
+    print(' ', r, '->', agents.get_model_name(r))"
+```
+Expect family `Kimi-K3` and **no** `⚠️ … not in ARC's served lineup` line.
+Any such warning means a stale `MINI_VT_MODEL*` pin survived §1.
 
 ## 4. Confirm the directions are typed (should print `direction` twice)
 
 ```bash
-sqlite3 data/cognitive_run.db "SELECT id, kind FROM goals WHERE id IN ('goal_argmax_jason_r','goal_dc072e53');"
+python3 - <<'PY'
+import sqlite3
+c = sqlite3.connect("file:data/cognitive_run.db?mode=ro", uri=True)
+for r in c.execute("SELECT id, kind, status FROM goals "
+                   "WHERE id IN ('goal_argmax_jason_r','goal_dc072e53')"):
+    print(" ", r)
+PY
 ```
+✅ **2026-08-21: PASS** — both `direction`, both `paused` (expected; the
+post-boot block unpauses `goal_dc072e53` ONLY).
 
-## 5. ⚠️ Audit roots still open (judge each: pause if children worth doing, else retire)
+## 5. ✅ Audit roots — VERIFY ONLY (settled 2026-08-21, nothing to retire)
+
+**All four roots are terminal with 0 open descendants** (subtrees of 26 /
+23 / 13 / 52 children, all closed). The two corrections below are kept as
+the record of how that was reached — you should not need to act on them.
+Re-verify cheaply, and only read on if the count is non-zero:
 
 ```bash
-# the three job-627421 reactivation-capped roots — inspect first
-sqlite3 data/cognitive_run.db "SELECT id, goal, status, reactivation_count FROM tasks WHERE id IN ('task_03d97f89','task_23b448e7','task_f567e586');"
-# task_248d82f4 — same done-root + open-children shape?
-python3 retire_task.py task_248d82f4                      # dry-run, lists open descendants
-# then, per your call:  python3 retire_task.py <id> --reason "<why>" --include-children --apply
+python3 - <<'PY'
+import sqlite3
+c = sqlite3.connect("file:data/cognitive_run.db?mode=ro", uri=True)
+for root in ('task_03d97f89','task_23b448e7','task_f567e586','task_248d82f4'):
+    n = list(c.execute("""
+      WITH RECURSIVE sub(id) AS (
+        SELECT id FROM tasks WHERE parent_id=?
+        UNION ALL SELECT t.id FROM tasks t JOIN sub s ON t.parent_id=s.id)
+      SELECT COUNT(*) FROM tasks WHERE id IN (SELECT id FROM sub)
+        AND status IN ('pending','active','failed','stuck')""", (root,)))[0][0]
+    print(f"  {root}: {n} open descendant(s)")
+PY
 ```
+Expect `0` four times. The ⏹️ MAX_REACTIVATIONS breadcrumbs stay absent.
+
+⚠️ **`retire_task.py` now requires `--reason` even for a dry-run** — the
+sheet's old bare `python3 retire_task.py <id>` exits 2 with a usage error.
+The dry-run form is `--reason "<why>" --include-children` *without*
+`--apply`.
 
 **⚠️ CORRECTION (job 631343 first-hour log, 2026-07-16):** the three
 capped roots were believed retired, but retire_task.py silently no-oped
@@ -101,19 +195,15 @@ open subtree and leaves the root's terminal status untouched. Re-run:
 
 ⚠️ **The old cherry-pick here is now OBSOLETE.** The fixed `retire_task.py`
 (BOTH rounds — see the SECOND CORRECTION below) is already in the deploy
-branch `t2863a` you pulled in §1. Do NOT `git checkout … 23ruic --
+branch `qdndo1` you pulled in §1. Do NOT `git checkout … 23ruic --
 retire_task.py` — that older copy predates round 2 and would regress the
-tool. Just run the retirements (only if the roots are still open — judge
-with the dry-run first):
+tool. **Historical only** — these retirements are already done; run them
+again only if the verify above returns non-zero:
 
 ```bash
 for r in task_03d97f89 task_23b448e7 task_f567e586; do
   python3 retire_task.py "$r" --reason "job-627421 capped root — remainder judged not worth doing (step 5)" --include-children --apply
 done
-# verify (expect 0; the ⏹️ lines also stop immediately):
-sqlite3 data/cognitive_run.db "WITH RECURSIVE sub(id) AS (SELECT id FROM tasks WHERE parent_id IN ('task_03d97f89','task_23b448e7','task_f567e586') UNION ALL SELECT t.id FROM tasks t JOIN sub s ON t.parent_id=s.id) SELECT COUNT(*) FROM tasks WHERE id IN (SELECT id FROM sub) AND status IN ('pending','active','failed','stuck');"
-# task_248d82f4: cheap re-confirm with the fixed tool (dry-run):
-python3 retire_task.py task_248d82f4
 ```
 
 **⚠️ SECOND CORRECTION (same evening):** the first fixed run still left
@@ -123,19 +213,41 @@ The tool now (a) walks via `db.get_scoped_project_state` itself, the
 sensor's own query, so the two views are identical by construction, and
 (b) after --apply re-reads the sensor's scope and prints a loud
 post-check PASS/FAIL — it exits 1 rather than claim a success the
-breadcrumb would contradict. (This round-2 tool is already in `t2863a`;
+breadcrumb would contradict. (This round-2 tool is already in `qdndo1`;
 no re-pull needed — just re-run, it's idempotent.) If the post-check
 still FAILS, capture the printed row ids plus:
 
 ```bash
-sqlite3 data/cognitive_run.db "SELECT id, parent_id, status, created_at, updated_at, substr(goal,1,60) FROM tasks WHERE status IN ('pending','active','failed','stuck');"
+python3 - <<'PY'
+import sqlite3
+c = sqlite3.connect("file:data/cognitive_run.db?mode=ro", uri=True)
+for r in c.execute("SELECT id, parent_id, status, created_at, updated_at, "
+                   "substr(goal,1,60) FROM tasks "
+                   "WHERE status IN ('pending','active','failed','stuck')"):
+    print(r)
+PY
 ```
 
 — created_at newer than the retire run means something is RE-CREATING
 tasks under a capped root (a different bug, worth the log); old
 timestamps mean a walk/keying quirk to chase with the row ids in hand.
 
-## 6. Type the six paused traps-build goals (all destinations)
+## 6. ✅ Type the six paused traps-build goals — ALREADY APPLIED (verify only)
+
+**2026-08-21: all seven already read `destination`.** Verify, don't redo:
+
+```bash
+python3 - <<'PY'
+import sqlite3
+c = sqlite3.connect("file:data/cognitive_run.db?mode=ro", uri=True)
+for g in ['goal_11bdd6e5','goal_d7dec3bd','goal_46e0f96a','goal_826cc2ff',
+          'goal_b042b18f','goal_0a4f27b7','goal_0947f76a']:
+    r = list(c.execute("SELECT kind, status, substr(description,1,48) "
+                       "FROM goals WHERE id=?", (g,)))
+    print(f"  {g}  {r[0][0]!r:<14} {r[0][1]:<8} {r[0][2]}" if r else f"  {g} MISSING")
+PY
+```
+Expect `'destination'` seven times. Only if one is wrong, re-apply it:
 
 ```bash
 python3 backfill_goal_kind.py --set-kind goal_11bdd6e5 --kind destination --apply   # failure-memory store (parent)
@@ -148,27 +260,67 @@ python3 backfill_goal_kind.py --set-kind goal_0a4f27b7 --kind destination --appl
 python3 backfill_goal_kind.py --set-kind goal_0947f76a --kind destination --apply
 ```
 
-## 7. Look at the goal graph (read-only; see the orphans + fragmentation)
+## 7. Look at the goal graph (read-only)
 
 ```bash
 python3 goal_graph_audit.py
 # writes goal_graph.mmd — view at https://mermaid.live or a ```mermaid block
 ```
-⚠️ Expect `goal_argmax_jason_r` to show "NOTHING points at this direction",
-and the freshly-typed destinations to show as orphans. That's #4c — the
-missing destination→direction edges. Don't hand-wire them here; the
-self-direction deliberation (step 11) is what proposes and creates them.
+
+⚠️ **EXPECTATION CORRECTED 2026-08-21 — the old text here is obsolete.**
+It said to expect `goal_argmax_jason_r` unserved and the freshly-typed
+destinations orphaned. Neither is true any more. Current reading:
+
+```
+goals: 103 | directions: 7  destinations: 23  untyped: 73
+edges: {'contributes_to': 115, 'requires': 24}
+  🧭 goal_argmax_jason_r   24 live descendants
+  🧭 goal_dc072e53         23 live descendants
+  orphaned live goals: none — every live goal reaches a direction. 🎉
+```
+
+The traps-build stack is fully wired, `Part 1 → … → Part 5` as a `requires`
+chain under `goal_11bdd6e5`, which `contributes_to` both directions. **#4c
+is closed for these goals** — including the two edges the post-boot block
+still tells you to hand-create (see the note there).
+
+Five directions do still show "NOTHING points at this direction" —
+`companionship`, `data_preservation`, `operational_stability`,
+`universal_reward`, `working_ethics`. Those are the seeded meta-goals; no
+destination has been judged to serve them yet. That is the live #4c
+remainder and it is what the step-11 deliberation is for. Don't hand-wire.
+
+⚠️ **NEW, worth your eyes: 73 of 103 goals are `untyped`** — most of the
+graph. The done-gate you are arming in §9 keys off `kind`. Not a boot
+blocker (the gate's subject goals are typed), but it is the largest
+un-swept surface in the DB and it is not tracked anywhere else in this
+sheet. Candidate for a `--reclassify` sweep (#20 tooling) post-boot.
 
 ## 8. Availability-override check
 
 ```bash
-sqlite3 data/cognitive_run.db "SELECT * FROM system_state WHERE key LIKE '%avail%';"
+python3 - <<'PY'
+import sqlite3
+c = sqlite3.connect("file:data/cognitive_run.db?mode=ro", uri=True)
+rows = list(c.execute("SELECT key, value FROM system_state WHERE key LIKE '%avail%'"))
+print(rows or "  (empty) — PASS")
+PY
 ```
 Pass = empty output OR a `locutus_available_until` timestamp in the
 PAST (locutus honors it only while it's in the future — `_active_until`;
 the row outlives the effect, so expired residue is normal). Only a
 FUTURE timestamp you didn't intend needs clearing:
-`DELETE FROM system_state WHERE key='locutus_available_until';`
+
+```bash
+python3 - <<'PY'
+import sqlite3
+c = sqlite3.connect("data/cognitive_run.db")
+c.execute("DELETE FROM system_state WHERE key='locutus_available_until'")
+c.commit(); print("cleared")
+PY
+```
+✅ **2026-08-21: PASS** — `locutus_available_until = 2026-07-07 16:00:00`,
+six weeks in the past. Expired residue, left in place.
 
 ## 9. Foreground smoke boot (ENFORCE this boot — the flip is live)
 
@@ -185,16 +337,32 @@ set -a; source .env; set +a
 echo "done-gate = ${LEVIATHAN_DONE_GATE:-<unset→enforce default>}"   # expect enforce
 python3 run_cognitive.py
 ```
+✅ **2026-08-21 pre-checks already satisfied:** `MINI_DB_PATH` is pinned
+absolute, and there is exactly one `LEVIATHAN_DONE_GATE=enforce` line (the
+stray `=warn` from the 07-16 boot was removed in §1, not appended over).
+
 ⚠️ If that grep shows a stray `=warn` line (left over from the 2026-07-16
 warn boot), delete it so it can't win the last-wins race:
 `sed -i '/^LEVIATHAN_DONE_GATE=warn$/d' .env` — then re-run the §1 flip.
-Watch for, in order: **migration lines — expect NONE on the real DB**
-(the only new-branch migration, `rebuilt goal_drift_flags`, fired at
-step 6's first open; the fresh-DB trio `added reactivation_count` /
-`added goal_id` / `built messages_fts` means you booted a WRONG/EMPTY
-DB — stop, check MINI_DB_PATH); Matrix `(device: DqR4hgZiiC (reused))`
-— a NEW device here = persistence broken, stop; startup ping; boot
-structural drain (≤2 last direction cycles is fine — see runbook).
+
+Watch for, in order:
+- **migration lines — expect NONE on the real DB.** The only new-branch
+  migration, `rebuilt goal_drift_flags`, fired at step 6's first open. The
+  fresh-DB trio `added reactivation_count` / `added goal_id` /
+  `built messages_fts` means you booted a WRONG/EMPTY DB — stop, check
+  `MINI_DB_PATH`.
+- **Matrix `(device: DqR4hgZiiC (reused))`** — a NEW device here means
+  persistence is broken. Stop.
+- **`📥 [git_ingest]`** — first boot on the live DB ingests the last 5
+  commits, then watermarks. Disable with `LEVIATHAN_GIT_INGEST=off`.
+- **NO `[RateLimit] pacing …` lines** — new as of bd65593. ARC dropped its
+  hourly/per-minute limits, so pacing defaults to disarmed. Pacing lines
+  still appearing means the disarm did not take.
+- **Model ids in `[API Call]` lines read `Kimi-K3*`, never `Kimi-K2.6`.**
+  A K2.6 id here means a stale pin survived and every call will fail.
+- startup ping; boot structural drain (≤2 last direction cycles is fine —
+  see runbook).
+
 Clean → Ctrl-C.
 
 ## 10. Submit + tail
@@ -209,6 +377,17 @@ global_fallback; 🧭 direction stalled-flags clear on the first
 consolidator pass, no 🚩 cycles on the two directions; `[STRUCTURAL_DROP]`
 occasional-only. Then: `python3 verify_backup.py`.
 
+⚠️ **NEW THIS DEPLOY — D2 conclude-delivery (`28b3a3f`) is ON by default.**
+It is the one genuinely new always-on outward behavior `qdndo1` adds over
+`t2863a`: when a deliberation concludes, its conclusion is now delivered at
+the conclude actuator instead of being dropped. This is wanted — #8's report
+never fired its delivery, and #22's horizon deliberation *requires*
+same-cycle delivery on conclude. But it means **the first concluding
+deliberation will message Jason**, which under the old build it would not
+have. If it misfires (spurious or malformed sends on conclude), the kill
+switch is `LEVIATHAN_CONCLUDE_DELIVERY=off` **alone** — do not un-flip the
+done-gate for it. Lead length is `LEVIATHAN_CONCLUDE_LEAD_CHARS` (900).
+
 ## 11. Once healthy — seed the self-direction deliberation (#8) + start watchdog
 
 ⚠️ First check what deliberations the boot itself opened — if the two
@@ -218,7 +397,13 @@ which is likely true), the first consolidator pass opens up to two
 this same question:
 
 ```bash
-sqlite3 data/cognitive_run.db "SELECT id, title, phase, status FROM deliberations WHERE status='active';"
+python3 - <<'PY'
+import sqlite3
+c = sqlite3.connect("file:data/cognitive_run.db?mode=ro", uri=True)
+for r in c.execute("SELECT id, title, phase, status FROM deliberations "
+                   "WHERE status='active'"):
+    print(" ", r)
+PY
 ```
 
 Seeding on top of those is fine but exceeds the active cap of 2 (the seed
@@ -239,7 +424,7 @@ wired (and the graph audit is the before/after).
 
 ---
 
-## NEXT RESTART — flip enforce (THIS boot, as of 2026-07-20)
+## NEXT RESTART — flip enforce (THIS boot, as of 2026-08-21)
 
 **Status update:** the ~24h warn read is done; this IS the enforce restart,
 and the flip + branch pointer are now front-loaded into §1 so the sheet runs
@@ -248,13 +433,29 @@ branch stack, the dirty-checkout cleanup, the post-boot sequence, and the
 post-flip watch list. The sed below is the same flip §1 already applies
 (idempotent — re-running is harmless).
 
+**2026-08-21:** the system has been DOWN since job 631401 took a SIGTERM
+mid-iteration 121 on 2026-07-17 07:07. Steps 0–8 were re-run and are green;
+this restart resumes from a five-week cold stop, not from a live system.
+
 ```bash
 sed -i 's/^LEVIATHAN_DONE_GATE=.*/LEVIATHAN_DONE_GATE=enforce/' .env
 # (or delete the line — enforce is the default), then restart via steps 0–10.
 ```
 
-**⚠️ BRANCH for that restart (updated 2026-07-20, second update):**
-deploy from `claude/grounding-deploy-restart-verify-t2863a` — it carries
+**⚠️ BRANCH for that restart (updated 2026-08-21, THIRD update — this
+supersedes the `t2863a` pointer below; see the BRANCH CORRECTION at the top
+of the sheet for why):** deploy from
+**`claude/grounding-deploy-spec-review-qdndo1`**. Everything described
+below as living on `t2863a` is still accurate — `qdndo1` is a strict
+descendant of it — and `qdndo1` adds, on top: the **ARC lineup fix**
+(`bd65593`: Kimi-K2.6 retired, family/tier table, pacing disarmed — the
+boot-critical one), **D2 conclude-delivery** (`28b3a3f`, ON by default, see
+§10), the **Locutus report composer** (`2faed92`, inert behind
+`LEVIATHAN_REPORT_AUTO`), and ten docs-only commits (`writeup/`,
+GOAL_DAG_REVIEW, README, OPEN_ITEMS #26/#27/#28/#29).
+
+The `t2863a` description that follows is retained for the branch-stack
+lineage — it carries
 **the #6/#17 build** (Locutus Phase 2 salience-as-code + draft
 read/rewrite tools: the altitude/dedup gate at the deliver() chokepoint
 — housekeeping refused with `⛔ [SALIENCE]` lines, near-duplicate sends
@@ -335,18 +536,29 @@ edit in that run correctly hit `.staged/`, and the quarantine layer
 stopped the staged set (that was the 🚨 message). Before step 1's
 checkout: `git status`, `git diff db.py`, then discard the append
 (`git checkout -- db.py`) — the reviewed path for that code is the
-quarantined/staged copy, not a live hotfix. Keep `.staged/`,
-`quarantine/`, and the stray root-level test files the run wrote (don't
-let a `git clean` eat them silently) — they're review/salvage material.
-(OPEN_ITEMS #23.)
+quarantined/staged copy, not a live hotfix. Keep `.staged/` and the stray
+root-level test files the run wrote (don't let a `git clean` eat them
+silently) — they're review/salvage material. (OPEN_ITEMS #23.)
+
+✅ **RESOLVED 2026-08-21.** The append is discarded and the tree is clean.
+The salvage is preserved at `~/leviathan_salvage/20260821-predeploy/`:
+`db.py.trap_query.patch`, `db.py.live-dirty`, `task_manager.py`,
+`test_trap_query.py`, `traps_store_audit.md`, `audit/`, and the pre-deploy
+`.env`. Note: **`quarantine/` does not exist** on this checkout — only
+`.staged/` does, so the older instruction to preserve it is moot. Also
+note the salvage deliberately lives under `$HOME`, **not** the session
+scratchpad, which is destroyed when the code-server job ends.
 
 Post-boot, in order — the #8 report is settled input now (recovered from
 the DB and read 2026-07-19; its Locutus delivery never fired):
-1. Wire the edges the report names — `goal_d7dec3bd → goal_11bdd6e5 →
-   goal_dc072e53` (add_goal_edge / #20 tooling), then unpause
-   **goal_dc072e53 ONLY** (argmax stays paused).
+1. ~~Wire the edges the report names — `goal_d7dec3bd → goal_11bdd6e5 →
+   goal_dc072e53`~~ **✅ ALREADY WIRED (verified 2026-08-21** — both are
+   present as `contributes_to`, and the graph audit reports 0 orphans).
+   Remaining action: unpause **goal_dc072e53 ONLY** (argmax stays paused).
 2. The report does NOT settle goal_0947f76a's kind, so:
    `python3 backfill_goal_kind.py --open-deliberation goal_0947f76a --apply`.
+   (It currently reads `destination`; the deliberation is about whether
+   that typing is *right*, so this is still live work.)
 3. Once the system is quiet:
    `python3 seed_horizon_deliberation.py --apply` (OPEN_ITEMS #22 — the
    horizon question; its report commissions the strategy paper as a
@@ -375,8 +587,34 @@ the `LEVIATHAN_DONE_GATE` value), so also watch:
   Jason has messaged within ~30 min, so testing it by chatting with the
   system won't fire it — that's by design, not a bug.
 
+Two more, **new to the `qdndo1` deploy** and NOT armed by the enforce flip
+(they are on by their own defaults):
+- **D2 conclude-delivery** (`28b3a3f`) — a concluding deliberation now
+  messages Jason at the conclude actuator. Wanted behavior (it is what
+  makes #22's required conclude-delivery work), but it is new outward
+  traffic. Kill switch: `LEVIATHAN_CONCLUDE_DELIVERY=off` alone.
+- **Model resolution** (`bd65593`) — `[API Call]` lines must read
+  `Kimi-K3*`. Any `Kimi-K2.6` id, or any `⚠️ … not in ARC's served lineup`
+  warning at boot, means a stale pin survived §1 and every call will fail.
+  Switch families with `LEVIATHAN_MODEL_FAMILY` (`GLM-5.2`,
+  `gpt-oss-120b`, `DeepSeek-V4-Flash`).
+
 ## If it goes sideways
 
 Rollback: watchdog → `~/leviathan_stable` + the step-2 snapshot. Gate
 panic: `LEVIATHAN_DONE_GATE=off` + `LEVIATHAN_WRITE_GUARD=off` in `.env`,
 restart. Don't hand-hotfix the live checkout — fix on a branch, redeploy.
+
+**Knob-by-knob, so you reach for the narrowest one:**
+
+| Symptom | Turn off |
+|---|---|
+| every API call fails / wrong model id | fix the `MINI_VT_MODEL*` pin; `LEVIATHAN_MODEL_FAMILY` |
+| decompositions bounce pathologically | `LEVIATHAN_F4_CONTEXT_GATE=warn` |
+| a legit report gets eaten | `LEVIATHAN_SALIENCE_GATE=warn` |
+| spurious sends when a deliberation concludes | `LEVIATHAN_CONCLUDE_DELIVERY=off` |
+| every review refused for no probe | reviewer bash tool is broken — capture the log |
+| done-refusals pile up, no deliberation opens | bug — capture the log before `LEVIATHAN_DONE_GATE=off` |
+| boot ingest misbehaves | `LEVIATHAN_GIT_INGEST=off` |
+
+Reach for `LEVIATHAN_DONE_GATE=off` **last** — it un-arms four gates at once.
