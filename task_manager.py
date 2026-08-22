@@ -6,6 +6,7 @@ to the task_events table for observability and auditability.
 """
 
 import json
+import time
 from typing import Optional
 from db import MiniDatabase
 
@@ -92,6 +93,32 @@ def transition_task_status(
         )
 
 
+def _capture_failure(db, task_id, reason):
+    """FAILURE_MEMORY_SPEC Part 1: append-only mechanical failure capture.
+    Best-effort: NEVER raises. Appends one line to the goal's scratchpad."""
+    try:
+        with db._get_connection() as conn:
+            row = conn.execute(
+                "SELECT goal_id FROM tasks WHERE id = ?", (task_id,)
+            ).fetchone()
+        goal_id = row["goal_id"] if row else None
+        if not goal_id:
+            return
+        ts = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+        summary = (reason or 'no reason given')[:300]
+        line = f'[FAILURE {ts}] source=task_failed task={task_id} :: {summary}'
+        pad = db.get_scratchpad(goal_id) or {}
+        existing = pad.get('content', '') or ''
+        projected = len(existing) + 1 + len(line)
+        if projected > 8000:
+            line = line[:max(0, 8000 - len(existing) - 1)]
+            if not line:
+                return
+        db.append_scratchpad(goal_id, line)
+    except Exception as e:
+        print(f'[failure-capture] skipped: {e}')
+
+
 def mark_task_failed(
     db: MiniDatabase,
     task_id: str,
@@ -100,6 +127,7 @@ def mark_task_failed(
 ) -> None:
     """Mark a task as failed and log the failure event."""
     transition_task_status(db, task_id, "failed", reason=reason, context=context)
+    _capture_failure(db, task_id, reason)
 
 
 def mark_task_stuck(
