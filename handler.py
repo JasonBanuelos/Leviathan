@@ -171,6 +171,18 @@ def _stamp_review_failed(db: MiniDatabase, task_id: str, err) -> None:
         print(f"⚠️  Stamped REVIEW_FAILED on {task_id}")
     except Exception as e2:
         print(f"⚠️  Could not stamp REVIEW_FAILED on {task_id}: {e2}")
+    try:
+        t = db.get_task(task_id) or {}
+        db.record_failure(
+            task_id=task_id,
+            goal_id=t.get('goal_id'),
+            failure_kind='review_absent',
+            task_goal=t.get('goal'),
+            worker_prompt_excerpt=t.get('worker_prompt'),
+            root_cause=str(err),
+        )
+    except Exception as e:
+        print(f"failure capture failed in _stamp_review_failed: {e}")
 
 def _compute_strategy_similarity(prompt_a: str, prompt_b: str) -> float:
     """Compute similarity ratio between two prompts using SequenceMatcher."""
