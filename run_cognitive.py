@@ -46,6 +46,27 @@ from context import ContextBuilder, ContextManifest, ContextTools
 from consolidation import ConsolidationEngine
 import locutus
 
+
+def _capture_failure(db, goal_id, source, task_id, summary):
+    """FAILURE_MEMORY_SPEC Part 1: append-only mechanical failure capture.
+    Best-effort: NEVER raises. Appends one line to the goal's scratchpad."""
+    try:
+        if not goal_id:
+            return
+        ts = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+        line = f'[FAILURE {ts}] source={source} task={task_id} :: {summary}'
+        pad = db.get_scratchpad(goal_id) or {}
+        existing = pad.get('content', '') or ''
+        projected = len(existing) + 1 + len(line)
+        if projected > 8000:
+            line = line[:max(0, 8000 - len(existing) - 1)]
+            if not line:
+                return
+        db.append_scratchpad(goal_id, line)
+    except Exception as e:
+        print(f'[failure-capture] skipped: {e}')
+
+
 # =====================================================================
 # Configuration
 # =====================================================================
@@ -1084,6 +1105,7 @@ def main():
                 db.increment_stuck_iterations(root_id)
                 stuck_after = db.get_stuck_iterations(root_id)
                 print(f"[DEBUG] stuck_iterations after increment: {stuck_after}")
+                _capture_failure(db, active_root.get('goal_id') if active_root else None, 'stuck_increment', root_id, f'stuck_iterations={stuck_after} (idle: no pending tasks, no structural/deliberation work)')
                 continue
 
             if failed_tasks:
@@ -1114,6 +1136,7 @@ def main():
             if result == HandlerResult.NO_ACTION:
                 print(f"[DEBUG] P4 NO_ACTION - incrementing stuck_iterations")
                 db.increment_stuck_iterations(root_id)
+                _capture_failure(db, active_root.get('goal_id') if active_root else None, 'stuck_increment', root_id, f'stuck_iterations={db.get_stuck_iterations(root_id)} (P4 NO_ACTION: {_p4_reason})')
             elif result in (HandlerResult.CREATED_WORK, HandlerResult.SWITCHED):
                 print(f"[DEBUG] P4 CREATED_WORK/SWITCHED - resetting stuck_iterations")
                 db.reset_stuck_iterations(root_id)
