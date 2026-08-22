@@ -18,23 +18,33 @@ retired Kimi-K2.6 lineup.
 
 ## What the data says
 
-Parsed every `[API Call]` / `streaming complete` pair across both jobs
-(61 brainstormer calls):
+Parsed every `[API Call]` / `streaming complete` pair across both jobs,
+**all roles**, 160 calls:
 
-| msgs | calls | empty | rate |
-|-----:|------:|------:|-----:|
-| 2  | 7  | 0 | 0% |
-| 4  | 7  | 0 | 0% |
-| 6  | 7  | 0 | 0% |
-| 8  | 7  | 0 | 0% |
-| 11 | 7  | 0 | 0% |
-| 13 | 26 | 4 | **15%** |
+| msgs | calls | empty |
+|-----:|------:|------:|
+| 2–12 | 89 | **0** |
+| 13 | 64 | **4** |
+| 14–22 | 5 | 0 |
+| 24 | 1 | **1** |
 
-**`msgs=13` is exactly and only the trimmed state.**
-`BRAINSTORMER_KEEP_LAST_MESSAGES = 10`, and
+By role: brainstormer 4/119, worker 1/13, consolidator 0/5,
+knowledge_scout 0/23.
+
+**The fault occurs only in deep conversations.** Eighty-nine calls at
+msgs≤12 produced zero empties. Both failure sites are deep: msgs=13 (the
+brainstormer's trimmed state) and msgs=24 (a worker mid-task).
+
+`msgs=13` is exactly and only the brainstormer's trimmed state —
+`BRAINSTORMER_KEEP_LAST_MESSAGES = 10` and
 `_prune_brainstormer_messages` (`agents.py:1282`) returns
-`head(2) + placeholder(1) + tail(10)` — so `2 + 1 + 10 = 13`. Every call at
-13 has been through the trim; every call below it has not.
+`head(2) + placeholder(1) + tail(10)` = 13. But that appears to be
+incidental: 13 is simply where the brainstormer spends all of its deep
+turns. The worker hit the same fault at 24, nowhere near a trim.
+
+**Corrected rate.** An earlier pass reported 15% at msgs=13 from partially
+parsed logs. Full parse gives **4/64 ≈ 6%** at msgs=13, and ~4% across all
+calls. Use these numbers.
 
 Ruled out:
 
@@ -49,21 +59,50 @@ Ruled out:
   returned 0/8 empty, all `finish_reason=stop`. The fault needs the real
   conversation state, not just the model.
 
-## What is NOT established
+## Hypothesis TESTED and REJECTED: trim adjacency
 
 The trim always produces **adjacent user-role turns** at `messages[1]`
-(initial user prompt) and `messages[2]` (the elision placeholder, which is
-constructed with `"role": "user"`). That is a real smell — a model handed
-two consecutive user turns can read the exchange as already satisfied, and
+(initial user prompt) and `messages[2]` (the elision placeholder, built
+with `"role": "user"`). That looked like a real smell — a model handed two
+consecutive user turns can read the exchange as already satisfied, and
 "short reasoning burst, zero content" is what that looks like on the wire.
 
-But adjacency is **constant** at msgs=13 while the fault is **15%**. So it
-cannot be the whole trigger. Something in the varying 10-message tail
-decides it. Do not treat the adjacency theory as confirmed.
+It does not survive testing. I ran a 40-call interleaved A/B against ARC
+reproducing the exact 13-message trim shape — `head(2) + placeholder(1) +
+tail(10)`, alternating assistant tool-calls and user results — with the
+only difference being the placeholder's role:
 
-The single most useful missing datum: **`finish_reason` on a failing call.**
-`_call_api_streaming` never reads it, so it is absent from the logs and from
-the exception. Capture it before theorising further.
+- **arm A** `role="user"` (current behaviour)
+- **arm B** `role="assistant"` (the proposed fix)
+
+**Result: 0 empties in either arm.** Against a 6% base rate, ~2 were
+expected. The synthetic shape does not reproduce the fault at all, so the
+experiment says nothing about A vs B — it says the *structure* is not the
+trigger. Adjacency is not supported, and patch P3 below should not be
+shipped on this reasoning.
+
+What that leaves: the fault needs a genuinely deep conversation carrying
+**real accumulated content** — actual system prompt, actual tool output,
+actual trajectory — not merely 13 message objects. My filler was
+synthetic and shallow. That is consistent with the worker failing at
+msgs=24 with real task context.
+
+I could not isolate it further offline without reproducing the full
+brainstormer prompt stack, which is a bigger job than it is worth when
+production will answer directly.
+
+## The one datum that would settle it
+
+**`finish_reason` on a failing call.** `_call_api_streaming` never reads
+it, so it is absent from the logs and from the exception. It separates
+"model hit its token budget mid-reasoning" (`length` → raise the budget)
+from "model stopped cleanly having emitted nothing" (`stop` → a
+prompt/state problem). Every probe I ran returned `stop`, but no probe
+reproduced the fault, so that tells us nothing about the failing case.
+
+This is why **P1 (instrument) is the recommended next step** rather than
+any speculative fix: deploy it and the next occurrence answers the question
+for free.
 
 ## Second, unrelated fault — the ARC 500s
 
@@ -99,18 +138,50 @@ perfectly well. My first pass made exactly this error and briefly showed
 Only the **brainstormer** is sequential enough for naive log pairing. Filter
 by role before drawing any conclusion from call/completion pairs.
 
+## ⚠️ The number that actually matters (larger sample, 22:00)
+
+Re-measured over 201 calls in job 719115 — **the per-call rate is only 4%
+(8/201) and roughly uniform above msgs≈8** (0/66 at msgs 2–6; 8/135 at
+msgs≥8). The earlier "only at 13 and 24" reading was small-sample noise;
+msgs=13 dominates the counts simply because that is where most brainstormer
+calls sit.
+
+**But a 4% per-call rate is a ~60% per-ITERATION failure rate**, because one
+empty response aborts the whole cycle and an iteration makes ~14 API calls:
+
+```
+P(call empty)          = 0.04
+P(iteration survives)  = 0.96^14  ≈ 0.57   → ~43% fail
+observed               = 8 of 13 completed iterations failed ≈ 62%
+```
+
+That is the entire reason the system looks like it is falling over while
+each individual call is 96% fine. Iterations 8, 9, 11, 12 and 13 all died
+this way in a twenty-minute stretch.
+
+**This reorders the patches below.** P2 is no longer a nice-to-have that
+"reduces an 8–15% fault" — it is the difference between a system that fails
+most cycles and one that completes them:
+
+```
+with one in-call retry:  0.04^2 = 0.0016
+P(iteration fails)    =  1 - 0.9984^14 ≈ 2%
+```
+
+**~60% → ~2% per-iteration failure, from a single retry.** Ship P2 first.
+
 ## Proposed patches (NONE APPLIED)
 
-In recommended order.
+**P2 — make the fault non-fatal. DO THIS FIRST.** In
+`_call_api_streaming`, when `content` is empty, retry once in-call before
+raising. Provider-agnostic, fixes the symptom regardless of which theory is
+right, and the arithmetic above says it recovers most of the system's
+throughput on its own. Patch 01 implements this.
 
-**P1 — instrument (do this first, it is free).** Capture `finish_reason` in
-the streaming loop and include it in both the completion log line and the
-`RuntimeError`. Without it the next investigation starts where this one did.
-
-**P2 — make the fault non-fatal.** In `_call_api_streaming`, when `content`
-is empty but `reasoning` is non-empty, retry once in-call before raising.
-This is provider-agnostic and fixes the symptom regardless of which theory
-is right. Cheapest real win: an 8–15% per-call fault becomes ~1–2%.
+**P1 — instrument (bundled into the same patch).** Capture `finish_reason`
+and include it in the completion log line and the `RuntimeError`. Without
+it the next investigation starts where this one did. Free, and it rides
+along with P2.
 
 **P3 — the adjacency experiment.** Give the placeholder `"role":
 "assistant"`, or fold its text into `messages[1]`, so the trim stops

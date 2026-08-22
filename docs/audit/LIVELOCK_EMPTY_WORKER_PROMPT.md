@@ -1,8 +1,34 @@
 # Livelock — decomposition produced undispatchable children (2026-08-21)
 
-**This is the reason the system did no work tonight.** It is not a crash,
-nothing is in an error state, and no gate fired. The pipeline is healthy,
-busy, and permanently stuck.
+> ## ⚠️ CORRECTION, 22:15 — this document overstated the problem
+>
+> I wrote the original version at 21:45 off a 40-minute window in which
+> nothing had dispatched, and concluded the system was globally stuck. **It
+> is not.** By 22:15, with more data:
+>
+> - **5 tasks reached `done`**, one of them a real worker execution
+>   (`task_1d92a594`, worker_prompt 1890 chars, result 2615 chars).
+> - **2 more dispatched and failed** (`task_362bed1a` wp=5910,
+>   `task_0264c2d9` wp=4137) — dispatched, so not blocked by this bug.
+> - **Pending leaves went 23 → 20.** The backlog is draining, not frozen.
+> - Two self-modification promotions landed, one of them genuinely useful
+>   (the Part 5 `trap_write` wiring).
+>
+> Most importantly: tonight's decompositions produced `task_1d92a594` and
+> `task_0264c2d9` **with** worker prompts. So `worker_prompt` generation is
+> **inconsistent, not universally broken**, and the "four-month systemic
+> failure" framing below is wrong.
+>
+> **What survives:** the livelock on `task_bb06f3da` is real and specific —
+> its two children genuinely lack prompts, it genuinely keeps reactivating,
+> and the 20 undispatchable leaves are genuinely undispatchable. But they
+> are mostly stale April/July residue, not a live blocker on everything.
+> Read the rest of this document as being about *one stuck root and an old
+> backlog*, not about a dead system.
+
+**The root `task_bb06f3da` is stuck.** It is not a crash, nothing is in an
+error state, and no gate fired. It is healthy, busy, and going nowhere —
+while other work proceeds around it.
 
 ## The state
 
@@ -74,6 +100,46 @@ That is a *self-inflicted repeat* of the condition §5 was written to fix,
 arriving from a new direction: last time the roots were capped and their
 subtrees were never retired; this time a fresh decomposition walks into the
 cap because its output was never executable.
+
+## It is not two tasks — it is the whole backlog
+
+Checked after writing the above, and the finding is considerably larger
+than one bad decomposition. Every pending task in the DB is a leaf (no
+pending parents at all), and almost none of them can run:
+
+```
+pending leaves:                 23
+  dispatchable (worker_prompt): 1
+  undispatchable (wp empty):    22
+```
+
+By creation date, the 22:
+
+| When | Count | What |
+|---|---|---|
+| 2026-04-07 | 3 | loop-trap registry / documentation tasks |
+| 2026-07-06 | 1 | containerized benchmark execution |
+| **2026-07-17** | **17** | **the failure-memory / trap_write build** |
+| 2026-08-22 | 2 | tonight's two children |
+
+**The entire failure-memory build backlog — 17 leaves created on 2026-07-17
+— has never been dispatchable.** That is the project the system is
+currently assigned to, has been re-decomposing, and keeps failing to
+advance. It is not blocked on reasoning, model quality, or the gates. Every
+leaf it would need to execute was written without a `worker_prompt`, and
+`get_executable_leaves` filters all of them out.
+
+This reframes tonight: the livelock is not a new fault introduced by one
+decomposition. It is a four-month accumulation surfacing, and tonight's
+decomposition added two more to the pile in exactly the same way. Whatever
+writes children is not reliably writing their `worker_prompt`, and has not
+been for months.
+
+A caution on one number: 257 *done* tasks also lack a `worker_prompt`, which
+initially looked like evidence the field is optional. Do not read it that
+way without checking — those are plausibly historical intermediate nodes
+that completed when their children did. The pending set is unambiguous
+because it is all leaves.
 
 ## The actual gap
 

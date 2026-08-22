@@ -103,18 +103,82 @@ I did not cancel the watchdog: `scancel` requires approval and you were
 asleep. Check `git log --oneline` for further `[ctOS]` commits before
 doing anything else.
 
-## Recovery
+## ⚠️ A SECOND promotion landed at 21:46 — and it changes the recovery
 
-Restore the good `db.py` without rewriting history:
+`badb00c [ctOS] promoted staged changes 20260821_214618`, 33 minutes after
+the first. **This one is legitimate**: +39 lines, purely additive, across
+`agents.py` / `db.py` / `run_cognitive.py` — the system's own current work
+wiring up the Part 5 `trap_write` tool. This is the self-modification
+capstone functioning correctly, and it is not the same category of event as
+the first promotion. My counter fix in `run_cognitive.py` survived it
+intact (verified: `last_iteration_failed` still at lines 657/682/684/1130).
+
+But it now **depends on the regressed `db.py`**, which is what makes
+recovery harder than it was an hour ago:
+
+- Promotion 2 added `MiniDatabase.append_trap`, a thin wrapper that
+  delegates to a **module-level `append_trap(conn, text)`**.
+- That module-level function — along with `write_trap` and `get_traps` —
+  exists only in the July `db.py` that promotion 1 installed
+  (db.py:4302 / 4317 / 4433).
+- The good `db.py` at `55c58f4` contains **none** of them.
+
+So the naive recovery is now actively wrong:
 
 ```bash
-git checkout 55c58f4 -- db.py
-for t in test_*.py; do timeout 300 python3 "$t" >/dev/null 2>&1 \
-  && echo "PASS $t" || echo "FAIL $t"; done      # expect 40/40
+git checkout 55c58f4 -- db.py      # ❌ DO NOT — fixes 7 functions, breaks trap_write
 ```
 
-Then decide what to do with `94823f8` / `0d801ee` — they are still in
-history and the branch is ahead of origin, so nothing is published yet.
+It would restore the qdndo1 functions and simultaneously break the tool
+promotion 2 just built, with a `NameError` at first use.
+
+## Recovery — this is a MERGE, not a checkout
+
+`db.py` now needs the union of two lineages: the qdndo1 functions promotion
+1 deleted, plus the traps functions promotions 1 and 2 depend on.
+
+```bash
+# 1. start from the known-good qdndo1 db.py
+git checkout 55c58f4 -- db.py
+
+# 2. re-add the traps layer that the promoted code calls. From the
+#    post-promotion db.py, that is the three module-level functions
+#    plus the MiniDatabase.append_trap wrapper:
+git show badb00c:db.py | sed -n '/^def get_traps/,$p'   # inspect first
+#    …then port get_traps / write_trap / append_trap and the wrapper across.
+
+# 3. the gate that should have run in the first place
+for t in test_*.py; do timeout 300 python3 "$t" >/dev/null 2>&1 \
+  && echo "PASS $t" || echo "FAIL $t"; done      # target 40/40
+python3 -c "import db; print(hasattr(db,'append_trap'), hasattr(db,'parse_done_condition'))"
+#    expect: True True   ← both lineages present
+```
+
+Verified before the second promotion: step 1 alone gave a clean **40/40**
+(tested in an isolated worktree, live tree untouched). Steps 2–3 are the
+new work the second promotion created.
+
+Two independent copies of the good `db.py` exist and are byte-identical:
+git `55c58f4`, and `.backup/20260821_211332/db.py` written by the watchdog
+itself. There is also `.backup/20260821_214617/` from promotion 2.
+
+Nothing is published — the branch is ahead of origin, so `94823f8`,
+`0d801ee`, `badb00c` and `2ad3a9f` are all still local and can be reverted,
+squashed or merged however you prefer.
+
+## Expect more of these by morning
+
+Two promotions in 33 minutes, and the watchdog re-checks every 120s. Each
+is git-committed with a `.backup/` and a pre-promotion commit, so each stays
+individually recoverable — but they stack on the regressed base, and every
+one makes the merge above a little wider.
+
+I let this continue deliberately. You said going to bed was "the perfect
+opportunity to give it some time to do its thing and give us results", and
+stopping the watchdog would have stopped exactly that — the legitimate
+self-modification loop, which promotion 2 shows is working. Cancelling it
+also needs an approval I could not get. **Count the `[ctOS]` commits before
+you start merging** (`git log --oneline | grep ctOS`).
 
 ## Recommendations
 

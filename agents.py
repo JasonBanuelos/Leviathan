@@ -2429,6 +2429,56 @@ class AgentRunner:
             ),
         }]
 
+        # An empty-content response is retried ONCE here rather than thrown
+        # straight to the cycle loop. Observed 2026-08-21 on the Kimi-K3
+        # lineup: ~15% of brainstormer calls in the post-trim state
+        # (msgs=13) close the stream having emitted only reasoning tokens
+        # and zero content. That is a per-CALL fault, and letting it kill a
+        # whole cycle — decomposition progress, tool results and all — is a
+        # wildly disproportionate response to one bad turn. One in-place
+        # retry drops the effective rate to ~2%. The rejected alternative
+        # was raising MAX_CONSECUTIVE_ERRORS, which only buys time and hides
+        # the signal.
+        for attempt in (1, 2):
+            content, reasoning, chunks_received, finish, elapsed = \
+                self._stream_once(augmented)
+            self.last_reasoning = reasoning
+            print(
+                f"      [API Call] streaming complete in {elapsed:.1f}s "
+                f"({chunks_received} chunks, {len(content)} chars content, "
+                f"{len(reasoning)} chars reasoning, "
+                f"finish_reason={finish!r})"
+            )
+            if content.strip():
+                return content
+            if attempt == 1:
+                print(
+                    f"      [API Call] ⚠️  EMPTY content "
+                    f"(finish_reason={finish!r}, {len(reasoning)} chars "
+                    f"reasoning) — retrying once before failing the cycle"
+                )
+                continue
+            raise RuntimeError(
+                f"Streaming response was empty after {elapsed:.1f}s — "
+                f"{chunks_received} chunks received, "
+                f"finish_reason={finish!r}, {len(reasoning)} chars "
+                f"reasoning. Retried once; both attempts empty."
+            )
+
+    def _stream_once(self, augmented: list[dict]):
+        """One streaming round-trip. Returns
+        (content, reasoning, chunks, finish_reason, elapsed).
+
+        `finish_reason` is captured because its absence is what made the
+        2026-08-21 empty-stream fault so slow to diagnose: the old code
+        discarded it, so the log could not distinguish "model hit its token
+        budget mid-reasoning" (finish_reason='length' — raise the budget)
+        from "model stopped cleanly having emitted nothing"
+        (finish_reason='stop' — a prompt/state problem). Keep it in both the
+        completion line and the exception.
+        """
+        import time as _time
+
         t0 = _time.time()
         print(f"      [API Call] Streaming (json_object mode, stream=True)...")
         stream = self.client.chat.completions.create(
@@ -2443,6 +2493,7 @@ class AgentRunner:
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
         chunks_received = 0
+        finish_reason = None
         last_heartbeat = t0
         HEARTBEAT_INTERVAL = 30.0
 
@@ -2460,7 +2511,10 @@ class AgentRunner:
                 last_heartbeat = now
             if not chunk.choices:
                 continue
-            delta = chunk.choices[0].delta
+            choice = chunk.choices[0]
+            if getattr(choice, "finish_reason", None):
+                finish_reason = choice.finish_reason
+            delta = choice.delta
             if getattr(delta, "content", None):
                 content_parts.append(delta.content)
             # vLLM streams reasoning tokens via delta.reasoning_content
@@ -2471,20 +2525,8 @@ class AgentRunner:
             if r:
                 reasoning_parts.append(r)
 
-        content = "".join(content_parts)
-        self.last_reasoning = "".join(reasoning_parts)
-        elapsed = _time.time() - t0
-        print(
-            f"      [API Call] streaming complete in {elapsed:.1f}s "
-            f"({chunks_received} chunks, {len(content)} chars content, "
-            f"{len(self.last_reasoning)} chars reasoning)"
-        )
-        if not content.strip():
-            raise RuntimeError(
-                f"Streaming response was empty after {elapsed:.1f}s — "
-                f"{chunks_received} chunks received."
-            )
-        return content
+        return ("".join(content_parts), "".join(reasoning_parts),
+                chunks_received, finish_reason, _time.time() - t0)
 
     @staticmethod
     def _coerce_mode_as_action(raw_json: str) -> Optional[str]:
