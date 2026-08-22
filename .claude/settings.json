@@ -1,0 +1,44 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(*)",
+      "Read(//home/j23/Leviathan/**)",
+      "Read(//home/j23/leviathan_stable/**)",
+      "Read(//home/j23/leviathan_salvage/**)"
+    ],
+    "ask": [
+      "Bash(scancel:*)",
+      "Bash(sbatch:*)",
+      "Bash(git push:*)",
+      "Bash(git reset --hard:*)",
+      "Bash(git clean:*)",
+      "Bash(git checkout:*)",
+      "Bash(rm:*)",
+      "Bash(rmdir:*)",
+      "Bash(mv:*)",
+      "Bash(chmod:*)",
+      "Bash(chown:*)",
+      "Bash(kill:*)",
+      "Bash(pkill:*)",
+      "Bash(sed -i:*)",
+      "Bash(truncate:*)",
+      "Bash(dd:*)",
+      "Bash(curl:*)",
+      "Bash(wget:*)",
+      "Bash(rclone:*)",
+      "Bash(pip install:*)",
+      "Bash(pip3 install:*)",
+      "Bash(conda:*)",
+      "Bash(python3 run_cognitive.py:*)",
+      "Bash(python3 seed_*.py:*)",
+      "Bash(python3 retire_task.py:* --apply)",
+      "Bash(python3 backfill_goal_kind.py:* --apply)"
+    ],
+    "deny": [
+      "Bash(rm -rf /:*)",
+      "Bash(rm -rf ~:*)",
+      "Bash(git push --force:*)",
+      "Bash(git push -f:*)"
+    ]
+  }
+}
