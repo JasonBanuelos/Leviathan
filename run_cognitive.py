@@ -1806,6 +1806,78 @@ def _run_brainstormer_cycle(
             return json.dumps({"ok": True, "goal_id": gid,
                                "status": "paused", "changed": True})
 
+        def _resume_goal_tool(gid: str, reason: str) -> str:
+            # The missing half of pause_goal (2026-08-22). Until now the goal
+            # lifecycle was a one-way ratchet: pause_goal, mark_goal_done and
+            # retire_task could all STOP work, and nothing could restart it.
+            # The only update_goal_status(..., 'active') call in the tree was
+            # in a test. Over months that parked 23 destinations and a
+            # direction with no path back, and the system could not report the
+            # problem because a missing tool is invisible from the inside —
+            # it reads as "nothing to do", not "I cannot resume anything".
+            #
+            # Scope: DESTINATIONS ONLY. Directions are Jason's to set — the
+            # deploy sheet treats unpausing a direction as a human decision
+            # (argmax_jason_r is paused deliberately at priority 100), so the
+            # tool refuses them rather than letting a cycle re-aim the system.
+            #
+            # Deliberately UNCAPPED. The obvious guard is "at most N active
+            # destinations", but the brainstormer can already survey the
+            # paused set with read SQL and sees goals_by_status in its
+            # context manifest, so it can choose where its API calls go. A cap
+            # would substitute a constant for that judgement. Jason's call,
+            # 2026-08-22: no cap so long as it can look over the options and
+            # pick.
+            #
+            # `reason` is required and chronicled, so resumes are as auditable
+            # as pauses — a resumed goal should be as explicable as a parked
+            # one.
+            reason = (reason or "").strip()
+            if not reason:
+                return json.dumps({
+                    "ok": False,
+                    "error": "resume_goal requires a reason — say why this "
+                             "goal is worth spending cycles on now.",
+                })
+            try:
+                goal = db.get_goal(gid)
+                if goal is None:
+                    return json.dumps({"ok": False, "error": "no such goal"})
+                kind = goal.get("kind")
+                if kind != "destination":
+                    return json.dumps({
+                        "ok": False,
+                        "error": f"resume_goal only resumes destinations; "
+                                 f"{gid} is kind={kind!r}. Directions are set "
+                                 f"by Jason — ask him rather than re-aiming "
+                                 f"the system yourself.",
+                    })
+                if goal.get("status") == "active":
+                    return json.dumps({
+                        "ok": True, "goal_id": gid, "status": "active",
+                        "changed": False, "note": "Goal was already active.",
+                    })
+                if goal.get("status") == "done":
+                    return json.dumps({
+                        "ok": False,
+                        "error": f"{gid} is done, not paused. Reopening a "
+                                 f"closed goal is a different decision — "
+                                 f"create a new goal or raise it with Jason.",
+                    })
+                db.update_goal_status(gid, "active")
+                msg = (f"▶️  [RESUME_GOAL] {gid} paused -> active "
+                       f"(pri={goal.get('priority')}): {reason}")
+                print(msg)
+                try:
+                    db.save_message("system", msg)
+                except Exception:
+                    pass
+            except Exception as e:
+                return json.dumps({"error": f"{type(e).__name__}: {e}"})
+            return json.dumps({"ok": True, "goal_id": gid,
+                               "status": "active", "changed": True,
+                               "reason": reason})
+
         def _add_goal_edge_tool(from_goal: str, to_goal: str, relation: str) -> str:
             try:
                 db.add_goal_edge(from_goal, to_goal, relation)
@@ -1897,6 +1969,7 @@ def _run_brainstormer_cycle(
         brainstormer.tools["set_decomposition_status"] = _set_decomposition_status_tool
         brainstormer.tools["mark_goal_done"] = _mark_goal_done_tool
         brainstormer.tools["pause_goal"] = _pause_goal_tool
+        brainstormer.tools["resume_goal"] = _resume_goal_tool
         brainstormer.tools["update_goal_priority"] = _update_goal_priority_tool
 
     # --- Stale-leaf confirmation tools (§54 candidate 1) ---

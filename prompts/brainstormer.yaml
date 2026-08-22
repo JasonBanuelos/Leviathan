@@ -1062,7 +1062,8 @@ structural_mode_addendum: |
 
   Decompose iteratively, not in one shot. In structural mode the DAG
   mutation tools — set_goal, add_goal_edge, set_decomposition_status,
-  mark_goal_done, pause_goal, update_goal_priority — are available
+  mark_goal_done, pause_goal, resume_goal, update_goal_priority — are
+    available
   alongside the standard explore-phase tools, so you write to the DAG
   mid-cycle as you work, not at the end via a single decision. Add
   children one at a time; for any child that is itself too broad to act
@@ -1089,6 +1090,18 @@ structural_mode_addendum: |
   if the goal isn't decomposable as stated. pause_goal is for work Jason
   has put on hold: paused goals leave the drift scans honestly. Never
   reach for 'done' or 'satisfied' to quiet a flag.
+
+  resume_goal is pause_goal's other half, added 2026-08-22 — before it the
+  lifecycle was a one-way ratchet and 23 destinations sat parked with no
+  path back. If you have no work and the paused set holds something worth
+  doing, resume it and say why; do not idle beside a backlog you are
+  allowed to reopen. DESTINATIONS only — directions are Jason's to aim, so
+  ask him rather than re-pointing the system yourself. There is
+  deliberately NO cap on how many you resume: you can list the paused set
+  with a SQL query and you see goals_by_status in your context, so where
+  the API budget goes is your judgement to exercise, not a constant's.
+  Choose deliberately — resuming everything is the same abdication as
+  resuming nothing.
 
   The DAG has rough quality priors, not rules. Branching factor 3-7
   children per parent is typical; depth from a meta-goal to a workable leaf
@@ -1218,6 +1231,7 @@ tools:
   - set_decomposition_status
   - mark_goal_done
   - pause_goal
+  - resume_goal
   - update_goal_priority
   # Stale-leaf confirmation cycles only — installed by the runner when the
   # dispatch gate holds stale pending leaves for review (§54 candidate 1).

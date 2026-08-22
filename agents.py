@@ -387,6 +387,7 @@ class BrainstormerAction(BaseModel):
         "set_decomposition_status",
         "mark_goal_done",
         "pause_goal",
+        "resume_goal",
         "update_goal_priority",
         "confirm_task_dispatch",
         "retire_task",
@@ -645,6 +646,12 @@ class BrainstormerAction(BaseModel):
         description="Why the leaf is being retired (action='retire_task', "
         "required). Stored on the task as its result_summary so the record "
         "explains itself."
+    )
+    resume_reason: Optional[str] = Field(
+        default=None,
+        description="Why this paused destination is worth spending cycles on "
+        "now (action='resume_goal', required). Chronicled, so a resume is as "
+        "explicable after the fact as a pause."
     )
 
     # --- Knowledge-scout dispatch (§19 item 3 / sub-stage 1e) ---
@@ -1980,6 +1987,19 @@ class AgentRunner:
             if "pause_goal" in tools:
                 return tools["pause_goal"](gid)
             return '{"error": "No pause_goal tool available (structural mode only)"}'
+
+        elif action == "resume_goal":
+            gid = parsed.goal_id or ""
+            why = (parsed.resume_reason or "").strip()
+            print(f"      [ResumeGoal]: {gid} — {why[:70]}")
+            if not gid:
+                return '{"error": "resume_goal requires goal_id"}'
+            if not why:
+                return ('{"error": "resume_goal requires reason — say why this '
+                        'goal is worth spending cycles on now"}')
+            if "resume_goal" in tools:
+                return tools["resume_goal"](gid, why)
+            return '{"error": "No resume_goal tool available (structural mode only)"}'
 
         elif action == "update_goal_priority":
             gid = parsed.goal_id or ""
