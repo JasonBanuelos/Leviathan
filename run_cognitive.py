@@ -651,6 +651,10 @@ def main():
 
     iteration = 0
     consecutive_errors = 0
+    # True when the PREVIOUS iteration raised. Drives the top-of-loop reset
+    # below; see the comment there for why the reset cannot live at the
+    # bottom of the try block.
+    last_iteration_failed = False
     # Per-window structural-cycle budget so in-loop structural prioritization
     # (PRIORITY 1.5 below) can outrank task work without starving it.
     structural_budget = {"window_start": 0, "count": 0}
@@ -662,6 +666,22 @@ def main():
     active_root = None
 
     while True:
+        # Clear the consecutive-error counter here, at the TOP, rather than
+        # at the bottom of the try block. The loop body has 17 `continue`
+        # statements (idle, structural, deliberation and message lanes all
+        # exit that way), and every one of them skips the bottom of the try
+        # — so a reset placed there is only reachable on the P4 path. That
+        # made `consecutive_errors` a ratchet instead of a consecutive
+        # count: healthy non-P4 iterations never cleared it, and occasional
+        # transient API faults accumulated until the MAX_CONSECUTIVE_ERRORS
+        # shutdown fired on a system that was not actually failing.
+        # Observed live on job 719112 (2026-08-21): iteration 2 succeeded
+        # between two stream faults and the counter still went 1 → 2.
+        # Keying off the previous iteration's outcome restores the intended
+        # semantics without touching all 17 exit points.
+        if not last_iteration_failed:
+            consecutive_errors = 0
+        last_iteration_failed = False
         try:
             iteration += 1
 
@@ -1098,11 +1118,16 @@ def main():
                 print(f"[DEBUG] P4 CREATED_WORK/SWITCHED - resetting stuck_iterations")
                 db.reset_stuck_iterations(root_id)
 
+            # Redundant since the top-of-loop reset above, which is the
+            # mechanism now — kept because this is the one path that clears
+            # the counter WITHIN an iteration, and removing it would suggest
+            # the P4 path is special when it no longer is.
             consecutive_errors = 0
 
         except KeyboardInterrupt:
             raise
         except Exception as e:
+            last_iteration_failed = True
             consecutive_errors += 1
             print(f"\n⚠️  Loop iteration {iteration} failed: {type(e).__name__}: {e}")
             traceback.print_exc()
