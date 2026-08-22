@@ -2174,15 +2174,42 @@ def _run_brainstormer_cycle(
             brainstormer.tools.pop(_k, None)
         # Release a structural claim (if any) before the function returns.
         # Default ladder:
-        #   exception or bs_output is None → 'failed'
+        #   exception or bs_output is None → 'needed'  (retry; see below)
         #   bs_output.terminal_status set  → use it (§19 item 2 piece 3:
         #     brainstormer-initiated terminal signal)
         #   otherwise                      → 'satisfied'
         # release_decomposition raises if the claim was lost mid-cycle;
         # catch and log so the cycle exit is always clean.
+        #
+        # The crash branch released 'failed' until 2026-08-22, which
+        # conflated two different facts in one field: "the cycle died" and
+        # "this goal cannot be decomposed as stated". Only the second is a
+        # judgement, and only the second should stick — but the structural
+        # dispatcher picks up 'needed' and nothing ever moves a goal off
+        # 'failed', so a single transient API fault parked a goal forever.
+        #
+        # Observed live: goal_b042b18f (failure-memory Part 4) was chosen by
+        # the system's own self-direction deliberation at 22:29, claimed by a
+        # structural cycle at 22:38, and that cycle died on a double
+        # empty-stream fault. The teardown wrote 'failed'. The goal stayed
+        # active with an aspirational_orphan flag re-firing every cycle and
+        # zero possibility of dispatch — locked out of the work it had just
+        # chosen, by a fault that had nothing to do with the work.
+        #
+        # 'needed' is the honest release for a crash: the decomposition did
+        # not happen, so it is still needed. 'failed' is now reachable only
+        # through bs_output.terminal_status — the brainstormer explicitly
+        # saying the goal is not decomposable as stated, which is the meaning
+        # prompts/brainstormer.yaml documents.
+        #
+        # TRADEOFF: a goal that reliably crashes the cycle will now be
+        # re-picked rather than parked, costing repeat calls. Accepted —
+        # drift-flag cadence paces the retry, and a loud repeated failure is
+        # worth more than a silent permanent park. Revisit with a per-goal
+        # crash counter if it bites.
         if claim_goal_id is not None:
             if cycle_failed or bs_output is None:
-                final_status = "failed"
+                final_status = "needed"
             else:
                 final_status = (
                     getattr(bs_output, "terminal_status", None) or "satisfied"
