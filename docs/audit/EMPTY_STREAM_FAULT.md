@@ -91,7 +91,50 @@ I could not isolate it further offline without reproducing the full
 brainstormer prompt stack, which is a bigger job than it is worth when
 production will answer directly.
 
-## The one datum that would settle it
+## ✅ ANSWERED 22:56 — `finish_reason='stop'`
+
+Patch 01 went live in `9441a62` (job 719130) and the fault occurred within
+nine minutes, instrumented:
+
+```
+[API Call] worker | model=Kimi-K3-thinking-high | chars=33307 msgs=10
+[API Call] streaming complete in 3.9s (111 chunks, 0 chars content,
+           448 chars reasoning, finish_reason='stop')
+[API Call] ⚠️  EMPTY content (finish_reason='stop', 448 chars reasoning)
+           — retrying once before failing the cycle
+[API Call] streaming complete in 5.6s (180 chunks, 429 chars content,
+           273 chars reasoning, finish_reason='stop')
+[Executing]: cd ~/Leviathan && nl -ba run_cognitive.py | awk ...
+[Worker Step 6/30]
+```
+
+Two results in one event.
+
+**1. The retry works.** A worker cycle that would have died instead
+continued to step 6 of 30. First occurrence in production, recovered.
+
+**2. The cause is NOT token-budget truncation.** `finish_reason='stop'`,
+not `'length'`. The model is not running out of room mid-reasoning — it
+emits a short reasoning burst, decides the turn is complete, and returns
+nothing. That kills the "raise max_tokens" family of fixes outright.
+
+What that leaves: something makes the model believe the turn is already
+satisfied. Structure is ruled out (the A/B below). Size is ruled out (the
+ladder below). Depth correlates but a worker hit it at msgs=10 here, which
+is shallower than the msgs≥13 pattern seen in 719112/719115 — so depth is
+softer than it looked too.
+
+**The strongest surviving hypothesis is the schema.** `_call_api_streaming`
+appends the response model's JSON schema verbatim as a system message, and
+for `BrainstormerAction` that is **21,122 chars across 41 properties** —
+roughly 100x the ~200-char schema every clean probe used (0 empties in 74
+calls). A probe isolating that variable was written
+(`probes/probe_schema.py`) and started, but stopped after 2 clean calls
+when it became clear it was queuing ~2.5 min/call against ARC's
+10-concurrent cap and competing with the live pipeline. Worth finishing
+when the pipeline is idle.
+
+## The one datum that would settle it (ANSWERED above — kept for context)
 
 **`finish_reason` on a failing call.** `_call_api_streaming` never reads
 it, so it is absent from the logs and from the exception. It separates
