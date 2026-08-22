@@ -7,6 +7,7 @@ import re
 import traceback
 import unicodedata
 import difflib
+import time
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -183,6 +184,13 @@ def _stamp_review_failed(db: MiniDatabase, task_id: str, err) -> None:
         )
     except Exception as e:
         print(f"failure capture failed in _stamp_review_failed: {e}")
+    try:
+        t = db.get_task(task_id) or {}
+        goal_id = t.get('goal_id')
+        ts = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+        db.append_failure_to_scratchpad(goal_id, f'[FAILURE {ts}] source=review_absent task={task_id} :: {str(err)[:500]}')
+    except Exception as e:
+        print(f'failure scratchpad capture failed in _stamp_review_failed: {e}')
 
 def _compute_strategy_similarity(prompt_a: str, prompt_b: str) -> float:
     """Compute similarity ratio between two prompts using SequenceMatcher."""
@@ -1076,6 +1084,14 @@ def execute_and_review(
     except Exception as e:
         print(f"⚠️  Worker failed: {e}")
         db.update_task_status(task_id, "failed")
+        try:
+            _t = db.get_task(task_id) or {}
+            _goal_id = _t.get('goal_id')
+            _ts = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+            _summary = f'{type(e).__name__}: {e}'[:500]
+            db.append_failure_to_scratchpad(_goal_id, f'[FAILURE {_ts}] source=worker_exception task={task_id} :: {_summary}')
+        except Exception as _cap_err:
+            print(f'[failure-capture] skipped (worker_exception): {_cap_err}')
         return HandlerResult.NO_ACTION
     
     # Update task with worker results
@@ -1101,6 +1117,16 @@ def execute_and_review(
         )
     except Exception as e:
         print(f"⚠️  Failed to update task after worker: {e}")
+
+    if worker_output.action != "finish":
+        try:
+            _t = db.get_task(task_id) or {}
+            _goal_id = _t.get('goal_id')
+            _ts = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+            _summary = (worker_output.deliverables or '')[:300] + ' [worker did not finish — likely step-limit exhaustion]'
+            db.append_failure_to_scratchpad(_goal_id, f'[FAILURE {_ts}] source=worker_no_finish task={task_id} :: {_summary}')
+        except Exception as _cap_err:
+            print(f'[failure-capture] skipped (worker_no_finish): {_cap_err}')
     
     # Run reviewer if worker finished
     if worker_output.action == "finish":
@@ -1131,6 +1157,14 @@ def execute_and_review(
                     )
                     if not reviewer_output.passed:
                         db.update_task_status(task_id, "failed")
+                        try:
+                            _t = db.get_task(task_id) or {}
+                            _goal_id = _t.get('goal_id')
+                            _ts = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+                            _summary = (reviewer_output.evaluation_details or '')[:500]
+                            db.append_failure_to_scratchpad(_goal_id, f'[FAILURE {_ts}] source=reviewer_rejected task={task_id} :: {_summary}')
+                        except Exception as _cap_err:
+                            print(f'[failure-capture] skipped (reviewer_rejected): {_cap_err}')
                 except Exception as e:
                     print(f"⚠️  Failed to update reviewer verdict: {e}")
             else:

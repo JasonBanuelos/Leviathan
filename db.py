@@ -3733,6 +3733,23 @@ class MiniDatabase:
             conn.commit()
         print(f"[DB] Appended {len(text)} chars to scratchpad for {goal_id} (total {len(new_content)})")
 
+    def append_failure_to_scratchpad(self, goal_id: str, line: str) -> None:
+        """Append one failure line to the goal's scratchpad. Best-effort: NEVER raises.
+        Enforces the 8000-char pad cap by truncating the incoming line."""
+        try:
+            if not goal_id:
+                return
+            pad = self.get_scratchpad(goal_id) or {}
+            existing = pad.get('content', '') or ''
+            projected = len(existing) + 1 + len(line)
+            if projected > 8000:
+                line = line[:max(0, 8000 - len(existing) - 1)]
+                if not line:
+                    return
+            self.append_scratchpad(goal_id, line)
+        except Exception as e:
+            print(f'[failure-capture] skipped: {e}')
+
     def append_trap(self, text: str) -> str:
         """Append to the global traps store, goal-independent.
 

@@ -55,14 +55,7 @@ def _capture_failure(db, goal_id, source, task_id, summary):
             return
         ts = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
         line = f'[FAILURE {ts}] source={source} task={task_id} :: {summary}'
-        pad = db.get_scratchpad(goal_id) or {}
-        existing = pad.get('content', '') or ''
-        projected = len(existing) + 1 + len(line)
-        if projected > 8000:
-            line = line[:max(0, 8000 - len(existing) - 1)]
-            if not line:
-                return
-        db.append_scratchpad(goal_id, line)
+        db.append_failure_to_scratchpad(goal_id, line)
     except Exception as e:
         print(f'[failure-capture] skipped: {e}')
 
@@ -390,6 +383,17 @@ def _execute_existing_task(task, db, matrix, loader, worker_runner, reviewer_run
     except Exception as e:
         print(f"⚠️  Worker failed: {e}")
         db.update_task_status(task_id, "failed")
+        try:
+            db.record_failure(
+                task_id=task_id,
+                goal_id=task.get("goal_id"),
+                failure_kind='worker_exception',
+                task_goal=task.get("goal", ""),
+                worker_prompt_excerpt=worker_user_content,
+                verdict_excerpt=f"{type(e).__name__}: {e}",
+            )
+        except Exception as capture_err:
+            print(f"⚠️ failure capture failed: {capture_err}")
         return
 
     # Update task status based on worker result
@@ -398,6 +402,21 @@ def _execute_existing_task(task, db, matrix, loader, worker_runner, reviewer_run
             db.update_task_status(task_id, "done")
         else:
             db.update_task_status(task_id, "failed")
+            try:
+                _traj_len = len(worker_trajectory) if isinstance(worker_trajectory, list) else "unknown"
+                db.record_failure(
+                    task_id=task_id,
+                    goal_id=task.get("goal_id"),
+                    failure_kind='worker_no_finish',
+                    task_goal=task.get("goal", ""),
+                    worker_prompt_excerpt=worker_user_content,
+                    verdict_excerpt=(
+                        (getattr(worker_output, 'deliverables', '') or '')
+                        + f"\n[worker did not finish — likely step-limit exhaustion; trajectory steps: {_traj_len}]"
+                    ),
+                )
+            except Exception as capture_err:
+                print(f"⚠️ failure capture failed: {capture_err}")
         db.update_task_result(
             task_id,
             result_summary=getattr(worker_output, "deliverables", "") or "",
@@ -445,6 +464,16 @@ def _execute_existing_task(task, db, matrix, loader, worker_runner, reviewer_run
                             )
                         except Exception as e:
                             print(f"⚠️ failure capture failed: {e}")
+                        try:
+                            _capture_failure(
+                                db,
+                                task.get('goal_id'),
+                                'reviewer_rejected',
+                                task_id,
+                                (reviewer_output.evaluation_details or '')[:200],
+                            )
+                        except Exception as e:
+                            print(f"⚠️ scratchpad failure capture failed: {e}")
                 except Exception as e:
                     print(f"⚠️  Failed to update reviewer verdict: {e}")
             else:
@@ -1116,6 +1145,17 @@ def main():
                     time.sleep(IDLE_POLL_INTERVAL)
                     continue
                 print(f"🧠 Re-strategizing ({len(failed_tasks)} failed/stuck)...")
+                try:
+                    for t in failed_tasks[:6]:
+                        db.record_failure(
+                            task_id=t["id"],
+                            goal_id=active_root.get('goal_id') if active_root else None,
+                            failure_kind='stuck_restrategize',
+                            task_goal=t.get("goal", ""),
+                            verdict_excerpt=t.get("reviewer_verdict") or "",
+                        )
+                except Exception as capture_err:
+                    print(f"⚠️ failure capture failed: {capture_err}")
             else:
                 print("🧠 Assessing project status (no pending tasks)...")
 
