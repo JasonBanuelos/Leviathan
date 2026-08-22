@@ -833,6 +833,15 @@ class MiniDatabase:
                 # GROUNDING Part 3 minimal core: consecutive done-gate refusal
                 # counter. See the CREATE TABLE block for the design.
                 "done_refusal_count": "ALTER TABLE goals ADD COLUMN done_refusal_count INTEGER DEFAULT 0",
+                # Failure-memory sense (goal_11bdd6e5) / failure recovery (goal_73e8f6e0):
+                # per-goal failure state and recovery history. failure_state is left
+                # unconstrained (no CHECK) because the value vocabulary will be defined
+                # by the recovery code that writes it — a wrong CHECK now would force a
+                # table rebuild later (SQLite cannot drop constraints).
+                "failure_state": "ALTER TABLE goals ADD COLUMN failure_state TEXT DEFAULT NULL",
+                "last_failure_reason": "ALTER TABLE goals ADD COLUMN last_failure_reason TEXT DEFAULT NULL",
+                "recovery_attempt_count": "ALTER TABLE goals ADD COLUMN recovery_attempt_count INTEGER DEFAULT 0",
+                "last_recovery_at": "ALTER TABLE goals ADD COLUMN last_recovery_at TIMESTAMP DEFAULT NULL",
             }
             for col, sql in goal_migrations.items():
                 if col not in goal_columns:
