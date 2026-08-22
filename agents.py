@@ -367,6 +367,7 @@ class BrainstormerAction(BaseModel):
         "summarize_and_replace",
         "scratchpad_write",
         "scratchpad_append",
+        "trap_write",
         "search_jason_messages",
         "read_jason_message",
         "set_jason_timezone",
@@ -429,6 +430,13 @@ class BrainstormerAction(BaseModel):
         "scoped to the current goal and persists across invocations. "
         "Hard cap ~8000 chars; over-cap writes return an error so you "
         "are forced to choose what to keep."
+    )
+    trap_text: Optional[str] = Field(
+        default=None,
+        description="Text to append to the global traps store (action "
+        "'trap_write'). The traps store is goal-independent and durable; "
+        "append a hard-won failure-mitigation note. Hard cap ~8000 chars "
+        "shared across all entries; over-cap appends return an error."
     )
     message_id: Optional[int] = Field(
         default=None,
@@ -1745,6 +1753,13 @@ class AgentRunner:
             if "scratchpad_append" in tools:
                 return tools["scratchpad_append"](text)
             return '{"error": "No scratchpad_append tool available (no active goal?)"}'
+
+        elif action == "trap_write":
+            text = parsed.trap_text or ""
+            print(f"      [Trap write]: {len(text)} chars")
+            if "trap_write" in tools:
+                return tools["trap_write"](text)
+            return '{"error": "No trap_write tool available"}'
 
         elif action == "search_jason_messages":
             q = parsed.query or ""

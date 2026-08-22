@@ -1597,6 +1597,18 @@ def _run_brainstormer_cycle(
         brainstormer.tools["scratchpad_write"] = _scratchpad_write
         brainstormer.tools["scratchpad_append"] = _scratchpad_append
 
+    # --- Global traps tool (Part 5): NOT goal-gated — the traps store is
+    # global (goal_id NULL), so register unconditionally every cycle. ---
+    def _trap_write(text: str) -> str:
+        if not text:
+            return '{"error": "trap_write requires non-empty text"}'
+        try:
+            return db.append_trap(text)
+        except Exception as e:
+            return json.dumps({"error": f"{type(e).__name__}: {e}"})
+
+    brainstormer.tools["trap_write"] = _trap_write
+
     # --- Structural-mode mutation tools (§19 item 2 piece 2) ---
     # Installed only when this cycle holds a decomposition claim. The
     # agents.py dispatcher returns a "no tool available" observation when
@@ -1918,6 +1930,7 @@ def _run_brainstormer_cycle(
         # reuse a stale active_goal_id captured in this closure.
         brainstormer.tools.pop("scratchpad_write", None)
         brainstormer.tools.pop("scratchpad_append", None)
+        brainstormer.tools.pop("trap_write", None)
         # Pop the structural-mode mutation tools so a subsequent non-
         # structural cycle can't accidentally pick them up via the runner's
         # tool dict. §1g item 7 structural-only gate.

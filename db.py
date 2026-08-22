@@ -3402,6 +3402,17 @@ class MiniDatabase:
             conn.commit()
         print(f"[DB] Appended {len(text)} chars to scratchpad for {goal_id} (total {len(new_content)})")
 
+    def append_trap(self, text: str) -> str:
+        """Append to the global traps store, goal-independent.
+
+        Thin wrapper over the module-level append_trap(conn, text): opens a
+        configured connection and delegates. Returns the JSON string from
+        the module-level function ({ok, appended_chars, total_chars} or an
+        error JSON when the cap would be exceeded).
+        """
+        with self._get_connection() as conn:
+            return append_trap(conn, text)
+
     def clear_scratchpad(self, goal_id: str) -> None:
         """Empty the scratchpad without deleting the row. Used by the
         consolidator after distilling pad content into memory entries."""
