@@ -60,6 +60,9 @@ JASON_TIMEZONE_DEFAULT = "America/Los_Angeles"
 # means.
 MAX_REACTIVATIONS = int(os.environ.get("LEVIATHAN_MAX_REACTIVATIONS", "5"))
 
+# Hard cap on traps content length (same as scratchpad cap).
+TRAPS_CHAR_CAP = 8000
+
 # GROUNDING_SPEC Part 1 — the done-gate. A goal's 'done' transition is grounded
 # in evidence the agent can't author (a done deliverable / a satisfied
 # done_condition), never its own say-so. Modes:
@@ -79,51 +82,6 @@ def goal_creation_gate_mode() -> str:
         "LEVIATHAN_GOAL_CREATION_GATE",
         os.environ.get("LEVIATHAN_DONE_GATE", "enforce"),
     ).strip().lower()
-
-
-def kind_reclass_enabled() -> bool:
-    """KIND_RECLASSIFICATION_SPEC §5 panic knob. ``LEVIATHAN_KIND_RECLASS=off``
-    disables the DELIBERATION-CONCLUSION write path only — the system's one
-    route to goals.kind. Jason's CLI and the backfill rules keep working
-    (human judgment is attached to those). Read per-call, not cached, so
-    tests and a live flip behave predictably (goal_creation_gate_mode
-    discipline)."""
-    return os.environ.get(
-        "LEVIATHAN_KIND_RECLASS", "on").strip().lower() != "off"
-
-
-def parse_done_condition(done_condition, field_name: str = "done_condition"):
-    """Parse a done_condition into a dict; None/blank passes through as None.
-    Raises ValueError with a correctable message naming ``field_name``.
-
-    The single definition of "parseable" — the creation gate
-    (run_cognitive._parse_done_condition delegates here) and the
-    direction→destination reclassification gate (KIND_RECLASSIFICATION_SPEC
-    §4) share it, so creation-gate parity holds by construction rather than
-    by two parsers staying accidentally in sync."""
-    if done_condition is None or (isinstance(done_condition, str)
-                                  and not done_condition.strip()):
-        return None
-    if isinstance(done_condition, dict):
-        dc = done_condition
-    else:
-        try:
-            dc = json.loads(done_condition)
-        except Exception:
-            raise ValueError(
-                f"{field_name} must be a JSON object, e.g. "
-                '{"files": ["path"], "tables": ["name"], "min_done_tasks": 2}'
-            )
-    if not isinstance(dc, dict):
-        raise ValueError(f"{field_name} must be a JSON object")
-    recognized = {"files", "tables", "min_done_tasks"}
-    if not (recognized & set(dc.keys())):
-        raise ValueError(
-            f"{field_name} names no recognized observable — use any of "
-            '"files" (list of paths), "tables" (list of DB table names), '
-            '"min_done_tasks" (int)'
-        )
-    return dc
 
 
 # GROUNDING Part 3 minimal core — the refused-close exit lane. After this many
@@ -301,6 +259,11 @@ class MiniDatabase:
             -- work happening has an exit lane (the §57 zombie-goal fix)
             -- instead of sitting active with flags re-firing forever.
             done_refusal_count INTEGER DEFAULT 0,
+            failure_count INTEGER DEFAULT 0,
+            last_failure_at TIMESTAMP DEFAULT NULL,
+            last_failure_reason TEXT DEFAULT NULL,
+            recovery_attempt_count INTEGER DEFAULT 0,
+            last_recovery_at TIMESTAMP DEFAULT NULL,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
@@ -356,32 +319,6 @@ class MiniDatabase:
         );
 
         -- =================================================================
-        -- GOAL KIND TRANSITIONS (KIND_RECLASSIFICATION_SPEC §3)
-        -- =================================================================
-        -- Append-only record of every goals.kind write: reclassification is
-        -- a transition, not an overwrite — who changed it, why, on what
-        -- evidence, from what to what (DELIBERATION_SPEC's append-only
-        -- principle applied to typing). Written ONLY by
-        -- reclassify_goal_kind, the single sanctioned writer of goals.kind.
-        -- from_kind NULL = first typing. source is 'jason_cli',
-        -- 'backfill_rule', or 'deliberation:<delib_id>' (the system's one
-        -- route — a conclusion, never a mid-cycle hunch). Additive only;
-        -- IF NOT EXISTS doubles as the legacy-DB migration (CREATE TABLE
-        -- only, spec §3).
-        CREATE TABLE IF NOT EXISTS goal_kind_transitions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            goal_id TEXT NOT NULL REFERENCES goals(id),
-            from_kind TEXT,
-            to_kind TEXT NOT NULL CHECK(to_kind IN ('destination', 'direction')),
-            reason TEXT NOT NULL,
-            evidence TEXT,
-            source TEXT NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        );
-        CREATE INDEX IF NOT EXISTS idx_goal_kind_transitions_goal_id
-            ON goal_kind_transitions(goal_id);
-
-        -- =================================================================
         -- SCRATCHPADS (new in v2.3 - sub-stage 1b)
         -- One persistent scratchpad per goal. The brainstormer reads/writes
         -- it across invocations to carry deliberation state. Char/token cap
@@ -394,6 +331,41 @@ class MiniDatabase:
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
 
+        -- =================================================================
+        -- TRAPS (global failure-mitigation notes)
+        -- A single-row global table (no goal_id) that holds accumulated
+        -- failure-mitigation notes, similar to scratchpads but global.
+        -- =================================================================
+        CREATE TABLE IF NOT EXISTS traps (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            content TEXT NOT NULL,
+            created_at REAL NOT NULL
+        );
+
+
+        -- =================================================================
+        -- FAILURE EVENTS (failure-memory sense)
+        -- Captures every task failure with full context so future cycles
+        -- can query 'have we seen this before?' before proceeding.
+        -- =================================================================
+        CREATE TABLE IF NOT EXISTS failure_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id TEXT NOT NULL REFERENCES tasks(id),
+            task_goal TEXT NOT NULL,
+            worker_prompt TEXT,
+            error_message TEXT,
+            verdict TEXT,
+            root_cause TEXT,
+            recovery_action TEXT,
+            created_at REAL NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_failure_events_task_id
+            ON failure_events(task_id);
+        CREATE INDEX IF NOT EXISTS idx_failure_events_created_at
+            ON failure_events(created_at);
+        CREATE INDEX IF NOT EXISTS idx_failure_events_root_cause
+            ON failure_events(root_cause) WHERE root_cause IS NOT NULL;
         -- =================================================================
         -- DELIBERATIONS + JOURNAL (DELIBERATION_SPEC Part 1)
         -- A deliberation is a named multi-cycle question; its journal is the
@@ -710,7 +682,31 @@ class MiniDatabase:
             INSERT INTO journal_fts(journal_fts, rowid, content, delta)
             VALUES ('delete', old.id, old.content, old.delta);
         END;
-        """
+
+
+        -- Failure events FTS (failure-memory sense)
+        CREATE VIRTUAL TABLE IF NOT EXISTS failure_events_fts USING fts5(
+            task_goal, worker_prompt, error_message, verdict, root_cause, recovery_action,
+            content='failure_events',
+            content_rowid='id'
+        );
+
+        CREATE TRIGGER IF NOT EXISTS failure_events_ai AFTER INSERT ON failure_events BEGIN
+            INSERT INTO failure_events_fts(rowid, task_goal, worker_prompt, error_message, verdict, root_cause, recovery_action)
+            VALUES (new.id, new.task_goal, new.worker_prompt, new.error_message, new.verdict, new.root_cause, new.recovery_action);
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS failure_events_au AFTER UPDATE ON failure_events BEGIN
+            INSERT INTO failure_events_fts(failure_events_fts, rowid, task_goal, worker_prompt, error_message, verdict, root_cause, recovery_action)
+            VALUES ('delete', old.id, old.task_goal, old.worker_prompt, old.error_message, old.verdict, old.root_cause, old.recovery_action);
+            INSERT INTO failure_events_fts(rowid, task_goal, worker_prompt, error_message, verdict, root_cause, recovery_action)
+            VALUES (new.id, new.task_goal, new.worker_prompt, new.error_message, new.verdict, new.root_cause, new.recovery_action);
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS failure_events_ad AFTER DELETE ON failure_events BEGIN
+            INSERT INTO failure_events_fts(failure_events_fts, rowid, task_goal, worker_prompt, error_message, verdict, root_cause, recovery_action)
+            VALUES ('delete', old.id, old.task_goal, old.worker_prompt, old.error_message, old.verdict, old.root_cause, old.recovery_action);
+        END;        """
         with self._get_connection() as conn:
             conn.executescript(schema)
             conn.commit()
@@ -740,6 +736,9 @@ class MiniDatabase:
                 # Stale-leaf dispatch gate (§54 candidate 1). See the CREATE
                 # TABLE block for the design.
                 "dispatch_confirmed_at": "ALTER TABLE tasks ADD COLUMN dispatch_confirmed_at TIMESTAMP DEFAULT NULL",
+                "failure_count": "ALTER TABLE tasks ADD COLUMN failure_count INTEGER DEFAULT 0",
+                "last_failure_at": "ALTER TABLE tasks ADD COLUMN last_failure_at TIMESTAMP DEFAULT NULL",
+                "last_failure_reason": "ALTER TABLE tasks ADD COLUMN last_failure_reason TEXT DEFAULT NULL",
             }
 
             for col, sql in task_migrations.items():
@@ -875,6 +874,65 @@ class MiniDatabase:
                 )
                 print("📦 Migration: rebuilt goal_drift_flags to admit "
                       "'direction_unserved' (GROUNDING Part 2)")
+
+            # Failure events table (failure-memory sense)
+            cursor = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='failure_events'"
+            )
+            if not cursor.fetchone():
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS failure_events (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        task_id TEXT NOT NULL REFERENCES tasks(id),
+                        task_goal TEXT NOT NULL,
+                        worker_prompt TEXT,
+                        error_message TEXT,
+                        verdict TEXT,
+                        root_cause TEXT,
+                        recovery_action TEXT,
+                        created_at REAL NOT NULL
+                    )
+                """)
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_failure_events_task_id "
+                    "ON failure_events(task_id)"
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_failure_events_created_at "
+                    "ON failure_events(created_at)"
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_failure_events_root_cause "
+                    "ON failure_events(root_cause) WHERE root_cause IS NOT NULL"
+                )
+                conn.execute("""
+                    CREATE VIRTUAL TABLE IF NOT EXISTS failure_events_fts USING fts5(
+                        task_goal, worker_prompt, error_message, verdict, root_cause, recovery_action,
+                        content='failure_events',
+                        content_rowid='id'
+                    )
+                """)
+                conn.execute("""
+                    CREATE TRIGGER IF NOT EXISTS failure_events_ai AFTER INSERT ON failure_events BEGIN
+                        INSERT INTO failure_events_fts(rowid, task_goal, worker_prompt, error_message, verdict, root_cause, recovery_action)
+                        VALUES (new.id, new.task_goal, new.worker_prompt, new.error_message, new.verdict, new.root_cause, new.recovery_action);
+                    END
+                """)
+                conn.execute("""
+                    CREATE TRIGGER IF NOT EXISTS failure_events_au AFTER UPDATE ON failure_events BEGIN
+                        INSERT INTO failure_events_fts(failure_events_fts, rowid, task_goal, worker_prompt, error_message, verdict, root_cause, recovery_action)
+                        VALUES ('delete', old.id, old.task_goal, old.worker_prompt, old.error_message, old.verdict, old.root_cause, old.recovery_action);
+                        INSERT INTO failure_events_fts(rowid, task_goal, worker_prompt, error_message, verdict, root_cause, recovery_action)
+                        VALUES (new.id, new.task_goal, new.worker_prompt, new.error_message, new.verdict, new.root_cause, new.recovery_action);
+                    END
+                """)
+                conn.execute("""
+                    CREATE TRIGGER IF NOT EXISTS failure_events_ad AFTER DELETE ON failure_events BEGIN
+                        INSERT INTO failure_events_fts(failure_events_fts, rowid, task_goal, worker_prompt, error_message, verdict, root_cause, recovery_action)
+                        VALUES ('delete', old.id, old.task_goal, old.worker_prompt, old.error_message, old.verdict, old.root_cause, old.recovery_action);
+                    END
+                """)
+                print("📦 Migration: created failure_events table, indexes, FTS5, and triggers")
 
             # Stage 1: one-time backfill of messages_fts for DBs that
             # accumulated message history before the FTS index existed.
@@ -1012,6 +1070,53 @@ class MiniDatabase:
         with self._get_connection() as conn:
             conn.execute(query, (status, task_id))
             conn.commit()
+    def enforce_failure_cap(self, task_id: str, reason: Optional[str] = None, cap: int = 3) -> bool:
+        """Increment failure_count and mark task failed_resolved if cap reached.
+
+        Returns True if the cap was triggered (status changed to failed_resolved),
+        False otherwise."""
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "UPDATE tasks SET failure_count = COALESCE(failure_count, 0) + 1, "
+                "last_failure_at = CURRENT_TIMESTAMP, last_failure_reason = ?, "
+                "updated_at = CURRENT_TIMESTAMP, "
+                "status = CASE WHEN COALESCE(failure_count, 0) + 1 >= ? THEN 'failed_resolved' ELSE status END, "
+                "result_summary = CASE WHEN COALESCE(failure_count, 0) + 1 >= ? THEN ? ELSE result_summary END "
+                "WHERE id = ?",
+                (reason or "", cap, cap, f"Failure cap exceeded ({cap}): {reason or 'No reason provided'}", task_id),
+            )
+            conn.commit()
+            # Check if status was changed to failed_resolved
+            cursor2 = conn.execute(
+                "SELECT status FROM tasks WHERE id = ?", (task_id,)
+            )
+            row = cursor2.fetchone()
+            return row is not None and row[0] == "failed_resolved"
+
+
+    def increment_task_failure_count(self, task_id: str, reason: str) -> None:
+        """Increment failure_count and set last_failure_at / last_failure_reason on a task."""
+        with self._get_connection() as conn:
+            conn.execute(
+                "UPDATE tasks SET failure_count = COALESCE(failure_count, 0) + 1, "
+                "last_failure_at = CURRENT_TIMESTAMP, last_failure_reason = ?, "
+                "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (reason, task_id),
+            )
+            conn.commit()
+
+    def get_task_failure_summary(self, task_id: str) -> Optional[dict]:
+        """Return all failure-related fields for a task."""
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "SELECT failure_count, last_failure_at, last_failure_reason "
+                "FROM tasks WHERE id = ?",
+                (task_id,),
+            )
+            row = cursor.fetchone()
+            if row:
+                return dict(row)
+            return None
 
     def update_task_goal(self, task_id: str, goal_id: Optional[str]):
         """Reassign a task to a different goal (or clear the link with None).
@@ -1097,6 +1202,7 @@ class MiniDatabase:
             candidates.sort(key=lambda r: (
                 status_order.get(r["status"], 9),
                 -(self._get_goal_priority(r.get("goal_id")) if r.get("goal_id") else 0),
+                self._get_goal_failure_count(r.get("goal_id")) if r.get("goal_id") else 0,
             ))
             return candidates[0]
 
@@ -1188,6 +1294,15 @@ class MiniDatabase:
             cursor = conn.execute("SELECT priority FROM goals WHERE id = ?", (goal_id,))
             row = cursor.fetchone()
             return row["priority"] if row else 0
+
+    def _get_goal_failure_count(self, goal_id: str) -> int:
+        """Get the number of failed tasks for a goal. Returns 0 if goal not found."""
+        if not goal_id:
+            return 0
+        with self._get_connection() as conn:
+            cursor = conn.execute("SELECT COUNT(*) as count FROM tasks WHERE goal_id = ? AND status = 'failed'", (goal_id,))
+            row = cursor.fetchone()
+            return row["count"] if row else 0
 
     def get_children(self, parent_id: str) -> list[dict]:
         with self._get_connection() as conn:
@@ -1692,13 +1807,18 @@ class MiniDatabase:
             conn.execute(
                 """INSERT INTO goals (id, description, priority,
                                        iteration_at_creation, created_by_cycle_id,
-                                       kind, done_condition)
+                                       kind, done_condition,
+                                       failure_count, last_failure_at,
+                                       last_failure_reason,
+                                       recovery_attempt_count, last_recovery_at)
                    VALUES (?, ?, ?,
                        (SELECT CAST(value AS INTEGER) FROM system_state
                         WHERE key = 'main_loop_iteration'),
-                       ?, ?, ?)""",
+                       ?, ?, ?,
+                       ?, ?, ?,
+                       ?, ?)""",
                 (goal_id, description, priority, created_by_cycle_id,
-                 kind, done_condition)
+                 kind, done_condition, 0, None, None, 0, None)
             )
             conn.commit()
         if created_by_cycle_id:
@@ -1858,6 +1978,7 @@ class MiniDatabase:
             print(f"⚠️  [DONE_GATE:warn] would refuse {goal_id} done: {verdict['reason']}")
         if not allow:
             print(f"⛔ [DONE_GATE] refused to mark {goal_id} done: {verdict['reason']}")
+            self.increment_goal_failure_count(goal_id, verdict["reason"])
             refusals, delib_id = self._note_done_refusal(goal_id, verdict["reason"])
             return {**verdict, "ok": False, "blocked": True,
                     "refusal_count": refusals,
@@ -1951,179 +2072,42 @@ class MiniDatabase:
             print(f"⚠️  refused-close deliberation open failed (non-fatal): {e}")
             return refusals, None
 
-    def reclassify_goal_kind(self, goal_id: str, to_kind: str, reason: str,
-                             evidence: Optional[str] = None,
-                             source: str = "jason_cli",
-                             done_condition=None,
-                             dry_run: bool = False) -> dict:
-        """The ONLY sanctioned writer of goals.kind (KIND_RECLASSIFICATION_SPEC
-        §4). Every write — first typing included — records a transition row:
-        who, why, on what evidence, from what to what.
-
-        Invariants (checked here, at the actuator — Law 2):
-        - no-op (to_kind == current kind) and unknown goals are refused;
-        - direction→destination requires a parseable ``done_condition``
-          argument (creation-gate parity: a destination minted by
-          reclassification must not dodge the §7 forcing function);
-        - reclassifying a 'done' goal to direction is refused (a closed
-          destination is history; directions are never done — reopening is
-          a different, existing path);
-        - the deliberation-conclusion source is disabled by
-          ``LEVIATHAN_KIND_RECLASS=off`` (panic knob; CLI/backfill unaffected).
-
-        The transition row, the kind update, and the wrong-lane drift-flag
-        sweep happen in ONE transaction — no window where a fresh direction
-        still carries dispatchable stalled/orphan flags (§4 point 5).
-
-        Returns a verdict dict: ``{"ok", "error", "goal_id", "from_kind",
-        "to_kind", "source", "swept_flags", "transition_id", "dry_run"}``.
-        Judgment refusals come back as ok=False dicts (callers surface them);
-        caller contract violations (invalid kind/source, empty reason) raise
-        ValueError. ``dry_run=True`` runs every check and reports the verdict
-        without writing, printing, or chronicling.
-        """
-        if to_kind not in ("destination", "direction"):
-            raise ValueError(
-                f"reclassify_goal_kind: invalid to_kind {to_kind!r} — use "
-                f"'destination' or 'direction'."
-            )
-        if not (reason or "").strip():
-            raise ValueError(
-                "reclassify_goal_kind: reason is required — the WHY is the "
-                "point of the transition record (spec §3)."
-            )
-        source = (source or "").strip()
-        if not (source in ("jason_cli", "backfill_rule")
-                or (source.startswith("deliberation:")
-                    and len(source) > len("deliberation:"))):
-            raise ValueError(
-                f"reclassify_goal_kind: invalid source {source!r} — use "
-                f"'jason_cli', 'backfill_rule', or 'deliberation:<delib_id>'."
-            )
-        reason = reason.strip()
-
-        def _refuse(err: str) -> dict:
-            if not dry_run:
-                print(f"⛔ [KIND_RECLASS] refused {goal_id} → {to_kind} "
-                      f"(source={source}): {err}")
-            return {"ok": False, "error": err, "goal_id": goal_id,
-                    "from_kind": None, "to_kind": to_kind, "source": source,
-                    "swept_flags": [], "transition_id": None,
-                    "dry_run": dry_run}
-
-        if source.startswith("deliberation:") and not kind_reclass_enabled():
-            return _refuse(
-                "LEVIATHAN_KIND_RECLASS=off — the deliberation-conclusion "
-                "write path is disabled (panic knob, spec §5). The report "
-                "stands; Jason can apply it via backfill_goal_kind.py "
-                "--reclassify."
-            )
-
-        goal = self.get_goal(goal_id)
-        if goal is None:
-            return _refuse(f"no goal with id {goal_id}")
-        from_kind = goal.get("kind")
-        if from_kind == to_kind:
-            return _refuse(
-                f"no-op: kind is already {to_kind!r}. A reclassification is "
-                f"a change of judgment; re-recording the same judgment adds "
-                f"nothing."
-            )
-
-        dc = None
-        if done_condition is not None:
-            if to_kind != "destination":
-                return _refuse(
-                    "done_condition only applies when reclassifying TO "
-                    "destination — a direction declares no closing "
-                    "observable."
-                )
-            try:
-                dc = parse_done_condition(done_condition)
-            except ValueError as e:
-                return _refuse(str(e))
-        if from_kind == "direction" and to_kind == "destination" and dc is None:
-            return _refuse(
-                "direction→destination requires a parseable done_condition "
-                "(creation-gate parity, spec §4: a destination minted by "
-                "reclassification must declare its observable — any of "
-                '"files"/"tables"/"min_done_tasks" — not dodge the forcing '
-                "function)."
-            )
-        if to_kind == "direction" and goal.get("status") == "done":
-            return _refuse(
-                "goal is 'done' — a closed goal is history and a direction "
-                "is never closable; retyping it to direction would falsify "
-                "the close. Reopening is a different, existing path (spec §4)."
-            )
-
-        # Which standing flags are now the wrong lane (the same clearing the
-        # Part 2 consolidator pass does, but synchronous)?
-        wrong_lane = (("aspirational_orphan", "stalled_subtree")
-                      if to_kind == "direction"
-                      else ("direction_unserved",))
-        swept = [f["flag_type"] for f in self.get_drift_flags(goal_id)
-                 if f["flag_type"] in wrong_lane]
-
-        if dry_run:
-            return {"ok": True, "error": None, "goal_id": goal_id,
-                    "from_kind": from_kind, "to_kind": to_kind,
-                    "source": source, "swept_flags": swept,
-                    "transition_id": None, "dry_run": True}
-
+    def increment_goal_failure_count(self, goal_id: str, reason: str) -> None:
+        """Increment failure_count and set last_failure_at / last_failure_reason."""
         with self._get_connection() as conn:
-            cur = conn.execute(
-                """INSERT INTO goal_kind_transitions
-                       (goal_id, from_kind, to_kind, reason, evidence, source)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (goal_id, from_kind, to_kind, reason,
-                 (evidence[:4000] if evidence else None), source),
+            conn.execute(
+                "UPDATE goals SET failure_count = COALESCE(failure_count, 0) + 1, "
+                "last_failure_at = CURRENT_TIMESTAMP, last_failure_reason = ?, "
+                "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (reason, goal_id),
             )
-            transition_id = cur.lastrowid
-            if dc is not None:
-                conn.execute(
-                    "UPDATE goals SET kind = ?, done_condition = ?, "
-                    "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                    (to_kind, json.dumps(dc), goal_id),
-                )
-            else:
-                # destination→direction keeps done_condition — inert, for
-                # the record (spec §4 point 3).
-                conn.execute(
-                    "UPDATE goals SET kind = ?, "
-                    "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                    (to_kind, goal_id),
-                )
-            if swept:
-                conn.execute(
-                    "DELETE FROM goal_drift_flags WHERE goal_id = ? "
-                    "AND flag_type IN (%s)"
-                    % ",".join("?" * len(wrong_lane)),
-                    (goal_id, *wrong_lane),
-                )
             conn.commit()
 
-        line = (f"[KIND_RECLASS] {goal_id}: {from_kind or 'NULL'} → {to_kind} "
-                f"(source={source}) — {reason[:160]}"
-                + (f" | swept wrong-lane flags: {', '.join(swept)}"
-                   if swept else ""))
-        print(f"🔀 {line}")
-        self.save_message("system", line)
-        return {"ok": True, "error": None, "goal_id": goal_id,
-                "from_kind": from_kind, "to_kind": to_kind, "source": source,
-                "swept_flags": swept, "transition_id": transition_id,
-                "dry_run": False}
-
-    def get_goal_kind_transitions(self, goal_id: str) -> list[dict]:
-        """A goal's kind history, oldest first (the record of changing one's
-        mind — the valuable part, spec §2)."""
+    def increment_goal_recovery_attempt(self, goal_id: str) -> None:
+        """Increment recovery_attempt_count and set last_recovery_at."""
         with self._get_connection() as conn:
-            cur = conn.execute(
-                "SELECT * FROM goal_kind_transitions WHERE goal_id = ? "
-                "ORDER BY id ASC",
+            conn.execute(
+                "UPDATE goals SET recovery_attempt_count = "
+                "COALESCE(recovery_attempt_count, 0) + 1, "
+                "last_recovery_at = CURRENT_TIMESTAMP, "
+                "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                 (goal_id,),
             )
-            return [dict(row) for row in cur.fetchall()]
+            conn.commit()
+
+    def get_goal_failure_summary(self, goal_id: str) -> Optional[dict]:
+        """Return all failure-related fields for a goal."""
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "SELECT failure_count, last_failure_at, last_failure_reason, "
+                "recovery_attempt_count, last_recovery_at "
+                "FROM goals WHERE id = ?",
+                (goal_id,),
+            )
+            row = cursor.fetchone()
+            if row:
+                return dict(row)
+            return None
 
     def update_goal_description(self, goal_id: str, description: str):
         # No sentinel guard here: editing the description is cosmetic
@@ -2895,131 +2879,10 @@ class MiniDatabase:
                 )
             conn.commit()
 
-    def rewrite_pending_draft(self, text: str, slot: str = "routine") -> None:
-        """Replace the held draft's content wholesale (Locutus draft
-        read/rewrite tools + the salience dedup collapse). Preserves
-        created_at — a rewrite refines the same held thing, so "accumulating
-        for N hours" stays honest — and bumps updated_at. An empty/blank
-        ``text`` clears the draft entirely (the living draft can be revised
-        *or* obviated, LOCUTUS_SPEC §3)."""
-        if not text or not text.strip():
-            self.clear_pending_draft(slot)
-            return
-        with self._get_connection() as conn:
-            conn.execute(
-                """INSERT INTO outbound_drafts (slot, content)
-                   VALUES (?, ?)
-                   ON CONFLICT(slot) DO UPDATE SET
-                     content = excluded.content,
-                     updated_at = CURRENT_TIMESTAMP""",
-                (slot, text),
-            )
-            conn.commit()
-
     def clear_pending_draft(self, slot: str = "routine") -> None:
         with self._get_connection() as conn:
             conn.execute("DELETE FROM outbound_drafts WHERE slot = ?", (slot,))
             conn.commit()
-        # A hold on a draft that no longer exists is meaningless state —
-        # clearing it here (storage layer, one place) means no policy path
-        # can forget it and strand the next draft behind a stale hold.
-        self._set_system_state("locutus_draft_hold_until", None)
-
-    def get_draft_hold_until(self):
-        """UTC timestamp until which the held draft must not auto-flush
-        (Locutus salience dedup: a send similar to a recent one collapses
-        into the draft and waits out this hold instead of re-pinging Jason).
-        None when no hold is set."""
-        return self._get_system_state("locutus_draft_hold_until")
-
-    def set_draft_hold_until(self, ts) -> None:
-        self._set_system_state("locutus_draft_hold_until", ts)
-
-    # -- Git-log boot ingest watermark (OPEN_ITEMS #24.3) --
-    def get_last_ingested_sha(self):
-        """The HEAD sha as of the last git-log boot ingest, or None on a
-        fresh DB. The watermark that makes 'ingest commits since last seen'
-        idempotent across reboots."""
-        return self._get_system_state("git_ingest_last_sha")
-
-    def set_last_ingested_sha(self, sha) -> None:
-        self._set_system_state("git_ingest_last_sha", sha)
-
-    # -- 3-day report digest getters (OPEN_ITEMS #7, Locutus Phase 3) --
-    def get_tasks_finished_since(self, since_iso: str) -> list[dict]:
-        """Tasks that reached a terminal status with updated_at >= since_iso,
-        newest first. Carries reviewer_verdict so the report can be honest
-        about which 'done' work actually passed review (the grounding
-        contract — say-so is not done)."""
-        with self._get_connection() as conn:
-            cur = conn.execute(
-                """SELECT id, goal, goal_id, status, result_summary,
-                          reviewer_verdict, updated_at
-                   FROM tasks
-                   WHERE status IN ('done','failed','failed_resolved','stuck')
-                     AND updated_at >= ?
-                   ORDER BY updated_at DESC""",
-                (since_iso,),
-            )
-            return [dict(r) for r in cur.fetchall()]
-
-    def get_goals_touched_since(self, since_iso: str) -> list[dict]:
-        """Goals created or updated within the window, newest first — the
-        direction/plan surface of the report."""
-        with self._get_connection() as conn:
-            cur = conn.execute(
-                """SELECT id, description, status, priority, kind,
-                          created_at, updated_at,
-                          (created_at >= ?) AS is_new
-                   FROM goals
-                   WHERE created_at >= ? OR updated_at >= ?
-                   ORDER BY updated_at DESC""",
-                (since_iso, since_iso, since_iso),
-            )
-            return [dict(r) for r in cur.fetchall()]
-
-    def get_git_ingest_memories_since(self, since_iso: str) -> list[dict]:
-        """Git-ingest design-decision memories (source_refs 'git:%') whose
-        commit timestamp falls in the window — the implementation-progress
-        channel (#24.3 feeds this)."""
-        with self._get_connection() as conn:
-            cur = conn.execute(
-                """SELECT content, source_refs, source_timestamp
-                   FROM memory_entries
-                   WHERE source_refs LIKE 'git:%'
-                     AND status = 'active'
-                     AND source_timestamp >= ?
-                   ORDER BY source_timestamp DESC""",
-                (since_iso,),
-            )
-            return [dict(r) for r in cur.fetchall()]
-
-    def count_messages_since(self, since_iso: str) -> dict:
-        """{'jason': n, 'system': m} message counts in the window — a cheap
-        engagement signal for the report header."""
-        out = {"jason": 0, "system": 0}
-        with self._get_connection() as conn:
-            for row in conn.execute(
-                """SELECT sender, COUNT(*) AS c FROM messages
-                   WHERE created_at >= ? GROUP BY sender""",
-                (since_iso,),
-            ):
-                if row["sender"] in out:
-                    out[row["sender"]] = row["c"]
-        return out
-
-    def memory_source_ref_exists(self, source_ref: str) -> bool:
-        """True if any memory entry already carries ``source_ref`` in its
-        source_refs — per-sha dedup for the git ingest, so a crash between
-        ingest and watermark-advance can't create duplicate commit memories."""
-        if not source_ref:
-            return False
-        with self._get_connection() as conn:
-            cur = conn.execute(
-                "SELECT 1 FROM memory_entries WHERE source_refs = ? LIMIT 1",
-                (source_ref,),
-            )
-            return cur.fetchone() is not None
 
     # =====================================================================
     # DRIFT-FLAG STATE (Stage 1 §1g item 5)
@@ -4419,3 +4282,167 @@ class MiniDatabase:
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='system_heartbeats'"
             )
             return cursor.fetchone() is not None
+
+
+# =====================================================================
+# TRAPS ACCESSORS (global failure-mitigation notes)
+# =====================================================================
+
+def get_traps(conn: sqlite3.Connection) -> dict:
+    """Return the latest global traps entry."""
+    try:
+        with conn:
+            cursor = conn.execute(
+                "SELECT content FROM traps ORDER BY id DESC LIMIT 1"
+            )
+            row = cursor.fetchone()
+            if row:
+                return {"content": row["content"]}
+            return {"content": ""}
+    except Exception as e:
+        return {"error": f"{type(e).__name__}: {e}"}
+
+
+def write_trap(conn: sqlite3.Connection, content: str) -> str:
+    """Write global traps content (always id=1)."""
+    if len(content) > TRAPS_CHAR_CAP:
+        return json.dumps({
+            "error": "traps cap exceeded",
+            "chars": len(content),
+            "cap": TRAPS_CHAR_CAP,
+            "hint": "distill before writing; the traps store is meant to hold decisions and intent, not raw evidence",
+        })
+    try:
+        with conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO traps (id, content, created_at) VALUES (1, ?, ?)",
+                (content, time.time()),
+            )
+        return json.dumps({"ok": True, "chars": len(content)})
+    except Exception as e:
+        return json.dumps({"error": f"{type(e).__name__}: {e}"})
+
+
+
+def record_failure_event(
+    conn: sqlite3.Connection,
+    task_id: str,
+    task_goal: str,
+    worker_prompt: Optional[str] = None,
+    error_message: Optional[str] = None,
+    verdict: Optional[str] = None,
+    root_cause: Optional[str] = None,
+    recovery_action: Optional[str] = None,
+) -> int:
+    """Insert a failure event and return the new row id."""
+    with conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO failure_events
+            (task_id, task_goal, worker_prompt, error_message, verdict, root_cause, recovery_action, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (task_id, task_goal, worker_prompt, error_message, verdict, root_cause, recovery_action, time.time()),
+        )
+        return cursor.lastrowid
+
+
+def get_failure_events(
+    conn: sqlite3.Connection, task_id: Optional[str] = None, limit: int = 50
+) -> list[dict]:
+    """Return failure events ordered by created_at DESC.
+
+    If ``task_id`` is provided, filter to that task.
+    """
+    if task_id:
+        sql = """
+            SELECT * FROM failure_events
+            WHERE task_id = ?
+            ORDER BY created_at DESC
+            LIMIT ?
+        """
+        params = (task_id, limit)
+    else:
+        sql = """
+            SELECT * FROM failure_events
+            ORDER BY created_at DESC
+            LIMIT ?
+        """
+        params = (limit,)
+    cursor = conn.execute(sql, params)
+    return [dict(row) for row in cursor.fetchall()]
+
+
+def search_failure_events(
+    conn: sqlite3.Connection, query: str, limit: int = 5
+) -> list[dict]:
+    """FTS5 search on failure events. Returns ranked results."""
+    clean_query = sanitize_fts_query(query)
+    if not clean_query:
+        return []
+    sql = """
+        SELECT fe.*, rank FROM failure_events fe
+        JOIN failure_events_fts ON fe.id = failure_events_fts.rowid
+        WHERE failure_events_fts MATCH ?
+        ORDER BY rank ASC
+        LIMIT ?
+    """
+    try:
+        cursor = conn.execute(sql, (clean_query, limit))
+        return [dict(row) for row in cursor.fetchall()]
+    except Exception as e:
+        print(f"⚠️  Failure events search failed for '{clean_query}': {e}")
+        return []
+
+
+def get_failure_patterns(
+    conn: sqlite3.Connection, min_count: int = 2, limit: int = 10
+) -> list[dict]:
+    """Group failure events by root_cause and return patterns with frequency.
+
+    Enables 'have we seen this before?' checks by surfacing root causes
+    that have occurred at least ``min_count`` times.
+    """
+    cursor = conn.execute(
+        """
+        SELECT root_cause, COUNT(*) as count,
+               MAX(created_at) as last_seen,
+               GROUP_CONCAT(DISTINCT task_id) as task_ids
+        FROM failure_events
+        WHERE root_cause IS NOT NULL
+        GROUP BY root_cause
+        HAVING COUNT(*) >= ?
+        ORDER BY count DESC
+        LIMIT ?
+        """,
+        (min_count, limit),
+    )
+    return [dict(row) for row in cursor.fetchall()]
+
+def append_trap(conn: sqlite3.Connection, text: str) -> str:
+    """Append text to the global traps store."""
+    existing = get_traps(conn)["content"]
+    projected = len(existing) + len(text) + (1 if existing else 0)
+    if projected > TRAPS_CHAR_CAP:
+        return json.dumps({
+            "error": "traps cap would be exceeded by append",
+            "existing_chars": len(existing),
+            "appending_chars": len(text),
+            "projected_chars": projected,
+            "cap": TRAPS_CHAR_CAP,
+            "hint": "rewrite the pad with write_trap to compress, or drop stale notes before appending more",
+        })
+    new_content = existing + ("\n" if existing else "") + text
+    try:
+        with conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO traps (id, content, created_at) VALUES (1, ?, ?)",
+                (new_content, time.time()),
+            )
+        return json.dumps({
+            "ok": True,
+            "appended_chars": len(text),
+            "total_chars": projected,
+        })
+    except Exception as e:
+        return json.dumps({"error": f"{type(e).__name__}: {e}"})
