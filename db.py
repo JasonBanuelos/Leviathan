@@ -150,6 +150,12 @@ CAPPED_BREADCRUMB_INTERVAL_S = int(
 _capped_breadcrumb_last: dict = {}
 
 
+# Hard character cap for the global traps store (the traps pad is a small,
+# distilled decision/intent note, not raw evidence). Shared across all
+# entries; enforced by write_trap/append_trap below.
+TRAPS_CHAR_CAP = 8000
+
+
 def sanitize_fts_query(query: str) -> str:
     """Sanitize a query string for FTS5 MATCH.
     
@@ -709,6 +715,38 @@ class MiniDatabase:
         CREATE TRIGGER IF NOT EXISTS journal_ad AFTER DELETE ON journal_entries BEGIN
             INSERT INTO journal_fts(journal_fts, rowid, content, delta)
             VALUES ('delete', old.id, old.content, old.delta);
+        END;
+
+        -- Traps store + FTS. Global distilled-traps pad (module-level
+        -- accessors get_traps/write_trap/append_trap/trap_query). The
+        -- update/delete triggers use the fts5 'delete' command form so the
+        -- external-content index stays exact under INSERT OR REPLACE.
+        CREATE TABLE IF NOT EXISTS traps (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            content TEXT NOT NULL,
+            created_at REAL NOT NULL
+        );
+
+        CREATE VIRTUAL TABLE IF NOT EXISTS traps_fts USING fts5(
+            content,
+            content='traps', content_rowid='id'
+        );
+
+        CREATE TRIGGER IF NOT EXISTS traps_ai AFTER INSERT ON traps BEGIN
+            INSERT INTO traps_fts(rowid, content)
+            VALUES (new.id, new.content);
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS traps_au AFTER UPDATE ON traps BEGIN
+            INSERT INTO traps_fts(traps_fts, rowid, content)
+            VALUES ('delete', old.id, old.content);
+            INSERT INTO traps_fts(rowid, content)
+            VALUES (new.id, new.content);
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS traps_ad AFTER DELETE ON traps BEGIN
+            INSERT INTO traps_fts(traps_fts, rowid, content)
+            VALUES ('delete', old.id, old.content);
         END;
         """
         with self._get_connection() as conn:
@@ -4517,3 +4555,40 @@ def append_trap(conn: sqlite3.Connection, text: str) -> str:
         })
     except Exception as e:
         return json.dumps({"error": f"{type(e).__name__}: {e}"})
+
+
+def trap_query(conn: sqlite3.Connection, query: str, limit: int = 5) -> dict:
+    """FTS5 full-text search over the global traps store.
+
+    Mirrors search_journal's accessor style: sanitize the query, early-return
+    an empty result on nothing searchable, JOIN the base table to the fts
+    index on rowid, rank-order, and never raise on a malformed query.
+
+    Returns {'count', 'results', 'query'} on success (query is the ORIGINAL
+    unsanitized string) or {'error', 'query'} if the MATCH still fails.
+    Column access is by index so a plain sqlite3 connection works (no
+    row_factory assumption).
+    """
+    clean = sanitize_fts_query(query)
+    if not clean:
+        return {"count": 0, "results": [], "query": query}
+    try:
+        cursor = conn.execute(
+            """
+            SELECT t.id, t.content, t.created_at
+            FROM traps t
+            JOIN traps_fts ON t.id = traps_fts.rowid
+            WHERE traps_fts MATCH ?
+            ORDER BY rank
+            LIMIT ?
+            """,
+            (clean, limit),
+        )
+        rows = cursor.fetchall()
+        results = [
+            {"id": row[0], "content": row[1], "created_at": row[2]}
+            for row in rows
+        ]
+        return {"count": len(results), "results": results, "query": query}
+    except Exception as e:
+        return {"error": str(e), "query": query}
