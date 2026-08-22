@@ -1653,6 +1653,17 @@ def _run_brainstormer_cycle(
 
     brainstormer.tools["trap_query"] = _trap_query
 
+    def _query_failures(failure_kind: str = None, task_id: str = None, limit: int = 10) -> str:
+        _fn = getattr(db, 'query_failures', None)
+        if _fn is None:
+            return '{"error": "failures store unavailable: db.query_failures missing"}'
+        try:
+            return json.dumps(_fn(failure_kind=failure_kind, task_id=task_id, limit=limit))
+        except Exception as _e:
+            return json.dumps({'error': f'query_failures failed: {_e}'})
+
+    brainstormer.tools["query_failures"] = _query_failures
+
     # --- Structural-mode mutation tools (§19 item 2 piece 2) ---
     # Installed only when this cycle holds a decomposition claim. The
     # agents.py dispatcher returns a "no tool available" observation when
@@ -1976,6 +1987,7 @@ def _run_brainstormer_cycle(
         brainstormer.tools.pop("scratchpad_append", None)
         brainstormer.tools.pop("trap_write", None)
         brainstormer.tools.pop("trap_query", None)
+        brainstormer.tools.pop("query_failures", None)
         # Pop the structural-mode mutation tools so a subsequent non-
         # structural cycle can't accidentally pick them up via the runner's
         # tool dict. §1g item 7 structural-only gate.
