@@ -31,8 +31,8 @@
       "Bash(conda:*)",
       "Bash(python3 run_cognitive.py:*)",
       "Bash(python3 seed_*.py:*)",
-      "Bash(python3 retire_task.py:* --apply)",
-      "Bash(python3 backfill_goal_kind.py:* --apply)"
+      "Bash(python3 retire_task.py:*)",
+      "Bash(python3 backfill_goal_kind.py:*)"
     ],
     "deny": [
       "Bash(rm -rf /:*)",

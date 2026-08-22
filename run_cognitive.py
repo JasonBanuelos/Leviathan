@@ -1026,14 +1026,54 @@ def main():
                     focus_override=task,
                 )
 
-                # Mark decomposition task as done after processing
-                if result is not None:
+                # Close the decomposition target ONLY when the cycle actually
+                # produced work for it.
+                #
+                # This was `if result is not None`, which means "a cycle ran",
+                # not "the work happened". Every failure path in
+                # execute_and_review returns HandlerResult.NO_ACTION — which
+                # is not None — so a worker that crashed mid-run still
+                # satisfied it and the plan was marked 'done' with an empty
+                # result_summary.
+                #
+                # Observed live on job 725405 (2026-08-22 17:22:08): shadow
+                # task task_92b6d468 died on an empty-stream fault and was
+                # marked 'failed', while its plan-child task_6c353c7a was
+                # marked 'done' in the SAME transaction second. Nothing was
+                # built and nothing recorded that.
+                #
+                # That is how "Implement Part 1 of the failure-memory build"
+                # accumulated 156 done children across four months while the
+                # capability kept needing to be rebuilt — the consolidator's
+                # own words, 2026-08-22: "inert with an empty store that looks
+                # healthy". A false success signal is worse than a visible
+                # failure: the system cannot detect it, because from the
+                # inside the work completed.
+                #
+                # CREATED_WORK is the honest signal. From execute_and_review
+                # it is reached only past the worker call (handler.py:1146);
+                # from _handle_decomposition only when subtasks were really
+                # created. SENT_MESSAGE / SWITCHED / NO_ACTION all mean the
+                # plan did not advance, so it stays pending and gets picked
+                # up again.
+                #
+                # KNOWN RESIDUAL: execute_and_review returns CREATED_WORK even
+                # when the reviewer REJECTED the work, so a task that ran and
+                # produced a bad result still closes its plan. Narrowing that
+                # needs the shadow task's verdict, which this call does not
+                # return. Deliberately out of scope — this fixes the crash
+                # case, which is the one that fires on every worker death.
+                if result is HandlerResult.CREATED_WORK:
                     try:
                         db.update_task_status(task["id"], "done")
                     except Exception as e:
                         print(f"⚠️  DB error marking decomposition done: {e}")
                     print(f"[DEBUG] Resetting stuck_iterations after decomposition")
                     db.reset_stuck_iterations(root_id)
+                elif result is not None:
+                    print(f"⚠️  [PLAN_HELD] {task['id']} stays pending: cycle "
+                          f"returned {result.value} (no work produced). "
+                          f"Previously this was silently marked done.")
 
                 continue
 
