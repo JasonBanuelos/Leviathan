@@ -919,6 +919,36 @@ def main():
                     reviewer_runner=reviewer_runner,
                 ):
                     continue
+                # Triage lane (added 2026-08-22). Below structural and
+                # deliberation; above sleeping.
+                #
+                # Until this existed, all three gates above could be shut at
+                # once and the loop fell straight to sleep() — firing ZERO
+                # brainstormer cycles. The system had no "what should I do?"
+                # lane: it could only think when it already had work, a
+                # drift-flagged destination, an active deliberation, or a
+                # message from Jason. Given a blank slate and full authority
+                # it deadlocked, silently, looking exactly like healthy idle.
+                #
+                # Observed 2026-08-22: after the one live root completed,
+                # the system sat with an active direction, 23 paused
+                # destinations it was allowed to reopen, and made zero API
+                # calls for nearly five hours. Nothing was broken. There was
+                # simply no cycle in which to notice.
+                #
+                # The dispatch banner for this path has existed since
+                # a56b1e0 (2026-07-06) — "periodic triage with no active
+                # project and no new message" — written when banners were
+                # generalized to every dispatch path. The banner anticipated
+                # the lane; the lane was never built.
+                if _attempt_idle_triage_cycle(
+                    db=db, brainstormer=brainstormer,
+                    context_builder=context_builder,
+                    loader=loader, matrix=matrix,
+                    worker_runner=worker_runner,
+                    reviewer_runner=reviewer_runner,
+                ):
+                    continue
                 time.sleep(IDLE_POLL_INTERVAL)
                 continue
 
@@ -2444,6 +2474,59 @@ def _boot_structural_drain(
     else:
         print("🧬 Boot structural drain: no structural debt to clear.")
     return ran
+
+
+IDLE_TRIAGE_PACE_S = int(os.getenv("LEVIATHAN_IDLE_TRIAGE_PACE_S", "900"))
+_last_idle_triage_at = 0.0
+
+
+def _attempt_idle_triage_cycle(
+    db, brainstormer, context_builder, loader, matrix,
+    worker_runner, reviewer_runner,
+) -> bool:
+    """The 'what should I do?' lane: a paced brainstormer cycle for when
+    there is no project, no message, no structural debt and no deliberation.
+
+    Sits last in the idle ladder — structural debt and active deliberations
+    both outrank open-ended triage, and triage outranks sleeping.
+
+    Paced by LEVIATHAN_IDLE_TRIAGE_PACE_S (default 900s, matching the
+    deliberation lane) because the idle poll runs every 5s and an unpaced
+    cycle here would be a hot loop burning the whole API budget on
+    re-deciding the same thing. The pace is deliberately generous: this lane
+    exists so a blank slate is not a dead end, not so the system churns.
+
+    The cycle carries no root, no focus and no claim, so the brainstormer
+    gets the plain dispatch banner ("periodic triage with no active project
+    and no new message") and its full non-structural toolset — including
+    resume_goal, which is registered outside the structural gate precisely
+    so it is reachable here. From this cycle it can reopen a paused
+    destination, open a deliberation, create a project, or idle_ack.
+
+    Returns True iff a cycle was dispatched (caller should `continue`).
+    """
+    global _last_idle_triage_at
+    now = time.time()
+    if now - _last_idle_triage_at < IDLE_TRIAGE_PACE_S:
+        return False
+    _last_idle_triage_at = now
+    print(f"\n{'='*50}")
+    print(f"🧭 IDLE TRIAGE CYCLE | no project, no message, no structural "
+          f"debt, no deliberation")
+    print(f"{'='*50}")
+    try:
+        _run_brainstormer_cycle(
+            brainstormer=brainstormer,
+            context_builder=context_builder,
+            db=db, loader=loader, matrix=matrix,
+            worker_runner=worker_runner,
+            reviewer_runner=reviewer_runner,
+        )
+    except Exception as e:
+        # Never let triage take the loop down; the next window retries.
+        print(f"⚠️  Idle triage cycle failed (non-fatal): "
+              f"{type(e).__name__}: {e}")
+    return True
 
 
 def _attempt_structural_cycle(
