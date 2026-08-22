@@ -436,6 +436,15 @@ def _execute_existing_task(task, db, matrix, loader, worker_runner, reviewer_run
                     )
                     if not reviewer_output.passed:
                         db.update_task_status(task_id, "failed")
+                        try:
+                            db.record_failure(
+                                task_id=task_id,
+                                failure_kind='reviewer_rejected',
+                                task_goal=task.get("goal", ""),
+                                verdict_excerpt=reviewer_output.evaluation_details,
+                            )
+                        except Exception as e:
+                            print(f"⚠️ failure capture failed: {e}")
                 except Exception as e:
                     print(f"⚠️  Failed to update reviewer verdict: {e}")
             else:
