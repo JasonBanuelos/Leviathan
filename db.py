@@ -4486,7 +4486,10 @@ def get_traps(conn: sqlite3.Connection) -> dict:
             )
             row = cursor.fetchone()
             if row:
-                return {"content": row["content"]}
+                # Index by position, not name: callers hand us raw sqlite3
+                # connections with no row_factory, where row is a plain
+                # tuple and row["content"] raises TypeError.
+                return {"content": row[0]}
             return {"content": ""}
     except Exception as e:
         return {"error": f"{type(e).__name__}: {e}"}
