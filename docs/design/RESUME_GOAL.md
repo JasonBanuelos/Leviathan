@@ -91,6 +91,36 @@ phantom-completion signature"*. The gate works. The fixture now uses
 `force=True`, since it needs the terminal status rather than a legitimate
 close.
 
+## Follow-up: the tool was initially unreachable (same day)
+
+`e7ee457` registered `_resume_goal_tool` **inside** the §1g item 7
+structural gate (`if claim_goal_id is not None:`), which installs the DAG
+mutation tools only for cycles holding a decomposition claim — i.e. only
+structural cycles.
+
+Structural cycles are dispatched off `stalled_subtree` /
+`aspirational_orphan` drift flags, and `db.py:324` raises those on
+**destinations**. With zero active destinations, no such flag can exist, so
+no structural cycle fires, so `resume_goal` is never offered — and
+`resume_goal` is the only way to obtain an active destination. The escape
+hatch was locked inside the room.
+
+A direction alone cannot break the deadlock: its drift lane raises
+`direction_unserved`, which `db.py:333` routes to the deliberation lane
+rather than structural dispatch.
+
+Fixed by moving the definition and registration outside the gate, beside
+`query_failures`. The gate's rationale — stop a non-structural cycle making
+a stray DAG write — still holds for `set_goal` and `mark_goal_done`, which
+stay behind it. It does not hold for a destination-only, idempotent,
+reason-required, fully chronicled tool whose entire purpose is to work when
+there is no structural work.
+
+`test_resume_goal.py` now asserts **reachability**, not just registration:
+the definition and registration must both precede the gate, with
+`set_goal` and `mark_goal_done` checked as still-gated contrast cases.
+Registration alone was never sufficient evidence the tool could run.
+
 ## What this does not fix
 
 Resuming a goal does not create work under it. A destination with no

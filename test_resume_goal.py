@@ -118,6 +118,31 @@ def main():
     check("tool defined in run_cognitive", "_resume_goal_tool" in src)
     check("tool registered", 'brainstormer.tools["resume_goal"]' in src)
 
+    # REACHABILITY. The first version of this tool (e7ee457) was registered
+    # inside the `if claim_goal_id is not None:` structural gate, which made
+    # it available only in structural cycles. Those dispatch off drift flags
+    # that db.py:324 raises on DESTINATIONS — so with zero active
+    # destinations no structural cycle fires, and the one tool that can
+    # create an active destination was locked behind the condition it
+    # exists to escape. Registration alone is not reachability; assert the
+    # position relative to the gate.
+    # Anchor on the structural-tools block specifically. A bare
+    # src.index("if claim_goal_id is not None:") matches an earlier,
+    # unrelated guard (the claim-release path) and silently compares
+    # against the wrong offset — which is how the first draft of this
+    # check "failed" against correct code.
+    gate = src.index("if claim_goal_id is not None:",
+                     src.index("--- Structural-mode mutation tools"))
+    defn = src.index("def _resume_goal_tool")
+    reg = src.index('brainstormer.tools["resume_goal"]')
+    check("tool DEFINED outside the structural-mode gate", defn < gate)
+    check("tool REGISTERED outside the structural-mode gate", reg < gate)
+    # contrast: these SHOULD stay gated
+    check("set_goal is still gated (contrast)",
+          src.index('brainstormer.tools["set_goal"]') > gate)
+    check("mark_goal_done is still gated (contrast)",
+          src.index('brainstormer.tools["mark_goal_done"]') > gate)
+
     asrc = open("agents.py").read()
     check("dispatcher branch exists", 'elif action == "resume_goal":' in asrc)
 
