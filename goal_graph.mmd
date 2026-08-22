@@ -1,0 +1,65 @@
+flowchart TD
+  classDef direction fill:#1f6feb22,stroke:#1f6feb,stroke-width:2px;
+  classDef destination fill:#2da44e22,stroke:#2da44e;
+  classDef untyped fill:#9a6dd722,stroke:#9a6dd7,stroke-dasharray:4;
+  classDef terminal fill:#8b949e22,stroke:#8b949e,color:#8b949e;
+  goal_0376e1ae["🎯 ⏸ Build the recovery task dispatcher and…"]:::destination
+  goal_0947f76a["🎯 ⏸ Develop system capabilities to ace SWE…"]:::destination
+  goal_0a4f27b7["🎯 ⏸ Part 5 — The trap write tool. New tool…"]:::destination
+  goal_102ecd7e["🎯 ⏸ Build the Root Cause Analysis RCA modu…"]:::destination
+  goal_11bdd6e5["🎯 ⏸ Build the failure-memory sense: guaran…"]:::destination
+  goal_43fe6ded["🎯 ⏸ Build the recovery strategy generator …"]:::destination
+  goal_46e0f96a["🎯 ⏸ Part 2 — The global traps store + alwa…"]:::destination
+  goal_5443c00b["🎯 ⏸ Build a calibration loop that improves…"]:::destination
+  goal_64d387bf["🎯 ⏸ Build test execution and failure obser…"]:::destination
+  goal_656b1058["🎯 ⏸ Build autonomous code review capabilit…"]:::destination
+  goal_71756424["🎯 ⏸ Build the TDD workflow orchestration t…"]:::destination
+  goal_73e8f6e0["🎯 ⏸ Build autonomous failure recovery and …"]:::destination
+  goal_7d8cd0a4["🎯 ⏸ Build test generation capability for t…"]:::destination
+  goal_811ec57e["🎯 ⏸ Build an autonomous test-driven develo…"]:::destination
+  goal_826cc2ff["🎯 ⏸ Part 3 — The traps query tool. New too…"]:::destination
+  goal_837e89c3["🎯 ⏸ Build a review taxonomy of common issu…"]:::destination
+  goal_ab2a840b["🎯 ⏸ Build the failure pattern matching lay…"]:::destination
+  goal_argmax_jason_r["🧭 ⏸ The aim is to maximize Jason's reward …"]:::direction
+  goal_b042b18f["🎯 ⏸ Part 4 — The trap injection gate. Befo…"]:::destination
+  goal_b12129f5["🎯 ⏸ Build a structured review prompt that …"]:::destination
+  goal_bd5e4397["🎯 ⏸ Integrate autonomous code review into …"]:::destination
+  goal_d7dec3bd["🎯 ⏸ Part 1 — Mechanical goal-scoped failur…"]:::destination
+  goal_db22255f["🎯 ⏸ Integrate Root Cause Analysis RCA into…"]:::destination
+  goal_dc072e53["🧭 ⏸ Advance Jason's core technical researc…"]:::direction
+  goal_f8f60aae["🎯 ⏸ Build failure-driven code modification…"]:::destination
+  goal_0947f76a -->|contributes_to| goal_argmax_jason_r
+  goal_dc072e53 -->|contributes_to| goal_argmax_jason_r
+  goal_0947f76a -->|contributes_to| goal_dc072e53
+  goal_11bdd6e5 -->|contributes_to| goal_argmax_jason_r
+  goal_d7dec3bd -->|contributes_to| goal_11bdd6e5
+  goal_46e0f96a -->|contributes_to| goal_11bdd6e5
+  goal_826cc2ff -->|contributes_to| goal_11bdd6e5
+  goal_b042b18f -->|contributes_to| goal_11bdd6e5
+  goal_0a4f27b7 -->|contributes_to| goal_11bdd6e5
+  goal_46e0f96a -.->|requires| goal_d7dec3bd
+  goal_826cc2ff -.->|requires| goal_46e0f96a
+  goal_b042b18f -.->|requires| goal_826cc2ff
+  goal_0a4f27b7 -.->|requires| goal_b042b18f
+  goal_11bdd6e5 -->|contributes_to| goal_dc072e53
+  goal_811ec57e -->|contributes_to| goal_dc072e53
+  goal_7d8cd0a4 -->|contributes_to| goal_811ec57e
+  goal_64d387bf -->|contributes_to| goal_811ec57e
+  goal_f8f60aae -->|contributes_to| goal_811ec57e
+  goal_71756424 -->|contributes_to| goal_811ec57e
+  goal_656b1058 -->|contributes_to| goal_dc072e53
+  goal_b12129f5 -->|contributes_to| goal_656b1058
+  goal_bd5e4397 -->|contributes_to| goal_656b1058
+  goal_837e89c3 -->|contributes_to| goal_656b1058
+  goal_5443c00b -->|contributes_to| goal_656b1058
+  goal_73e8f6e0 -->|contributes_to| goal_dc072e53
+  goal_db22255f -->|contributes_to| goal_73e8f6e0
+  goal_ab2a840b -->|contributes_to| goal_73e8f6e0
+  goal_43fe6ded -->|contributes_to| goal_73e8f6e0
+  goal_0376e1ae -->|contributes_to| goal_73e8f6e0
+  goal_43fe6ded -.->|requires| goal_db22255f
+  goal_43fe6ded -.->|requires| goal_ab2a840b
+  goal_0376e1ae -.->|requires| goal_43fe6ded
+  goal_102ecd7e -->|contributes_to| goal_73e8f6e0
+  goal_db22255f -.->|requires| goal_102ecd7e
+  goal_43fe6ded -.->|requires| goal_102ecd7e

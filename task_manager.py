@@ -1,0 +1,190 @@
+"""
+Task lifecycle manager with failure event logging integration.
+
+Wraps task status transitions and logs all failure-related status changes
+to the task_events table for observability and auditability.
+"""
+
+import json
+from typing import Optional
+from db import MiniDatabase
+
+
+# Failure-related statuses that trigger event logging
+FAILURE_STATUSES = {"failed", "stuck", "awaiting_human", "failed_resolved"}
+
+
+def _log_task_event(
+    db: MiniDatabase,
+    task_id: str,
+    event_type: str,
+    old_status: Optional[str],
+    new_status: str,
+    reason: Optional[str] = None,
+    context: Optional[dict] = None,
+) -> None:
+    """Insert a task event record into the task_events table.
+
+    Uses the existing database connection pattern from MiniDatabase.
+    """
+    event_data = {
+        "old_status": old_status,
+        "new_status": new_status,
+    }
+    if reason is not None:
+        event_data["reason"] = reason
+    if context is not None:
+        event_data["context"] = context
+
+    event_data_json = json.dumps(event_data, default=str)
+
+    try:
+        with db._get_connection() as conn:
+            conn.execute(
+                "INSERT INTO task_events (task_id, event_type, event_data) VALUES (?, ?, ?)",
+                (task_id, event_type, event_data_json),
+            )
+            conn.commit()
+    except Exception as e:
+        # Event logging must never break the main transaction.
+        print(f"[TASK EVENT LOG ERROR] Failed to log event for {task_id}: {e}")
+
+
+def transition_task_status(
+    db: MiniDatabase,
+    task_id: str,
+    new_status: str,
+    reason: Optional[str] = None,
+    context: Optional[dict] = None,
+) -> None:
+    """Transition a task to a new status, logging failure-related transitions.
+
+    This is the canonical path for all task status updates.  It fetches the
+    current status, performs the update, and then writes a task_events row
+    whenever the new status is a failure-related one.
+    """
+    # Fetch current status using existing DB patterns
+    old_status = None
+    try:
+        with db._get_connection() as conn:
+            cursor = conn.execute(
+                "SELECT status FROM tasks WHERE id = ?", (task_id,)
+            )
+            row = cursor.fetchone()
+            if row:
+                old_status = row["status"]
+    except Exception as e:
+        print(f"[TASK MANAGER] Could not fetch old status for {task_id}: {e}")
+
+    # Perform the status update via the existing MiniDatabase method
+    db.update_task_status(task_id, new_status)
+
+    # Log if this is a failure-related transition
+    if new_status in FAILURE_STATUSES:
+        _log_task_event(
+            db=db,
+            task_id=task_id,
+            event_type="failure",
+            old_status=old_status,
+            new_status=new_status,
+            reason=reason,
+            context=context,
+        )
+
+
+def mark_task_failed(
+    db: MiniDatabase,
+    task_id: str,
+    reason: Optional[str] = None,
+    context: Optional[dict] = None,
+) -> None:
+    """Mark a task as failed and log the failure event."""
+    transition_task_status(db, task_id, "failed", reason=reason, context=context)
+
+
+def mark_task_stuck(
+    db: MiniDatabase,
+    task_id: str,
+    reason: Optional[str] = None,
+    context: Optional[dict] = None,
+) -> None:
+    """Mark a task as stuck and log the failure event."""
+    transition_task_status(db, task_id, "stuck", reason=reason, context=context)
+
+
+def mark_task_awaiting_human(
+    db: MiniDatabase,
+    task_id: str,
+    reason: Optional[str] = None,
+    context: Optional[dict] = None,
+) -> None:
+    """Mark a task as awaiting_human and log the failure event."""
+    transition_task_status(db, task_id, "awaiting_human", reason=reason, context=context)
+
+
+def mark_task_failed_resolved(
+    db: MiniDatabase,
+    task_id: str,
+    reason: Optional[str] = None,
+    context: Optional[dict] = None,
+) -> None:
+    """Mark a task as failed_resolved and log the failure event."""
+    transition_task_status(db, task_id, "failed_resolved", reason=reason, context=context)
+
+
+def resolve_tasks(
+    db: MiniDatabase,
+    task_ids: list[str],
+    reason: str,
+    active_root_id: Optional[str] = None,
+) -> tuple[list[str], list[str]]:
+    """Resolve multiple tasks to failed_resolved with event logging.
+
+    Returns (resolved_ids, refused_ids).
+    """
+    resolved = []
+    refused = []
+    for task_id in task_ids:
+        try:
+            t = db.get_task(task_id)
+            if t is None:
+                refused.append(f"{task_id} (not found)")
+                continue
+            if t.get("status") in ("done", "failed_resolved"):
+                refused.append(f"{task_id} (already terminal '{t.get('status')}')")
+                continue
+            if active_root_id and task_id == active_root_id:
+                refused.append(f"{task_id} (is the active root)")
+                continue
+            if active_root_id and _root_of(db, task_id) != active_root_id:
+                refused.append(f"{task_id} (outside the active project)")
+                continue
+
+            mark_task_failed_resolved(
+                db,
+                task_id,
+                reason=reason,
+                context={"resolver": "resolve_tasks", "batch": True},
+            )
+            db.update_task_result(task_id, result_summary=f"[RESOLVED] {reason}")
+            resolved.append(task_id)
+        except Exception as e:
+            refused.append(f"{task_id} ({type(e).__name__}: {e})")
+    return resolved, refused
+
+
+def _root_of(db: MiniDatabase, task_id: str) -> Optional[str]:
+    """Walk up the parent chain to find the root task id."""
+    seen = set()
+    current = task_id
+    while True:
+        if current in seen:
+            return None
+        seen.add(current)
+        t = db.get_task(current)
+        if t is None:
+            return None
+        parent = t.get("parent_id")
+        if parent is None or parent == current:
+            return current
+        current = parent
