@@ -342,6 +342,39 @@ class ContextBuilder:
                     forgettable=False,
                 )
 
+
+        # --- Goal-relevant traps (global traps store, FTS-matched on goal terms) ---
+        # The trap-injection gate: on every context build with an active goal,
+        # FTS-query the global traps store for terms extracted from the goal
+        # description and inject the top-3 matches as a PROTECTED section, so
+        # every brainstormer decision is made with goal-relevant traps in view.
+        # trap_query never raises; an error dict or count==0 degrades to "no
+        # section". The [TrapInjection] line logs every run, hits or not.
+        if goal_id:
+            query = ""
+            count = 0
+            try:
+                goal_row = self.db.get_goal(goal_id)
+                goal_desc = goal_row.get("description", "") if goal_row else ""
+                query = " ".join(self._extract_terms(goal_desc))
+                if query:
+                    trap_result = self.db.trap_query(query, limit=3)
+                    if isinstance(trap_result, dict) and "error" not in trap_result:
+                        count = trap_result.get("count", 0) or 0
+                        if count > 0:
+                            trap_lines = [
+                                f"- {r['content'][:300].strip()}"
+                                for r in trap_result.get("results", [])[:3]
+                            ]
+                            manifest.add_section(
+                                "Known traps",
+                                "\n".join(trap_lines),
+                                forgettable=False,
+                            )
+            except Exception as e:
+                print(f"⚠️  Trap-injection read failed (non-fatal): {e}")
+            print(f"[TrapInjection] goal_id={goal_id} query='{query}' hits={count}")
+
         # --- Active deliberations (DELIBERATION_SPEC §5) ---
         # Rendered ONLY when at least one active deliberation exists — no
         # standing advertisement, so starting one stays a deliberate act
