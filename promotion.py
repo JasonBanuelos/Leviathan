@@ -122,6 +122,8 @@ class PromotionLedger:
         self.staged_dir = Path(staged_dir) if staged_dir else self.repo_root / ".staged"
         self.sidecar_path = self.data_dir / "staged_changes.json"
         self.lock_path = self.data_dir / "staged_changes.json.lock"
+        # {target_path: live_hash} captured once by confirm_on_boot(); None until then.
+        self._boot_snapshot: Optional[dict] = None
 
     # -- low-level sidecar IO (atomic, flock-guarded) ----------------------
 
@@ -233,15 +235,20 @@ class PromotionLedger:
         requires_restart = record.get("requires_restart", False)
         live_hash = sha256_file(self.repo_root / target_path)
 
+        # loaded_hash_fn is positive evidence that the running process has the
+        # staged bytes in memory (PromptLoader's loaded hash for prompts, the
+        # boot snapshot for code). When provided it applies regardless of
+        # requires_restart; requires_restart only gates the AUTOMATIC path
+        # (no loaded-hash evidence), since code cannot hot-reload.
         loaded_hash = None
-        if not requires_restart and loaded_hash_fn is not None:
+        if loaded_hash_fn is not None:
             try:
                 loaded_hash = loaded_hash_fn(target_path)
             except Exception:
                 loaded_hash = None
 
         promoted = live_hash is not None and live_hash == staged_hash
-        in_effect = (not requires_restart) and loaded_hash is not None and loaded_hash == staged_hash
+        in_effect = loaded_hash is not None and loaded_hash == staged_hash
 
         # Drift: live exists but matches neither staged nor the pre-promotion
         # live hash (tampering/corruption/race) — signal, never auto-act.
@@ -306,6 +313,65 @@ class PromotionLedger:
             return result
 
         return self._mutate(_do)
+
+    def confirm_on_boot(self) -> dict:
+        """Confirm-on-boot evaluation for code changes (spec section 11 Phase 2).
+
+        At process boot the running code IS whatever was on disk when the
+        process started, so the live file hash is the loaded-code hash. For
+        every open (non-terminal) record with requires_restart=true:
+
+          - status 'promoted' and live_hash == staged_hash
+              -> 'in_effect' (records in_effect_at + boot_confirmed=True):
+                 the restart actually loaded the promoted bytes.
+          - status 'staged' and .staged/<basename> no longer exists
+              -> 'rejected' (orphaned record: quarantined or cleaned without
+                 ledger write-back).
+
+        Everything else is left untouched and reported as still pending.
+        Also caches a boot snapshot {target_path: live_hash} on self for use
+        as loaded_hash_fn evidence via boot_snapshot_hash(). Persists the
+        sidecar. Returns {in_effect_confirmed, rejected, still_pending}.
+        """
+        snapshot: dict = {}
+        report: dict = {"in_effect_confirmed": [], "rejected": [], "still_pending": []}
+
+        def _do(records: list[dict]):
+            for r in records:
+                if r.get("status") in _TERMINAL_STATES or not r.get("requires_restart"):
+                    continue
+                target_path = r.get("target_path")
+                if not target_path:
+                    continue
+                live_hash = sha256_file(self.repo_root / target_path)
+                snapshot[target_path] = live_hash
+                status = r.get("status")
+                if status == STATE_PROMOTED and live_hash is not None and live_hash == r.get("staged_hash"):
+                    r["status"] = STATE_IN_EFFECT
+                    r["in_effect_at"] = _now_iso()
+                    r["boot_confirmed"] = True
+                    report["in_effect_confirmed"].append(r["id"])
+                elif status == STATE_STAGED and not (self.staged_dir / Path(target_path).name).exists():
+                    r["status"] = STATE_REJECTED
+                    r["validation_error"] = (
+                        "staged file missing at boot (quarantined or cleaned "
+                        "without ledger write-back)"
+                    )
+                    report["rejected"].append(r["id"])
+                else:
+                    report["still_pending"].append(r["id"])
+
+        self._mutate(_do)
+        self._boot_snapshot = snapshot
+        return report
+
+    def boot_snapshot_hash(self, target_path: str) -> Optional[str]:
+        """Boot-snapshot live hash for target_path, or None if confirm_on_boot
+        has not run yet or the target was not an open requires_restart record.
+        Suitable as loaded_hash_fn for code paths (run_cognitive.py)."""
+        if self._boot_snapshot is None:
+            return None
+        return self._boot_snapshot.get(target_path)
 
     def list_open(
         self, loaded_hash_fn: Optional[Callable[[str], Optional[str]]] = None
