@@ -624,6 +624,26 @@ def main():
         promotion_ledger = PromotionLedger(
             repo_root=os.path.dirname(os.path.abspath(__file__))
         )
+        # Phase-2 confirm-on-boot: evaluate promoted code changes against the
+        # live on-disk hashes captured at process start. Must run BEFORE the
+        # ContextBuilder is constructed so _ledger_loaded_hash can serve code
+        # targets from the boot snapshot.
+        try:
+            boot_report = promotion_ledger.confirm_on_boot()
+            print(
+                f"📋 Self-change ledger: "
+                f"{len(boot_report['in_effect_confirmed'])} code change(s) confirmed in effect, "
+                f"{len(boot_report['rejected'])} orphaned staged record(s) rejected"
+            )
+            if boot_report['in_effect_confirmed']:
+                _boot_msg = (
+                    "📋 Self-change ledger: code change(s) confirmed in effect "
+                    "after restart: " + ", ".join(boot_report['in_effect_confirmed'])
+                )
+                safe_matrix_send(matrix, _boot_msg)
+                db.save_message("system", _boot_msg)
+        except Exception as _boot_err:
+            print(f"⚠️  Self-change ledger confirm_on_boot failed (boot continues): {_boot_err}")
         for _name, _tool in _make_promotion_tools(
             ledger=promotion_ledger, loader=loader, db=db, matrix=matrix,
             brainstormer=brainstormer,
@@ -669,7 +689,9 @@ def main():
         # resolver lets list_open() compute live in_effect state for prompts.
         def _ledger_loaded_hash(target_path: str):
             role = _role_for_target(target_path)
-            return loader.get_loaded_hash(role) if role else None
+            if role is not None:
+                return loader.get_loaded_hash(role)
+            return promotion_ledger.boot_snapshot_hash(target_path)
 
         context_builder = ContextBuilder(
             db=db,
@@ -2724,11 +2746,11 @@ def _make_promotion_tools(ledger, loader, db, matrix, brainstormer):
     guessing + reach-for-restart pattern that took the pipeline down in 537173.
     """
     def _loaded_hash_fn(target_path: str):
-        # Only prompts have an in-memory loaded hash; code is null (Phase-2
-        # confirm-on-boot). Maps prompts/<role>.yaml → loader.get_loaded_hash.
+        # Prompts resolve via the in-memory loader hash; code targets resolve
+        # via the ledger's boot snapshot (Phase-2 confirm-on-boot).
         role = _role_for_target(target_path)
         if role is None:
-            return None
+            return ledger.boot_snapshot_hash(target_path)
         return loader.get_loaded_hash(role)
 
     def _request_promotion(path: str, reason: str) -> str:
