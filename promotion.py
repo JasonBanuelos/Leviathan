@@ -55,9 +55,18 @@ STATE_IN_EFFECT = "in_effect"
 STATE_REJECTED = "rejected"
 STATE_SUPERSEDED = "superseded"
 STATE_DRIFT = "drift"
+# Terminal verdict for a promoted code change whose promoted bytes were later
+# overwritten by edits outside this ledger. Distinct from STATE_SUPERSEDED
+# ("replaced by a newer request for the same path").
+STATE_SUPERSEDED_BY_EVOLUTION = "superseded_by_evolution"
 
 _OPEN_STATES = {STATE_STAGED, STATE_PROMOTED}
-_TERMINAL_STATES = {STATE_IN_EFFECT, STATE_REJECTED, STATE_SUPERSEDED}
+_TERMINAL_STATES = {
+    STATE_IN_EFFECT,
+    STATE_REJECTED,
+    STATE_SUPERSEDED,
+    STATE_SUPERSEDED_BY_EVOLUTION,
+}
 
 
 def sha256_file(path: Path) -> Optional[str]:
@@ -266,6 +275,9 @@ class PromotionLedger:
         elif record.get("status") == STATE_REJECTED:
             state = STATE_REJECTED
             reason = record.get("validation_error") or "rejected"
+        elif record.get("status") == STATE_SUPERSEDED_BY_EVOLUTION:
+            state = STATE_SUPERSEDED_BY_EVOLUTION
+            reason = record.get("validation_error") or "superseded by later edits"
         elif in_effect:
             state, reason = STATE_IN_EFFECT, None
         elif is_drift:
@@ -308,7 +320,15 @@ class PromotionLedger:
                 new_status = result["state"]
                 if new_status in (STATE_PROMOTED, STATE_IN_EFFECT) and not rec.get("promoted_at"):
                     rec["promoted_at"] = _now_iso()
-                if new_status != STATE_DRIFT:
+                # Drift is signal-only and never persisted EXCEPT for a
+                # promoted requires_restart code change: there the promoted
+                # bytes are gone from disk, so drift IS the verdict (signal
+                # beats silence). Drift on a STAGED record is a race/tamper
+                # during staging: signal, never auto-act.
+                should_persist = (new_status != STATE_DRIFT) or (
+                    rec.get("status") == STATE_PROMOTED and rec.get("requires_restart")
+                )
+                if should_persist:
                     rec["status"] = new_status
             return result
 
@@ -324,6 +344,13 @@ class PromotionLedger:
           - status 'promoted' and live_hash == staged_hash
               -> 'in_effect' (records in_effect_at + boot_confirmed=True):
                  the restart actually loaded the promoted bytes.
+          - status 'promoted' and live_hash == pre_live_hash
+              -> 'rejected': promoted bytes absent at boot; live matches the
+                 pre-promotion hash (rolled back or never landed).
+          - status 'promoted' and live_hash matches neither staged nor
+            pre_live_hash
+              -> 'superseded_by_evolution' (terminal): the promoted bytes
+                 were overwritten by later edits outside this ledger.
           - status 'staged' and .staged/<basename> no longer exists
               -> 'rejected' (orphaned record: quarantined or cleaned without
                  ledger write-back).
@@ -351,6 +378,27 @@ class PromotionLedger:
                     r["in_effect_at"] = _now_iso()
                     r["boot_confirmed"] = True
                     report["in_effect_confirmed"].append(r["id"])
+                elif (
+                    status == STATE_PROMOTED
+                    and live_hash is not None
+                    and r.get("pre_live_hash")
+                    and live_hash == r["pre_live_hash"]
+                ):
+                    r["status"] = STATE_REJECTED
+                    r["validation_error"] = (
+                        "promoted bytes absent at boot; live matches "
+                        "pre-promotion hash (rolled back or never landed)"
+                    )
+                    report["rejected"].append(r["id"])
+                elif status == STATE_PROMOTED and live_hash is not None:
+                    # live_hash != staged_hash here (first branch missed):
+                    # diverged from both staged and pre-promotion hashes.
+                    r["status"] = STATE_SUPERSEDED_BY_EVOLUTION
+                    r["validation_error"] = (
+                        "live file diverged from promoted bytes; change "
+                        "superseded by later edits"
+                    )
+                    report["rejected"].append(r["id"])
                 elif status == STATE_STAGED and not (self.staged_dir / Path(target_path).name).exists():
                     r["status"] = STATE_REJECTED
                     r["validation_error"] = (
