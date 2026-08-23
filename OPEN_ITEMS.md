@@ -37,6 +37,67 @@ redeploy (with completed items marked) is **DEPLOY_NEXT.md**. *(§57 items
 §58 / GROUNDING Part 3 minimal core — validates the zombie-goal exit
 lane on real data. *(§57 fresh-eyes item 1.)*
 
+### 30 · Empty-stream fault — two modes, one reproducer
+The dominant tax on the system as of 2026-08-23. Full analysis in
+`docs/audit/EMPTY_STREAM_FAULT.md`. Two distinct modes, do not conflate:
+
+- **short-stop**: 3-15s, 0.3-2.5k reasoning chars, `finish_reason='stop'`.
+  ~4% baseline; **~70% on the idle-triage prompt specifically**, which is
+  byte-identical every fire (`msgs=2`, `chars=56174`) and is therefore a
+  deterministic reproducer. Ruled out: depth, size, randomness, provider
+  health, trim adjacency (40-call A/B, 0 empties both arms).
+- **runaway**: exactly 1200.1s, 54-70k reasoning chars,
+  `finish_reason=None` — a server-side timeout, not a model decision.
+  Observed twice on 2026-08-23.
+
+**a. Duration-aware retry (cheap, do first).** `9441a62`'s in-call retry
+doubles the runaway's cost to 40 min of wall clock for the same outcome.
+Skip the retry when the first attempt hit the 1200s ceiling. Few lines.
+
+**b. Run the schema probe.** `~/leviathan_salvage/20260821-predeploy/probes/
+probe_schema.py` isolates the 21k-char `BrainstormerAction` schema. Needs
+the pipeline STOPPED — it was abandoned mid-run when it started queuing
+~2.5min/call against ARC's 10-concurrent cap.
+
+**c. Replay the triage prompt.** A fixed prompt with a 70% failure rate
+needs very few samples to isolate a variable. Best lead available.
+
+### 31 · Phantom-completion fix has a second, ungated path
+`ce43c32` gates the decomposition-target close at `run_cognitive.py:1029`
+on `HandlerResult.CREATED_WORK`. But `_handle_project_complete` closes
+`active_root` independently at `handler.py:490/497`. When the
+decomposition target IS the active root, the handler closes it before the
+gate runs — observed live on `task_2e893419`. Same fix shape needed there.
+
+Also: the `[PLAN_HELD]` line asserts *"stays pending"* without reading the
+row, and was wrong three times on 2026-08-22 (the task was variously
+`done` or `failed_resolved`). It should print the status it actually
+observes. This is the `CLAUDE.md` error class appearing inside the fix
+written for that error class.
+
+### 32 · Promotion gate is `py_compile` only
+The watchdog validates staged changes by import/compile and nothing else.
+A file can be a month stale, missing a dozen functions its callers need,
+and still pass — that is exactly the 2026-08-21 incident
+(`docs/audit/WATCHDOG_PROMOTION_INCIDENT.md`). On the night of 08-22 it
+also let a self-authored change to `context.py` go live unreviewed,
+because the system restarted the watchdog itself.
+
+Gate promotion on the offline suite instead: run `test_*.py`, refuse on
+any failure. **Ordering matters** — do NOT fix the watchdog's `sqlite3`
+dependency (patch 02 in the salvage dir) before this, because a *working*
+watchdog validates with `py_compile` and would resubmit onto broken code.
+
+### 33 · Human edits register as unexplained drift
+Direct commits to the live checkout (as Jason/Claude made throughout
+2026-08-22) leave `live_hash` matching neither `staged_hash` nor
+`pre_live_hash`, so the change ledger reports drift. Several cycles spent
+steps reasoning about a discrepancy with a mundane explanation they cannot
+see. Either humans stage their changes too, or the ledger learns to treat
+a git commit as legitimate provenance.
+
+---
+
 ---
 
 ## Next (post-deploy, roughly in order)
