@@ -242,3 +242,56 @@ counter, which ratcheted instead of resetting (17 `continue` statements
 skipped the reset) and would have shut the pipeline down inside ~70 minutes.
 Fixed in `55c58f4`. That fix makes this fault survivable; it does not
 address the fault itself.
+
+## 2026-08-22, 21:45 — a deterministic reproducer, finally
+
+The idle triage lane (`a9a2d6d`) accidentally produced the clean test case
+this document lacked all day.
+
+```
+triage cycles run:        7
+triage cycles failed:     5   (~70%)
+prompt on every one:      msgs=2, chars=56174  — BYTE-IDENTICAL each time
+```
+
+Each cycle already contains the in-call retry from `9441a62`, so a failed
+cycle means **both** attempts came back empty. Half the cycles losing both
+attempts puts the per-call empty rate for this one prompt at roughly
+**70%**, against a ~4% baseline everywhere else in the same run.
+
+### What this rules out
+
+- **Conversation depth.** These are `msgs=2` — the shallowest possible
+  cycle. The earlier "only in deep conversations" reading is dead.
+- **Prompt size.** 56,174 chars sits comfortably inside the range that
+  succeeds elsewhere (structural cycles at 64–72k pass routinely; the
+  out-of-band ladder was clean to 90k).
+- **Randomness.** Same bytes in, ~70% failure out, repeatedly.
+- **Provider health.** Structural cycles in the same run: 1 dispatched, 0
+  failed. Workers completed a 30-step run.
+
+### What it points at
+
+Content. Something specific to the no-root triage prompt provokes
+reasoning-only responses at a rate an order of magnitude above baseline.
+The strongest untested candidate remains the one named above: the 21,122
+char / 41 property `BrainstormerAction` schema appended verbatim as a
+system message — but note that schema is on EVERY brainstormer call, so it
+cannot be the whole story on its own. Something about its interaction with
+the triage context is the thing to isolate.
+
+### How to test it tomorrow
+
+`probes/probe_schema.py` (in `~/leviathan_salvage/20260821-predeploy/`) was
+written for this and stopped after 2 clean calls only because it was
+competing with the live pipeline for ARC's 10-concurrent cap. Run it with
+the pipeline stopped. Better still, replay the actual triage prompt: it is
+reproducible from a no-root context build, and varying ONE element at a
+time against a 70% failure rate needs very few samples to be conclusive.
+
+### Operational note
+
+The lane still works, just slowly — it succeeds ~30% of the time and
+retries every `IDLE_TRIAGE_PACE_S` (900s), so the system continues to pick
+up work, at a fraction of the intended rate. Cost is roughly 2 wasted calls
+per 15 minutes while it is idle. Tolerable, not acceptable long-term.
