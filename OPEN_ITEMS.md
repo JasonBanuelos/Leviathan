@@ -37,14 +37,6 @@ redeploy (with completed items marked) is **DEPLOY_NEXT.md**. *(§57 items
 §58 / GROUNDING Part 3 minimal core — validates the zombie-goal exit
 lane on real data. *(§57 fresh-eyes item 1.)*
 
-### 33 · Human edits register as unexplained drift
-Direct commits to the live checkout (as Jason/Claude made throughout
-2026-08-22) leave `live_hash` matching neither `staged_hash` nor
-`pre_live_hash`, so the change ledger reports drift. Several cycles spent
-steps reasoning about a discrepancy with a mundane explanation they cannot
-see. Either humans stage their changes too, or the ledger learns to treat
-a git commit as legitimate provenance.
-
 ---
 
 ---
@@ -1070,3 +1062,4 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 - 2026-08-24 — DONE: #30 Empty-stream fault + ARC 500s. Added duration-aware retry to avoid 1200s runaway. Ran schema probe, proved json_object mode causes instant 500 on Kimi-K3; removed json_object mode from streaming.
 - 2026-08-24 — DONE: #31 Phantom-completion fix ungated path. Modified _handle_project_complete to return PROJECT_COMPLETE and moved DB update to _handle_cycle_result, gating it out of PRIORITY 3. Updated [PLAN_HELD] to read actual DB status.
 - 2026-08-24 — DONE: #32 Promotion gate is py_compile only. Added offline test suite gate to watchdog.sh, refusing promotion if any test fails. Also added an age check to reject staged files older than their live counterparts.
+- 2026-08-24 — DONE: #33 Human edits register as unexplained drift. Added a check in promotion.py so that if a file is cleanly tracked in git HEAD, its divergence from pre-live and staged hashes is classed as SUPERSEDED_BY_EVOLUTION rather than DRIFT.

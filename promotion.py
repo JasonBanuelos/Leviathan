@@ -269,6 +269,27 @@ class PromotionLedger:
             and live_hash != pre_live
         )
 
+        human_committed = False
+        if is_drift:
+            import subprocess
+            try:
+                # If clean in git, it's a legitimate human commit, not unexplained drift.
+                res1 = subprocess.run(
+                    ["git", "diff", "--quiet", "HEAD", "--", str(target_path)],
+                    cwd=str(self.repo_root),
+                    capture_output=True
+                )
+                if res1.returncode == 0:
+                    res2 = subprocess.run(
+                        ["git", "ls-files", "--error-unmatch", str(target_path)],
+                        cwd=str(self.repo_root),
+                        capture_output=True
+                    )
+                    if res2.returncode == 0:
+                        human_committed = True
+            except Exception:
+                pass
+
         if record.get("status") == STATE_SUPERSEDED:
             state = STATE_SUPERSEDED
             reason = "a newer request for this path superseded it"
@@ -280,6 +301,9 @@ class PromotionLedger:
             reason = record.get("validation_error") or "superseded by later edits"
         elif in_effect:
             state, reason = STATE_IN_EFFECT, None
+        elif human_committed:
+            state = STATE_SUPERSEDED_BY_EVOLUTION
+            reason = "superseded by a human commit (clean in git)"
         elif is_drift:
             state = STATE_DRIFT
             reason = "live file matches neither staged nor pre-promotion hash"
