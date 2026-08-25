@@ -168,6 +168,41 @@ notify_matrix() {
 # ── Database Queries ───────────────────────────────────────────────────────
 # Direct SQLite queries — no dependency on agent's db.py
 
+_sqlite_py() {
+    # Stand-in for the sqlite3 CLI, which is NOT installed on ARC's compute
+    # nodes. Verified absent on owl068 (2026-08-21); it WAS present on
+    # owl038, where this watchdog last ran successfully in July — so this is
+    # a node-to-node portability failure, not a regression in the script.
+    #
+    # The failure mode it caused is the dangerous kind: every DB read
+    # returned "command not found", check_heartbeat scored every pass as
+    # INDETERMINATE, and the watchdog then logged "✅ Pipeline healthy"
+    # unconditionally. It could not have detected a dead pipeline. It
+    # defaulted to "healthy" rather than "dead", so it never spawned a
+    # duplicate (the job-627308 guard held) — it was inert, not harmful.
+    #
+    # python3 is guaranteed present (the pipeline is written in it), and its
+    # bundled sqlite3 is 3.51.1 with FTS5. Emits '|'-separated rows on
+    # stdout and exits non-zero on error, matching the CLI contract the
+    # callers below were written against.
+    local db="$1"; local query="$2"
+    python3 - "$db" "$query" <<'PY_SQLITE_EOF'
+import sys, sqlite3
+db, query = sys.argv[1], sys.argv[2]
+try:
+    con = sqlite3.connect(db, timeout=5.0)
+    cur = con.execute(query)
+    rows = cur.fetchall()
+    con.commit()
+    con.close()
+except Exception as e:
+    print(f"sqlite error: {e}", file=sys.stderr)
+    sys.exit(1)
+for row in rows:
+    print("|".join("" if v is None else str(v) for v in row))
+PY_SQLITE_EOF
+}
+
 db_query() {
     # NOTE: always "succeeds" — errors collapse into empty output. Fine for
     # informational reads; NEVER use it for a query whose empty result
@@ -179,7 +214,7 @@ db_query() {
         echo ""
         return 1
     fi
-    sqlite3 -separator '|' -cmd '.timeout 5000' "$DB_PATH" "$query" 2>/dev/null || echo ""
+    _sqlite_py "$DB_PATH" "$query" 2>/dev/null || echo ""
 }
 
 db_query_strict() {
@@ -193,7 +228,7 @@ db_query_strict() {
     if [[ ! -f "$DB_PATH" ]]; then
         return 1
     fi
-    sqlite3 -separator '|' -cmd '.timeout 5000' "$DB_PATH" "$query" 2>/dev/null
+    _sqlite_py "$DB_PATH" "$query" 2>/dev/null
 }
 
 get_recent_errors() {
@@ -313,7 +348,7 @@ notify_db() {
         # Escape single quotes by replacing each ' with two ''
         local escaped_content
         escaped_content=$(echo "$content" | sed "s/'/''/g")
-        sqlite3 -cmd '.timeout 5000' "$DB_PATH" "INSERT INTO messages (sender, content) VALUES ('system', '[ctOS] ${escaped_content}');" 2>/dev/null || true
+        _sqlite_py "$DB_PATH" "INSERT INTO messages (sender, content) VALUES ('system', '[ctOS] ${escaped_content}');" >/dev/null 2>&1 || true
     fi
 }
 
@@ -322,7 +357,7 @@ write_watchdog_heartbeat() {
     # restart_watchdog tool reads this 'watchdog' row's age (via the DB) to
     # decide whether the promoter is down. Upserted once per pass.
     if [[ -f "$DB_PATH" ]]; then
-        sqlite3 -cmd '.timeout 5000' "$DB_PATH" "INSERT INTO system_heartbeats (id, component, last_beat, metadata)
+        _sqlite_py "$DB_PATH" "INSERT INTO system_heartbeats (id, component, last_beat, metadata)
             VALUES ('watchdog', 'watchdog', CURRENT_TIMESTAMP, NULL)
             ON CONFLICT(id) DO UPDATE SET last_beat = CURRENT_TIMESTAMP;" 2>/dev/null || true
     fi
