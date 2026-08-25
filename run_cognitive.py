@@ -1152,7 +1152,8 @@ def main():
                     print(f"[DEBUG] Resetting stuck_iterations after decomposition")
                     db.reset_stuck_iterations(root_id)
                 elif result is not None:
-                    print(f"⚠️  [PLAN_HELD] {task['id']} stays pending: cycle "
+                    actual_status = db.get_task(task['id']).get('status', 'unknown')
+                    print(f"⚠️  [PLAN_HELD] {task['id']} is currently {actual_status}: cycle "
                           f"returned {result.value} (no work produced). "
                           f"Previously this was silently marked done.")
 
@@ -2419,6 +2420,12 @@ def _handle_cycle_result(result, active_root, db):
         db.reset_stuck_iterations(active_root["id"])
     elif result == HandlerResult.SENT_MESSAGE:
         time.sleep(IDLE_POLL_INTERVAL)
+    elif result == HandlerResult.PROJECT_COMPLETE:
+        if active_root:
+            try:
+                db.update_task_status(active_root['id'], 'done')
+            except Exception as e:
+                print(f"⚠️  Failed to update task status: {e}")
     elif result == HandlerResult.SWITCHED:
         # Project switched — next iteration will pick up the new active root
         pass
@@ -2722,7 +2729,7 @@ def _attempt_deliberation_cycle(
     print(f"📓 DELIBERATION CYCLE | {delib['id']} ('{delib['title'][:60]}') | "
           f"phase={delib['phase']} | entries={delib.get('entry_count', 0)}")
     print(f"{'='*50}")
-    _run_brainstormer_cycle(
+    result = _run_brainstormer_cycle(
         brainstormer=brainstormer,
         context_builder=context_builder,
         db=db, loader=loader, matrix=matrix,
@@ -2731,6 +2738,7 @@ def _attempt_deliberation_cycle(
         root_task=root_task,
         deliberation_focus=delib,
     )
+    _handle_cycle_result(result, root_task, db)
     return True
 
 

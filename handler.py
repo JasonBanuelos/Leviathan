@@ -491,22 +491,9 @@ def _handle_project_complete(output, db, matrix, worker_runner, reviewer_runner,
     msg = "✅ Project complete!"
 
     # Use deduplication
-    if not _send_system_notification(matrix, db, msg):
-        # Message was suppressed as duplicate, but still update task status
-        if active_root:
-            try:
-                db.update_task_status(active_root["id"], "done")
-            except Exception as e:
-                print(f"⚠️  Failed to update task status: {e}")
-        return HandlerResult.SENT_MESSAGE
+    _send_system_notification(matrix, db, msg)
+    return HandlerResult.PROJECT_COMPLETE
 
-    if active_root:
-        try:
-            db.update_task_status(active_root["id"], "done")
-        except Exception as e:
-            print(f"⚠️  Failed to update task status: {e}")
-
-    return HandlerResult.SENT_MESSAGE
 
 
 def _handle_decomposition(output, db, matrix, worker_runner, reviewer_runner, loader, active_root):

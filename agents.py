@@ -208,6 +208,7 @@ class HandlerResult(Enum):
     CREATED_WORK = "created_work"      # Tasks created, continue immediately
     NO_ACTION = "no_action"            # Nothing happened (idle_ack with no reply)
     SWITCHED = "switched"              # Project switched, restart iteration
+    PROJECT_COMPLETE = "project_complete"  # Project marked complete
 
 
 # =====================================================================
@@ -2435,7 +2436,7 @@ class AgentRunner:
                 response = self.client.chat.completions.create(
                     model=self.model,
                     messages=augmented_messages,
-                    response_format={"type": "json_object"},
+                    # response_format={"type": "json_object"},
                     temperature=self.temperature,
                     max_tokens=MAX_NONSTREAMING_TOKENS,
                     extra_body=self.extra_body or None,
@@ -2494,6 +2495,13 @@ class AgentRunner:
             if content.strip():
                 return content
             if attempt == 1:
+                if elapsed >= 1200.0:
+                    print(
+                        f"      [API Call] \u26a0\ufe0f  EMPTY content "
+                        f"(hit {elapsed:.1f}s ceiling) \u2014 skipping retry to avoid 40m runaway"
+                    )
+                    break
+
                 print(
                     f"      [API Call] ⚠️  EMPTY content "
                     f"(finish_reason={finish!r}, {len(reasoning)} chars "
@@ -2526,7 +2534,7 @@ class AgentRunner:
         stream = self.client.chat.completions.create(
             model=self.model,
             messages=augmented,
-            response_format={"type": "json_object"},
+            # response_format={"type": "json_object"},
             temperature=self.temperature,
             extra_body=self.extra_body or None,
             stream=True,
