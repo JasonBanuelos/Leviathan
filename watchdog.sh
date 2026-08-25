@@ -378,6 +378,22 @@ validate_staged_changes() {
 
     local all_valid=true
 
+    # Age check: refuse if staged file is older than the live file
+    for f in "$staged_dir"/*.py "$staged_dir"/*.yaml; do
+        [[ -e "$f" ]] || continue
+        local basename=$(basename "$f")
+        local live_file=""
+        [[ "$f" == *.py ]] && live_file="$LEVIATHAN_DIR/$basename"
+        [[ "$f" == *.yaml ]] && live_file="$LEVIATHAN_DIR/prompts/$basename"
+        
+        if [[ -f "$live_file" ]]; then
+            if [[ "$live_file" -nt "$f" ]]; then
+                log_crit "  STALE STAGED FILE: live $basename is newer than staged copy"
+                all_valid=false
+            fi
+        fi
+    done
+
     for f in "$staged_dir"/*.py; do
         [[ -e "$f" ]] || continue  # nullglob-safe: no .py staged
         local basename
@@ -496,6 +512,39 @@ for field in ('role', 'system_prompt'):
         fi
         log "  ✅ $ybase passed"
     done
+
+    if $all_valid; then
+        log "  Running offline test suite on staged changes..."
+        local test_dir=$(mktemp -d)
+        cp "$LEVIATHAN_DIR"/*.py "$test_dir/"
+        cp -r "$LEVIATHAN_DIR"/prompts "$test_dir/"
+        cp -r "$LEVIATHAN_DIR"/.git "$test_dir/" 2>/dev/null || true
+        cp "$LEVIATHAN_DIR"/.env "$test_dir/" 2>/dev/null || true
+        
+        if [[ -n "$have_py" ]]; then
+            cp "$staged_dir"/*.py "$test_dir/"
+        fi
+        if [[ -n "$have_yaml" ]]; then
+            cp "$staged_dir"/*.yaml "$test_dir/prompts/" 2>/dev/null || true
+        fi
+
+        local suite_failed=false
+        (
+            cd "$test_dir"
+            for t in test_*.py; do
+                if ! timeout 300 python3 "$t" >/dev/null 2>&1; then
+                    suite_failed=true
+                    break
+                fi
+            done
+            if $suite_failed; then exit 1; else exit 0; fi
+        )
+        if [ $? -ne 0 ]; then
+            log_crit "  TEST SUITE FAILED on staged changes"
+            all_valid=false
+        fi
+        rm -rf "$test_dir"
+    fi
 
     if $all_valid; then
         log "All staged changes passed validation"

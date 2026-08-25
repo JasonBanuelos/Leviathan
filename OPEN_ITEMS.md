@@ -37,19 +37,6 @@ redeploy (with completed items marked) is **DEPLOY_NEXT.md**. *(§57 items
 §58 / GROUNDING Part 3 minimal core — validates the zombie-goal exit
 lane on real data. *(§57 fresh-eyes item 1.)*
 
-### 32 · Promotion gate is `py_compile` only
-The watchdog validates staged changes by import/compile and nothing else.
-A file can be a month stale, missing a dozen functions its callers need,
-and still pass — that is exactly the 2026-08-21 incident
-(`docs/audit/WATCHDOG_PROMOTION_INCIDENT.md`). On the night of 08-22 it
-also let a self-authored change to `context.py` go live unreviewed,
-because the system restarted the watchdog itself.
-
-Gate promotion on the offline suite instead: run `test_*.py`, refuse on
-any failure. **Ordering matters** — do NOT fix the watchdog's `sqlite3`
-dependency (patch 02 in the salvage dir) before this, because a *working*
-watchdog validates with `py_compile` and would resubmit onto broken code.
-
 ### 33 · Human edits register as unexplained drift
 Direct commits to the live checkout (as Jason/Claude made throughout
 2026-08-22) leave `live_hash` matching neither `staged_hash` nor
@@ -1082,3 +1069,4 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
   runbook refresh (§58).
 - 2026-08-24 — DONE: #30 Empty-stream fault + ARC 500s. Added duration-aware retry to avoid 1200s runaway. Ran schema probe, proved json_object mode causes instant 500 on Kimi-K3; removed json_object mode from streaming.
 - 2026-08-24 — DONE: #31 Phantom-completion fix ungated path. Modified _handle_project_complete to return PROJECT_COMPLETE and moved DB update to _handle_cycle_result, gating it out of PRIORITY 3. Updated [PLAN_HELD] to read actual DB status.
+- 2026-08-24 — DONE: #32 Promotion gate is py_compile only. Added offline test suite gate to watchdog.sh, refusing promotion if any test fails. Also added an age check to reject staged files older than their live counterparts.
