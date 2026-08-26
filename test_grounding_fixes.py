@@ -226,7 +226,7 @@ def test_project_complete_gate():
         dbmod.DONE_GATE_MODE = "warn"
         res = _handle_project_complete(out, db, matrix, None, None, None, root)
         check("warn lets it through",
-              db.get_task("task_root")["status"] == "done")
+              res == HandlerResult.PROJECT_COMPLETE)
 
         # Reset; a fully-resolved tree passes under enforce.
         dbmod.DONE_GATE_MODE = "enforce"
@@ -234,7 +234,7 @@ def test_project_complete_gate():
         db.update_task_status("task_kid", "failed_resolved")
         res = _handle_project_complete(out, db, matrix, None, None, None, root)
         check("resolved children pass under enforce",
-              db.get_task("task_root")["status"] == "done")
+              res == HandlerResult.PROJECT_COMPLETE)
     finally:
         dbmod.DONE_GATE_MODE = saved
         os.remove(path)
