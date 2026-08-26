@@ -2542,6 +2542,12 @@ class AgentRunner:
 
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
+        # Index-keyed buffer for streaming tool_calls. Since pipeline v2.3
+        # the model often streams its tool call in delta.tool_calls with an
+        # EMPTY content body; discarding these chunks made the response read
+        # as empty and killed the cycle after the in-place retry. Accumulate
+        # them so an empty-content stream can be salvaged below.
+        tool_calls_buf: dict[int, dict] = {}
         chunks_received = 0
         finish_reason = None
         last_heartbeat = t0
@@ -2574,8 +2580,53 @@ class AgentRunner:
                 or getattr(delta, "reasoning", None)
             if r:
                 reasoning_parts.append(r)
+            # Accumulate streaming tool calls (arguments arrive as string
+            # fragments across chunks and must be concatenated).
+            for tc in (getattr(delta, "tool_calls", None) or []):
+                idx = getattr(tc, "index", 0)
+                entry = tool_calls_buf.setdefault(
+                    idx, {"id": "", "name": "", "arguments": ""}
+                )
+                if getattr(tc, "id", None):
+                    entry["id"] = tc.id
+                fn = getattr(tc, "function", None)
+                if fn is not None:
+                    if getattr(fn, "name", None):
+                        entry["name"] = fn.name
+                    if getattr(fn, "arguments", None):
+                        entry["arguments"] += fn.arguments
 
-        return ("".join(content_parts), "".join(reasoning_parts),
+        content_str = "".join(content_parts)
+        if not content_str.strip() and tool_calls_buf:
+            # Salvage: the model streamed a tool call with an empty content
+            # body. Synthesize the action JSON from the lowest-index tool
+            # call so the cycle can proceed instead of dying on
+            # 'Streaming response was empty'.
+            entry = tool_calls_buf[min(tool_calls_buf)]
+            try:
+                args = json.loads(entry["arguments"] or "{}")
+            except Exception:
+                args = None
+            if isinstance(args, dict):
+                # Minimal defensive alias map for argument keys.
+                for alias, canonical in (
+                    ("command", "bash_command"),
+                    ("sql", "sql_query"),
+                    ("text", "message"),
+                ):
+                    if alias in args and canonical not in args:
+                        args[canonical] = args.pop(alias)
+                synthetic = {"action": entry["name"], **args}
+                print(
+                    f"      [API Call] salvaged tool_call "
+                    f"{entry['name']} from empty-content stream"
+                )
+                content_str = json.dumps(synthetic)
+            # Malformed arguments: fall through and return the empty content
+            # exactly as before; the retry/raise path in _call_api_streaming
+            # handles it.
+
+        return (content_str, "".join(reasoning_parts),
                 chunks_received, finish_reason, _time.time() - t0)
 
     @staticmethod
