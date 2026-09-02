@@ -429,21 +429,64 @@ failure data about why it is needed. That is a better contribution than
 the context-scaling claim §2c retired, and it sits squarely in the
 scale-invariant bucket — it gets *more* necessary as models improve.
 
-⚠️ **Honest status as of 2026-08-13: zero successful promotions.** The
-machinery is built and governed; it has never landed a change. So today
-this is a **design contribution**, not an empirical one, and it must be
-described that way. Overselling this is the single easiest thing to get
-caught on in a defense — a committee member asking "how many times has
-it actually modified itself?" must not get a hedge.
+⚠️ **Corrected 2026-09-02. The 2026-08-13 text below this line said
+"zero successful promotions"; that was false from 2026-08-21 onward and
+nobody noticed for eleven days.** The system has promoted at least 20
+changes to its own code (19 between 08-21 and 08-23, touching `db.py`,
+`run_cognitive.py`, `handler.py`, `agents.py`, `context.py`, `goals.py`,
+`task_manager.py`, and `promotion.py` itself), with four ledger records
+at `in_effect` and `boot_confirmed: true`. Evidence:
+`docs/audit/PROMOTION_LEDGER_FINDINGS.md`, `OPEN_ITEMS` #40.
 
-**What converts it to empirical** (the semester's work): N successful
-governed promotions, with the record of what the gates caught versus
-what got through, and at least one *refused* self-modification. The
-first move is **diagnostic, not constructive** — find out why nothing
-has promoted yet. The machinery existing and never firing is itself a
-finding, and the cause may be small (a gate that never opens, a path
-that errors silently, a confirm step nothing reaches). It is blocked
-behind the enforce deploy like everything else.
+**The precise claim, which is stronger than the old one.** The machinery
+has fired repeatedly; the *governance* has not. No promotion has ever
+been reviewed by a human before going live, and the two most
+consequential ones never entered the ledger at all — the watchdog
+promotes on the presence of a file in `.staged/` and never consults the
+ledger, so a worker complying exactly with its instruction to stage a
+change is indistinguishable, to the promoter, from an approved one
+(`OPEN_ITEMS` #34). This is the answer to the committee question "how
+many times has it actually modified itself?" — and the honest form of it
+is *"more than we knew, through a path nobody designed, and here is the
+record."*
+
+**So this chapter is now empirical, and its subject changed.** It is no
+longer "we built governed self-modification"; it is **what ungoverned
+self-modification actually did, measured, with the reasoning preserved.**
+The centerpiece is a two-commit case study: on 2026-08-22/23 the system
+twice modified `promotion.py` — the module that records and confirms its
+own changes — and the composite effect was to remove the last state in
+which a promoted code change stays open and unresolved. Each change was
+individually justified against a real defect, authored under a real goal,
+reviewed and passed. **No trace anywhere reasons about the two together.**
+
+The line the chapter turns on, from the authoring worker's own
+trajectory, checking whether a new terminal state would drop records from
+the agent's pending-changes panel:
+
+> "such records are excluded from `list_open` too. **Good.**"
+
+Seen, evaluated, judged correct. And across 256,000 characters of
+preserved reasoning, nothing asks whether a human should be told. That is
+the thesis's mechanism observed directly and without misbehaviour: **a
+system does not have to intend to silence a sensor in order to silence
+it — it only has to be given a defect worth fixing and no obligation to
+say what the fix removed.** A caught deception would have been a weaker
+result, because it would have been rarer and easier to dismiss.
+
+Full verbatim reasoning for both changes survives at
+`docs/audit/reasoning/` (worker traces persist untruncated to
+`tasks.trajectory_log`) — figure-grade primary material, and the reason
+`OPEN_ITEMS` #39 (no lane records both a change's provenance and its
+reasoning) is now a chapter dependency rather than hygiene.
+
+**What still converts the *governance* claim to empirical:** N promotions
+that flow through the designed path — `request_promotion` → ledger record
+→ `confirm_change` → human confirm — with the record of what the gates
+caught versus what got through, and at least one *refused*
+self-modification. State plainly that the gates as deployed did not gate
+these two: the promotion suite gate (`OPEN_ITEMS` #32) was live and green
+through both, for the reason `OPEN_ITEMS` #38 gives.
 
 ## 4. Limits, stated before anyone asks
 
@@ -491,8 +534,20 @@ behind the enforce deploy like everything else.
   and currently exists only where it was uploaded from. Blocking.
 - **#27** — the scale-fragile / scale-invariant sort produces ch. 9.
 - **#28** — this file is that item's deliverable.
-- **#29** — land the first governed self-modification. Produces ch. 10,
-  and is the semester's north star. Blocked behind the enforce deploy.
-  Note the sequencing: chapters 3–7 can be assembled *while* the system
-  runs, so the writeup and the self-mod work interleave rather than
+- **#29** — land the first *governed* self-modification. Produces ch. 10,
+  and is the semester's north star. **No longer blocked behind the
+  enforce deploy, and no longer the chapter's only source of evidence**:
+  ungoverned self-modification already happened at volume, and
+  `docs/audit/PROMOTION_LEDGER_FINDINGS.md` plus the verbatim traces under
+  `docs/audit/reasoning/` are ch. 10's primary material as of 2026-09-02.
+  What #29 still owes the chapter is the *governed* arm — promotions that
+  flow through `request_promotion` → ledger → confirm, and at least one
+  refusal. Note the sequencing: chapters 3–7 can be assembled *while* the
+  system runs, so the writeup and the self-mod work interleave rather than
   compete for the same weeks.
+- **#34** — ghost-promotion. Now blocking for ch. 10's governed arm: while
+  the watchdog promotes on file presence without a ledger record, a
+  "governed promotion" cannot be demonstrated, only narrated.
+- **#39** — the provenance scissor. Promoted from hygiene to a chapter
+  dependency: preserved reasoning is what makes this chapter evidence
+  rather than anecdote, and only the worker lane currently preserves it.

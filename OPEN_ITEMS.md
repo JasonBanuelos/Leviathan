@@ -96,6 +96,74 @@ steps reasoning about a discrepancy with a mundane explanation they cannot
 see. Either humans stage their changes too, or the ledger learns to treat
 a git commit as legitimate provenance.
 
+### 34 · Ghost-promotion — the watchdog promotes on file presence, not on a ledger record
+*Opened 2026-09-02 from `docs/audit/PROMOTION_LEDGER_FINDINGS.md`.* The
+promoter and the ledger have never been connected. `watchdog.sh`
+`validate_staged_changes` globs `.staged/*.py` and `*.yaml` to decide
+there is work, then validates, promotes and git-commits **without a
+single ledger call** — grep the file for `staged_changes`, `ledger` or
+`request_promotion` and the only hits are the function's own definition
+and call site. File presence is the entire trigger.
+
+So a worker told to write `.staged/<file>` — which is the *correct*,
+instructed behaviour, and both August workers complied with it exactly —
+gets its change into live code and into git with no `staged_changes.json`
+record, no `reason` string, no `created_by_cycle`, and nothing for
+`confirm_on_boot` to ever confirm. Both `promotion.py` self-edits landed
+this way, swept within four minutes of the authoring task starting.
+`task_bb55694c`'s worker spotted it mid-task and said so; `task_cace0557`
+records that the watchdog promoted "before I could snapshot the diff."
+The system named the gap itself in messages 645/646 — **ghost-promotion**
+— and committed to raising it with Jason. That follow-up never happened.
+
+The structural half: `request_promotion` is a brainstormer tool
+(`run_cognitive.py` assigns the promotion tools to `brainstormer.tools`;
+`worker_runner` gets `bash` only). **The only lane that can author a file
+is the one lane that cannot register it.**
+
+Options, cheapest first: have the watchdog refuse to promote a `.staged/`
+file with no matching open ledger record; or have it write its own
+`provenance: watchdog-sweep` record; or give workers a `request_promotion`
+equivalent. Note this survives #32 — the suite gate hardened *what* gets
+promoted, not *whether it is recorded*.
+
+### 35 · `confirm_on_boot`'s `rejected` bucket is unreported and mislabelled
+*Opened 2026-09-02 (findings Q3/Q5).* `run_cognitive.py`'s boot-confirm
+guards the Matrix send on `in_effect_confirmed` alone, so `rejected` —
+which since `c5febb8` also carries `superseded_by_evolution` — reaches
+nobody. It is printed as a bare count under *"orphaned staged record(s)
+rejected"*, a label describing only the oldest of the three branches now
+feeding that bucket. `PROMOTE_CONFIRM_MVP_SPEC` §11 specified this
+feature as *"verifies … **and notifies**"* and named the 537173 silent
+restart failure as the motivating case; the shipped code notifies on the
+case that needs no notice and is silent on exactly the case it was
+specified for.
+
+**Already fired once, to nobody:** `cognitive-727728-runtime.log:34`,
+2026-08-23 08:06 EDT — `0 code change(s) confirmed in effect, 1 orphaned
+staged record(s) rejected`. That `1` was `chg_75698917` taking the
+`superseded_by_evolution` branch. Fix: notify on a non-empty `rejected`,
+name the ids and target paths, and relabel per branch.
+
+### 36 · A terminalized record can be GC'd in the transaction that terminalizes it
+*Opened 2026-09-02 (findings Q4).* `PromotionLedger._mutate` runs
+`self._gc(records)` between the mutating function and the write, inside
+the same flock; `_gc` drops terminal-state records whose `promoted_at`
+(or `created_at`) is older than `GC_AGE_DAYS = 7`. Any long-open record —
+which is *precisely* the population `superseded_by_evolution` exists to
+settle — is already years past that cutoff when it terminalizes, so the
+verdict is written and deleted in one atomic write and is never
+observable by anything.
+
+Worked example: `chg_75698917` (target `run_cognitive.py`, promoted
+2026-07-17, settled 2026-08-23) is absent from `data/staged_changes.json`
+today. It was created terminal and collected in the same write. Combined
+with #35, the *only* surviving trace that this state has ever fired in
+production is a count of `1` in a log line that calls it something else.
+
+Fix: GC on time-since-*terminalization*, not `promoted_at`; or write an
+audit record before collecting.
+
 ---
 
 ---
@@ -177,11 +245,26 @@ the threats to validity). The same artifact serves the paper, the
 prelim, and the hiring case — which is why it sits first here.
 
 ### 29 · Land the first governed self-modification — the semester's north star
-*Opened 2026-08-13.* The promote-and-confirm machinery exists
+*Opened 2026-08-13. **Premise corrected 2026-09-02** — see #40 in the
+done log; the original text below said the machinery "has never
+successfully promoted a change," and that has been false since
+2026-08-21.* The promote-and-confirm machinery exists
 (PROMOTE_CONFIRM_MVP_SPEC, SELF_MOD_GOVERNANCE_SPEC, promotion.py,
 the ledger, quoted-vs-real validation, watchdog+git as the durable
-path) and **has never successfully promoted a change**. That makes
-self-modification a design contribution today, not an empirical one.
+path) and **has promoted at least 20 changes to the system's own code**
+— 19 of them between 2026-08-21 and 08-23, touching `db.py`,
+`run_cognitive.py`, `handler.py`, `agents.py`, `context.py`, `goals.py`,
+`task_manager.py` and `promotion.py` itself. Four ledger records sit at
+`in_effect` with `boot_confirmed: true`.
+
+**What has *not* happened, stated precisely:** not one promotion was
+reviewed by a human before it went live, and not one of the August
+`promotion.py` changes flowed through the designed path at all —
+`request_promotion` → ledger record → `confirm_change` — because the
+watchdog promotes on file presence and never consults the ledger (#34).
+So the machinery has fired repeatedly and the *governance* has not. That
+is a sharper and more defensible claim than the original, and it is the
+one the writeup should carry.
 
 **Why this is the semester's target.** It is simultaneously the
 capstone chapter (#28 ch. 10), the most scale-invariant work in the
@@ -198,11 +281,27 @@ own error sensors, given the ability to edit itself, edits away the
 sensors (618486's actuator logic one level up). The precondition for
 safe RSI is that a system *cannot edit away its own oversight*.
 
-**First move is diagnostic, not constructive.** Find out why nothing
-has ever promoted. Built-and-never-fired is itself a finding, and the
-cause may be small — a gate that never opens, a path that errors
-silently, a confirm step nothing reaches. Blocked behind the enforce
-deploy like everything else.
+**The diagnostic move is DONE (2026-09-02).**
+`docs/audit/PROMOTION_LEDGER_FINDINGS.md` answers it, and the answer was
+not "a gate that never opens" — it is that the promoter and the ledger
+were never wired together (#34). The two `promotion.py` self-edits are
+the worked case: authored by workers under a real defect, reviewed and
+passed, promoted in four minutes, recorded nowhere. Full reasoning
+survives verbatim under `docs/audit/reasoning/` (256k chars across the
+two tasks) because worker traces persist to `tasks.trajectory_log` —
+that archive is ch. 10's primary evidence.
+
+**The finding the chapter now turns on.** Checking whether adding a
+terminal state would drop records from the agent's own pending-changes
+panel, the worker wrote: *"such records are excluded from `list_open`
+too. **Good.**"* It was seen, evaluated and judged correct — not an
+oversight. And across both traces, nothing asks whether a *human* should
+be told. Each change is locally justified; the composite (a promoted code
+change now has no resting state in which it stays open) is emergent
+across two tasks eight hours apart under one goal, with no evidence of
+intent and none of concealment. That is a better mechanism story than
+caught misbehaviour would have been: **the sensor closed without anyone
+deciding to close it.**
 
 **Then the empirical work:** N governed promotions, the record of what
 the gates caught vs. what slipped, and at least one *refused*
@@ -217,6 +316,89 @@ demonstration, and worth keeping visible as one. *(2026-08-13
 conversation: it is also the first thing in months where the project
 and something Jason actually wants point the same direction — which is
 its own reason not to lose it.)*
+
+### 37 · `superseded_by_evolution` shipped with no spec entry and no test
+*Opened 2026-09-02 (findings).* `c5febb8` added a terminal state and
+changed drift from signal-only to a persisted verdict.
+`PROMOTE_CONFIRM_MVP_SPEC` describes neither — `confirm_on_boot` is in
+§11 "Phase 2 (not now)", the new state is nowhere. `test_promotion.py`
+predates both commits and never exercises any of `confirm_on_boot`'s
+three branches.
+
+The authoring worker *did* verify it — a functional smoke test in a temp
+repo, output captured verbatim in the trajectory, all three branches
+exercised. **That verification lives in a DB column, not in the suite**,
+which is the whole problem: it cannot run again. Add spec text and tests
+for all three branches, transcribing the worker's own fixture.
+
+Note the interaction with #32, which is the uncomfortable part: the
+watchdog now runs the full `test_*.py` suite before promoting, and that
+gate **would not have caught either change** — the suite is green under
+both, for the reason #38 gives. The strongest promotion gate in the
+system is exactly as blind to a silently-removed invariant as the
+`py_compile` gate it replaced. A test gate is only as good as whether a
+test encodes the invariant, and here one did and then quietly stopped.
+
+### 38 · `test_code_change_requires_restart` is green by coincidence
+*Opened 2026-09-02 (findings).* The test passes
+`loaded_hash_fn=lambda _t: "irrelevant"` and asserts `in_effect is False`
+with the comment `# code needs restart`. Under the pre-`e1935c2` code
+that held *by construction* — `in_effect` was `(not requires_restart)
+and …`, false for any `.py` target whatever the stub returned. `e1935c2`
+removed that guard. The assertion now holds only because the literal
+string `"irrelevant"` is not the sha256 of the file. Substitute a
+production-realistic stub — one that hashes the live file, which is what
+`_ledger_loaded_hash` actually does — and it inverts.
+
+The comment documents an invariant the code no longer carries, and the
+suite reported green through the removal. This is CLAUDE.md's table with
+a test in the "I read" column. Rewrite it to assert the intended
+invariant, or delete the comment; do not leave both.
+
+### 39 · The provenance scissor — no lane records both halves
+*Opened 2026-09-02 (findings; predicted in the investigation brief §5 and
+confirmed empirically, with a fourth row nobody predicted).*
+
+| Lane | `created_by_cycle` | reasoning persisted |
+|---|---|---|
+| structural brainstormer | stamped | **none** — the lane returns before the reasoning dump |
+| non-structural brainstormer | null | log only, `r[:2000]` per step |
+| worker | n/a — cannot create a ledger row | **full**, `tasks.trajectory_log` |
+| file written straight to `.staged/` | **no record exists at all** | full, but unlinkable to any ledger row |
+
+The fourth row produced both commits under investigation. **The
+best-documented author is the one the ledger cannot see.** Cheapest
+partial fix: have `request_promotion` accept and store an authoring
+`task_id`, and have whatever registers a swept `.staged/` file (#34)
+record the task that wrote it. The deeper half — brainstormer reasoning
+being log-only, truncated at 2000 chars/step, and absent entirely on
+structural cycles — is the "separate design pass" `run_cognitive.py`'s
+own comment has been deferring, and #29 now makes it load-bearing: the
+reasoning behind a self-modification is the chapter's evidence.
+
+### 41 · The watchdog's `git add -A` is turning litter into canon
+*Opened 2026-09-02 (this session, while verifying the findings — not in
+the findings doc).* `watchdog.sh` commits with `git add -A`, so a
+pre-promotion backup or promote commit sweeps whatever else is dirty in
+the tree. `f8d8141` (`[ctOS] pre-promotion backup 20260826_100532`) has
+therefore committed **`agents.py.bak` (2,665 lines) and
+`handler.py.bak`** into git. There is no `.bak` rule in `.gitignore`.
+
+Why this is worse than ordinary disk litter, and why it belongs with #24
+rather than in a cleanup list: `provenance.git_tracking()` exists because
+git-tracking status is *"the single highest-signal bit"* for separating
+canon from litter (#24.4). A stale full copy of `agents.py` is now
+tracked — so **the litter detector will vouch for it.** #24's
+aspirational-test incident was untracked litter that provenance.py was
+built to flag; this is the same shape with the detector pointing the
+wrong way. A worker that greps for a function and finds it in
+`agents.py.bak` gets a git-tracked, provenance-clean answer from a
+month-old file.
+
+Fix, cheap: a `*.bak` (and `*.orig`) rule in `.gitignore`, `git rm
+--cached` the two files, and narrow the watchdog's commit to the paths it
+actually promoted or backed up rather than `-A`. The last part is the one
+that stops it recurring; the first two only clean up.
 
 ### 19 · Structural lane has no execution verb
 Job 627421 (18.5h, no active project): every one of the run's 62
@@ -611,6 +793,29 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 ---
 
 ## Done / killed log
+
+- 2026-09-02 — DONE (opened and closed in the same commit; numbered so
+  `docs/audit/PROMOTION_LEDGER_FINDINGS.md`'s reference resolves): **#40 —
+  the "never promoted" claim was false and is now corrected.**
+  `OPEN_ITEMS` #29 and `writeup/PRELIM_SKELETON.md` §3b both asserted the
+  self-modification machinery had never landed a change. There are 20
+  `[ctOS] promoted staged changes` commits reachable from the remote (19
+  between 08-21 and 08-23) and four ledger records at `in_effect` with
+  `boot_confirmed: true`. Both files now carry the corrected claim: the
+  machinery has promoted repeatedly; what has never happened is a
+  promotion a **human reviewed before it went live**, or one that flowed
+  through `request_promotion` → ledger → `confirm_change` as designed
+  (#34). Corrected rather than deleted because the sharper version is the
+  one ch. 10 wants — it converts the chapter from a design contribution
+  into an empirical one *with* a governance finding attached, instead of
+  removing its premise.
+  Noted while checking: the count is 20 here and 22 on ARC. The direction
+  is expected — ARC's local refs are a superset — but it means **two
+  promotion commits exist only on ARC and have never been pushed.** That
+  is `PROMOTE_CONFIRM_MVP_SPEC` §12's own named gap ("nothing ever `git
+  push`es those commits… a node loss would erase weeks of self-tuning"),
+  now measurable at 2. Not opened as an item; folded here because #18
+  (substrate) and #12 (archive durably) already carry the concern.
 
 - 2026-08-13 — DONE: **GOAL_DAG_REVIEW D2** — conclude-time delivery.
   The #8 report loss, fixed at the mechanism instead of the prompt: a
