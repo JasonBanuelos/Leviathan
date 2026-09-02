@@ -781,6 +781,51 @@ change it later"). The move-out is done; rotation makes it stick. One
 password change + .env edit. *(2026-07-13 session; precedent: the
 2026-04-18 history purge noted in run_cognitive.sh.)*
 
+### 42 · Seed the ledger findings into semantic memory — *maybe*
+*Jotted 2026-09-02, deliberately not committed to.* The system has no
+memory of the #34-41 findings. The consolidator only distills pipeline
+traffic, and `docs/audit/PROMOTION_LEDGER_FINDINGS.md` lives in git on a
+branch ARC has never checked out. So the next worker handed a directive
+to modify `promotion.py` recalls nothing about the last two times — which
+is #24's standard ("load-bearing decisions must be findable at the point
+of edit") failing on the most load-bearing decision on record.
+
+**Jason's concern, which is correct and is why this is parked:** a
+verbatim dump would overwhelm semantic memory.
+`context._format_memory_entries` renders `content` **untruncated** into
+the brainstormer's prompt and `create_memory_entry` imposes no length
+cap, so a 140k-char trajectory in `memory_entries` is a context bomb
+aimed at a system that already has a prompt-bloat problem (#16,
+`max_pct_80k`, the 23k→302k bloat). The two archives are 142,936 and
+112,968 chars.
+
+**The distinction that matters.** The manual-write route is uncapped and
+is the one worth worrying about. The `git_ingest` route (#24.3) is
+already bounded — `_format_commit_memory` caps the body at
+`LEVIATHAN_GIT_INGEST_BODY` (default 2000) and strips trailers — so if
+`ddb3c5b`/`79d2109` ever reach the branch ARC checks out, their commit
+messages become properly-sized memories at boot, for free, with no
+pipeline stop. That is the self-maintaining channel the project chose
+over hand-seeded memories, and it is the recommended path if this is
+done at all.
+
+If a hand-written entry is wanted anyway, the shape is: one short
+`pattern` entry (a few hundred chars) naming the ghost-promotion gap and
+the "Good." line, `check_duplicates=False` (the default silently skips
+the insert and bumps a neighbour instead), `source_refs` citing the
+archive paths and shas, `source_timestamp` set to 2026-08-23, pinned.
+The verbatim blob stays in git where it already is. Requires the pipeline
+stopped (writes during a run get reverted) — cost is a restart, which is
+why this waits for one that is happening anyway.
+
+*Noticed while checking the cap, worth its own line:* the 2000-char body
+cut interacts badly with ENGINEERING_PRACTICE §7's prescribed
+what→decided→**verification** order. On any commit message longer than
+2000 chars the verification section is exactly the part that gets cut, so
+the most-substantiated half of a design decision is the half that never
+becomes memory. Either raise the cap for this repo or put a one-line
+verification summary early. Cheap either way.
+
 ### 18 · Post-ARC compute substrate plan
 "Theoretically no end state" (Jason, §58 addendum) but the entity lives
 on a lease that ends with the PhD. Candidate paths: employer compute
