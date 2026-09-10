@@ -10,11 +10,37 @@ this document prescribes. Third in the series with
 `ENGINEERING_PRACTICE.md` §9. Reproducible: `python3 live_dead_census.py`.*
 
 **One-line answer.** Six modules are unreachable from any entry point or
-test, and two more are reachable only from their own tests. That is the
-small finding. The large one is *which* modules: with a single exception,
-**every mechanism in this codebase that would record a failure without the
-model choosing to is dead**, while every mechanism the model invokes
-deliberately works.
+test, and two more are reachable only from their own tests. The modules
+that are dead are all failure infrastructure — but they are dead because a
+*later* design won, not because failure sensing was never wired.
+Task-level automatic capture is live and healthy. The real gap is one
+level up: nothing derives goal-level failure state from it.
+
+> ### ⚠️ Correction, 2026-09-10 (same day, before any of this was acted on)
+>
+> The first version of this document claimed that "with a single
+> exception, every mechanism that would record a failure without the model
+> choosing to is dead." **That was wrong**, and it was the headline. It
+> missed `db.record_failure` (`db.py:1140`), which writes the `failures`
+> table (`db.py:500`) automatically from five production sites with five
+> distinct `failure_kind` values — `worker_exception`, `worker_no_finish`
+> (`run_cognitive.py:387`, `:407`), `reviewer_rejected` (`:459`),
+> `stuck_restrategize` (`:1203`), and `review_absent`
+> (`handler.py:177`) — and is readable through the `query_failures` tool
+> (`db.py:1178`, registered at `run_cognitive.py:1798`).
+>
+> The error came from reasoning about the dead modules' *names* instead of
+> searching for what actually writes failure records. Having found
+> `task_manager.py` and `goals.py` dead, the pattern was extrapolated
+> rather than tested — the same move as reading a status marker for the
+> state of the code (#43), committed a second time in the same session,
+> in the document that reports it. It was caught minutes later while
+> opening `run_cognitive.py:385` to *act* on the finding: the correct
+> call was already three lines below.
+>
+> §3 below is rewritten. The census counts themselves were never in doubt
+> — they come from the script and were hand-verified. What was wrong was
+> the story told about them.
 
 ---
 
@@ -53,29 +79,52 @@ One classification caveat: `staged_run_cognitive.py` lands in `SCRIPT`
 because it has a `__main__`, not because anyone runs it. It is a fork, like
 its two siblings.
 
-## 3. The finding: automatic failure sensing is uniformly dead
+## 3. The finding: three generations, and the seam between two of them
 
 Sorting the dead modules by what they *do* rather than by their file names
-produces a pattern that no individual finding shows.
+shows that they are not a layer that failed to get wired. They are the
+losing side of a design change that was never marked as one.
 
-| mechanism | records a failure… | status |
-|---|---|---|
-| traps store, `trap_write` / `trap_query` | when the brainstormer decides to | **live** — `run_cognitive.py:1775`, `agents.py:1778`, `db.py:745` |
-| `task_manager.py` — task failure events | automatically, on any status transition into a failure state | **dead** — imported by nothing; its `task_events` table is absent from the schema |
-| `goals.py` — Gen-2 goal failure detection | automatically, by scanning active goals | **test-only** — zero production callers |
-| `db.increment_goal_failure_count` / `get_goal_failure_stats`, and the four migrated `failure_state` / `recovery_attempt_count` / `last_recovery_at` / `last_failure_reason` columns (`db.py:862-865`) | automatically | **unreferenced outside `goals.py` and its test** |
-| `_capture_failure` — FAILURE_MEMORY_SPEC Part 1 | automatically, appending to the goal's scratchpad | **dead** — lives inside `task_manager.py` |
-| `tasks.status` `stuck` / `awaiting_human` | automatically | **no writer** (STATE_TRANSITION_AUDIT §5b) |
+| mechanism | level | records… | status |
+|---|---|---|---|
+| `db.record_failure` → `failures` table | task | automatically, 5 sites, 5 `failure_kind`s | **live** — `db.py:1140`, `:500`; read via `query_failures` (`db.py:1178`) |
+| traps store, `trap_write` / `trap_query` | global | when the brainstormer decides to | **live** — `run_cognitive.py:1775`, `agents.py:1778`, `db.py:745` |
+| `task_manager.py` + `_capture_failure` → goal scratchpad, `task_events` | task | automatically | **dead, and superseded** — this is FAILURE_MEMORY_SPEC Part 1's *original* shape ("no new store yet", append to the pad). The `failures` table is a different, later design that does the same job better. Nothing imports it; its `task_events` table was never added |
+| `goals.py` + `db.increment_goal_failure_count` / `get_goal_failure_stats` + the four migrated columns (`db.py:862-865`) | **goal** | automatically, by scanning | **built, tested, unwired** — zero production callers |
+| `tasks.status` `stuck` / `awaiting_human` | task | automatically | **no writer** (STATE_TRANSITION_AUDIT §5b) |
 
-**The system can record a failure when it notices one. Nothing tells it
-about the ones it did not notice.** That is the shape of the whole layer,
-and it is why this is a census finding rather than six unrelated dead
-files.
+Read that way the picture is much better than the first draft claimed, and
+the remaining gap is specific:
 
-`docs/audit/failure_logging_infrastructure_audit.md` reached the same
-conclusion for one table and rated it **Critical**: *"Automated failure
-capture — Missing."* That row is still accurate today. Its other rows are
-not — see §5.
+**Task-level failures are captured well. Nothing turns them into
+goal-level state.** Five `failure_kind`s land in the `failures` table on
+every worker exception, non-finish, reviewer rejection, stuck-restrategize
+and absent review. `goals.py` exists precisely to read that kind of signal
+and set `failure_state` on the goal — and it is never called, so
+`failure_state`, `recovery_attempt_count` and `last_recovery_at` are NULL
+for every goal in the live database. The sensor at the bottom works; the
+one above it was built and left unplugged.
+
+Two documentation consequences follow, both instances of §5's pattern:
+
+- `FAILURE_MEMORY_SPEC.md`'s progress log (§7) is **empty**, though Parts 2
+  and 3 have plainly shipped and Part 1 shipped in a different shape than
+  specified. A reader takes the spec as the plan of record and concludes
+  nothing has been built.
+- `docs/audit/failure_logging_infrastructure_audit.md` rates
+  **"Automated failure capture — Missing — Critical."** That row is now
+  false; `record_failure` is exactly that. See §5.
+
+### Why this still ranks high
+
+`OPEN_ITEMS #29` makes the first governed self-modification the semester's
+north star. The task-level record is in good shape. What is missing is
+everything that would aggregate it: no goal ever enters `failure_state`, no
+task ever reaches `stuck` or `awaiting_human`, and on the promotion side
+the ledger is bypassed by the watchdog (`PROMOTION_LEDGER_FINDINGS` #34)
+with terminal records collected by the write that creates them (#36). Fine
+per-event capture with nothing accumulating it is a weaker position than it
+looks.
 
 ### Why this ranks above the rest of the queue
 
@@ -99,8 +148,8 @@ are added in the same commit as this document.
 
 | module | disposition |
 |---|---|
-| `task_manager.py` | **Undecided — needs a call.** Claims to be "the canonical path for all task status updates"; nothing imports it. See #44. |
-| `goals.py` | **Undecided — needs a call.** Complete, tested, unwired. See #46. |
+| `task_manager.py` | **Superseded.** Its `_capture_failure` is FAILURE_MEMORY Part 1's original scratchpad shape; `db.record_failure` → `failures` is the later design that won and is live. Delete rather than wire, once its two stragglers are re-homed: `mark_task_stuck` (the only writer of `stuck`, see #45) and `resolve_tasks` (live counterpart: `handler._resolve_tasks`). Revises #44, which was written assuming it was merely unwired. |
+| `goals.py` | **The real gap — wire it.** Complete, tested, and the only thing that would turn the live `failures` stream into goal-level state. See #46. |
 | `staged_agents.py`, `staged_consolidation.py`, `staged_run_cognitive.py` | **Dead on purpose.** The re-porting reference for the Section A regressions (`STAGE_1_FAILURE_AUDIT`). Keep; annotate. |
 | `handler_patch.py` | **Superseded.** A two-line patch fragment; the only writer of task `paused`. Delete once #45 decides that status's fate. |
 | `patch_promotion.py` | **Spent.** A one-off patch script against `promotion.py`. |
@@ -119,8 +168,10 @@ promotion are NOT carried over — nothing referenced them; recover from
 the `trap_write` tool, its runtime registration, and its prompt
 documentation. All four are live (`db.py:4693`, `:4713`, `db.py:3753`,
 `run_cognitive.py:1767-1775`, `agents.py:371`, `:1778`). Its
-**Automated failure capture** and **Failure-memory sense** rows remain
-correct.
+**Automated failure capture — Missing — Critical** row is also false:
+`db.record_failure` is automated failure capture, live at five sites. Only
+its **Failure-memory sense** row still holds, and only at the goal level
+(§3).
 
 With `GROUNDING_AUDIT`'s four stale markers found the same day (F4, F5, F7,
 F10 — all fixed, none marked), that is two audit documents out of date in
@@ -145,10 +196,14 @@ ladder, or mark the module explicitly deferred with the condition that
 would reopen it. A tested module nobody calls is the most expensive
 possible state: it costs maintenance and returns nothing.
 
-**#47 · Two audit documents are stale toward pessimism.** `GROUNDING_AUDIT`
-F4/F5/F7/F10 (fixed, unmarked — markers added 2026-09-10) and
-`failure_logging_infrastructure_audit.md`'s four `trap_write` rows (shipped,
-still rated Critical). Both were found by accident while doing other work.
+**#47 · Three documents are stale toward pessimism.** `GROUNDING_AUDIT`
+F4/F5/F7/F10 (fixed, unmarked — markers added 2026-09-10);
+`failure_logging_infrastructure_audit.md`'s four `trap_write` rows plus its
+"automated failure capture" row (all shipped, still rated Critical); and
+`FAILURE_MEMORY_SPEC.md` §7, whose progress log is empty though Parts 2 and
+3 shipped and Part 1 shipped in a different shape. All three were found by
+accident while doing other work — and the third was found only because the
+first draft of this census got the story wrong by trusting them.
 Cheapest durable fix: when a finding's fix ships, the same commit marks the
 finding — the discipline `ENGINEERING_PRACTICE` §7 already applies to commit
 messages, extended to the documents those commits close. A periodic sweep is
@@ -187,3 +242,17 @@ reading each mechanism's definition and searching for its callers
 individually; `trap_write` was checked specifically *because* the earlier
 audit called it missing, and it is not. No database was opened, no runtime
 state sampled, no live pipeline touched.
+
+**The §3 correction is the honest headline of this document.** The first
+version searched the dead modules and generalised from them; it did not
+search for *live* failure writers, which would have taken one grep for
+`record_failure` and would have inverted the conclusion. Three times in one
+session the same error produced a confident wrong claim — F5's status
+marker read as the state of the code, a stale local git ref read as the
+state of the remote, and now a set of dead module names read as the state
+of a subsystem. In every case the cheaper artifact was the one that lied,
+and in every case the correct check was available and skipped because the
+inference felt sufficient. That is `ENGINEERING_PRACTICE` §8, and the
+frequency here suggests the rule needs a sharper trigger than "check the
+artifact": **when a finding generalises from absence, go find the thing
+that would falsify it before writing it down.**

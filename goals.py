@@ -15,9 +15,15 @@
 # vocabulary "will be defined by the recovery code that writes it".
 # That code is this module, and nothing calls it.
 #
+# This is the one real gap in the failure layer, not one of several.
+# Task-level capture works: db.record_failure (db.py:1140) writes the
+# `failures` table automatically from five sites. Nothing aggregates
+# that stream into goal-level state, which is exactly this module's
+# job -- so every goal in the live database has failure_state NULL no
+# matter how many of its tasks failed.
+#
 # Fate is OPEN_ITEMS proposal #46: wire detect_goal_failures into the
-# consolidation pass or the idle ladder, or mark the module explicitly
-# deferred with the condition that would reopen it.
+# consolidation pass or the idle ladder.
 # ==============================================================
 """Gen-2 goal failure detection.
 

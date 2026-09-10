@@ -13,15 +13,24 @@
 #      not exist in db.py's schema, inside a try/except that prints
 #      and continues.
 #
-# Consequences: mark_task_stuck and mark_task_awaiting_human are the
-# only writers of tasks.status 'stuck'/'awaiting_human', so those two
-# states can never occur (STATE_TRANSITION_AUDIT §5b), and
-# _capture_failure -- FAILURE_MEMORY_SPEC Part 1 -- never runs.
+# SUPERSEDED, not merely unwired. _capture_failure below is
+# FAILURE_MEMORY_SPEC Part 1 in its ORIGINAL shape -- "no new store
+# yet", append a line to the goal scratchpad. A later design won:
+# db.record_failure (db.py:1140) writes a proper `failures` table
+# (db.py:500) automatically from five sites, and is queryable through
+# the query_failures tool. That path is live and healthy. Nothing here
+# needs reviving to restore task-level failure capture; it already
+# works elsewhere.
+#
+# Consequences that DO still matter: mark_task_stuck and
+# mark_task_awaiting_human are the only writers of tasks.status
+# 'stuck'/'awaiting_human' anywhere in the tree, so those two states
+# can never occur (STATE_TRANSITION_AUDIT §5b).
 #
 # Do not treat this file as documentation of how task lifecycle works.
-# Its fate is OPEN_ITEMS proposal #44: wire it in as the canonical
-# path it claims to be (which needs the task_events table), or delete
-# it and move resolve_tasks beside handler._resolve_tasks.
+# Proposal #44, as revised by the census: delete rather than wire, once
+# two stragglers are re-homed -- mark_task_stuck (see #45) and
+# resolve_tasks (live counterpart: handler._resolve_tasks).
 # ==============================================================
 """
 Task lifecycle manager with failure event logging integration.
