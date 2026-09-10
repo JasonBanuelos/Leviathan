@@ -8,17 +8,22 @@ which place the work against **papers**; this file places it against
 and its verification status. Append one section per platform; supersede
 entries with dated ones rather than rewriting them.*
 
-⚠️ **Verification status.** The scan ran from a sandbox whose egress
-proxy blocks **www.openhands.dev, docs.openhands.dev, arxiv.org,
-claudeskills.info**. Reachable: **raw.githubusercontent.com**,
-**github.com** issue pages, **pypi.org**. Consequence, and it matters
-for how the material below may be used: the **architecture** claims are
-artifact-level (I read the README/RFC/package text and quote it), while
-the **product-positioning** claims are **search-snippet-level** and
-marked inline. Only OpenHands was checked at all; every other platform
-named in §4 is an unchecked debt, not a finding. Jason has open egress —
-re-pulling the blocked docs is cheap and would upgrade half of this file
-to citable.
+⚠️ **Verification status — upgraded 2026-09-10 (second pass).** The
+first pass ran from a sandbox whose egress proxy blocked
+`openhands.dev`, `docs.openhands.dev` and `arxiv.org`, so half this
+file was search-snippet-level. Jason then supplied eight primary
+sources as PDFs, all read in full: the MLSys 2026 SDK paper
+(arXiv 2511.03690v2), four docs pages (Automations Overview,
+Event-Based Automations, Managing Automations, SDK Persistence), one
+more SDK page (Conversation with Async), and both blog posts (Agent
+Canvas launch, June 2026; AI Agent Workflow Automation, June 2026).
+**Every OpenHands claim below is now quoted from a primary source and
+is safe to cite.** Two classes remain unverified and are marked where
+they appear: (1) third-party numbers the OpenHands blog itself cites
+second-hand (Copilot/Columbia/OWASP — §6.3); (2) every platform other
+than OpenHands (§7.2). One correction is recorded in §3 — the first
+pass hedged where the answer is now known, and it went against the
+hedge.
 
 ---
 
@@ -31,93 +36,189 @@ Two uses, one defensive and one analytical.
 Xu et al.?" Nobody's first reaction to A1 (the time/persistence axis)
 will be a paper. It will be *"isn't this what OpenHands / Devin /
 background agents already do?"* — and that answer has to be one sourced
-paragraph, not an improvisation. §5 holds the paragraph.
+paragraph, not an improvisation. §8 holds the paragraph.
 
 **2. A check on whether the territory is actually unoccupied.**
 §2c found that "multi-agent as context-scaling" is a four-year lineage
 and A2's novelty had to move. The parallel risk on A1 is that industry
 has quietly shipped continuous agents while the academic literature
-looks empty. It has not — but the reason it has not is itself an
-argument that needs answering, which is §3b.
+looks empty. It has not — but the reason it has not is an argument that
+needs answering (§5), and one of this project's claimed methodological
+contributions turns out to be independently recommended in a vendor
+guide (§6.1), which is the kind of thing to find now rather than in a
+committee room.
 
 ---
 
-## 2. OpenHands / Agent Canvas (checked 2026-09-10)
+## 2. OpenHands / Agent Canvas — what they ship (checked 2026-09-10)
 
-### 2a. What they ship
+**The positioning, in their words.** From the Agent Canvas launch post
+(Greene, *Introducing Agent Canvas*, openhands.dev, June 2026): "The
+next phase of agentic development will be defined by agents that run
+proactively, responding automatically to events in ticketing systems,
+source control, and production systems." Note that the sentence defines
+its own key term: **proactive means responding automatically** — acting
+without a human at the keyboard, not acting without a trigger. The
+always-on phrasing is consistently attached to *hardware location*, not
+to agent behavior: "You can start locally on your laptop, then move to a
+VM to keep your agents always-on"; "connect it to a VM if you want
+agents to keep running without depending on local hardware"; "connect to
+OpenHands Cloud for managed, always-on execution."
 
-**Artifact-level** (fetched `raw.githubusercontent.com/OpenHands/
-OpenHands/main/README.md`): Agent Canvas is "the self-hosted developer
-control center for coding agents and automations." A separate
-**Automation Server** lets users "create automations and workflows that
-integrate with Slack, GitHub, Linear, and more. Run on a schedule or in
-response to webhook events." Deployment spans local machine, Docker,
-VM, and cloud; the Agent Server API accepts multiple backends at once.
-The harness underneath is swappable — Claude Code, Codex and Gemini CLI
-connect through the Agent Client Protocol (ACP).
+The companion guide (*AI Agent Workflow Automation for Engineering
+Teams*, openhands.dev, June 2026) states the model in one sentence:
+**"Automation removes the developer from the trigger."** And: "OpenHands
+sits one layer up and keeps the work moving after everyone logs off."
+The problem being solved is named just as plainly — today's agent "is
+still trapped inside a single session, on a single machine, waiting for
+you to kick off the next task."
 
-**Snippet-level** (search summaries of `openhands.dev/blog`, domain
-blocked — do not quote in a document without re-fetching): the June 2026
-Agent Canvas launch positions this as turning "coding agents into a
-self-hosted, always-on engineering team," with the always-on property
-explicitly attached to *moving off the laptop* — "when a workflow needs
-to keep running after you close the laptop, you connect the same
-interface to a remote VM or to OpenHands Cloud."
+**The architecture.** The automation service README (fetched from
+GitHub) describes the split: it "owns automation definitions, cron
+scheduling, webhooks, run history, dispatch, and sandbox lifecycle
+orchestration," while "the Agent Server and OpenHands/software-agent-sdk
+execute the agent conversations."
 
-### 2b. The architecture, and the one fact that settles the comparison
+**What one run is.** From the Automations Overview docs, verbatim:
 
-**The orchestration/execution split** (fetched
-`raw.githubusercontent.com/OpenHands/automation/main/README.md`): the
-automation service "owns automation definitions, cron scheduling,
-webhooks, run history, dispatch, and sandbox lifecycle orchestration,"
-while "the Agent Server and OpenHands/software-agent-sdk execute the
-agent conversations." The PyPI listing for `openhands-automation` 1.10.0
-describes the same two triggers — cron and webhook — plus dispatch, run
-lifecycle, and run history.
+> When your automation runs:
+> 1. A fresh sandbox is created
+> 2. The OpenHands agent executes your prompt
+> 3. The conversation is saved so you can review it later
+> 4. You can even continue the conversation if needed
 
-**The settling fact** (fetched, OpenHands/OpenHands issue #13275, the
-automations RFC): **"Each run creates a real `AppConversation`"**, and
-`AutomationRun` carries a `conversation_id` per execution. The RFC
-contains no discussion of reusing a conversation, resuming state, or
-sharing memory between runs. All trigger sources — GitHub, GitLab,
-cron, manual "Run Now" — take an identical execution path: run code in
-a fresh cloud sandbox. Cron is not a special mode; it is one more
-webhook source.
+Each run is a new conversation in a new sandbox; the saved conversation
+is an artifact for human review, and continuing it is a **manual** act,
+not something run N+1 does automatically. This matches the automations
+RFC (OpenHands/OpenHands issue #13275): "Each run creates a real
+`AppConversation`," with a `conversation_id` per `AutomationRun` and no
+discussion of reuse.
 
-So the noun in "always-on agent" refers to the **host**, not the agent.
-A VM or cloud backend stays reachable so a *trigger* can land while the
-laptop is shut. Between triggers, no agent process is running and
-nothing is being thought about.
+**Triggers.** Cron and webhook, and cron is not privileged — the docs
+split automations into scheduled and "Event-Based," where events come
+from a built-in GitHub integration or a registered custom webhook
+(Linear, Stripe, Slack, Twilio are the documented examples), filtered
+with JMESPath expressions over the event payload. The exported
+automation spec is a small JSON document — trigger type, cron
+expression, timezone, prompt, repository, model — which the docs note
+"you can hand-author, diff, or version-control." A workflow is a
+prompt plus a trigger, not a process.
 
-### 2c. What I could not check, stated as such
-
-- The SDK's persistence story. `docs.openhands.dev/sdk` and the SDK
-  paper (arXiv 2511.03690) are both blocked; the `software-agent-sdk`
-  README I did fetch says nothing about pause/resume, event-stream
-  persistence, or long-running agents. **Absence of documented
-  continuity is not proof of its absence** — the SDK may well persist
-  and resume a conversation. What the RFC establishes is narrower and
-  sufficient: the *automation layer* does not reuse one.
-- Whether users in practice carry state across runs. The search
-  summaries indicate the intended pattern is explicit: deterministic
-  code in the run's script bundle handles "polling, deduplication,
-  state management," with the agent reserved for judgment. That is
-  state written **by hand, into external systems** — the repo, the
-  issue tracker, Slack — not accumulated cognition.
+**Scale of the thing, for context.** 78,000 GitHub stars, 9 million
+downloads (their About blurb, June 2026); the SDK paper reports 64k
+stars at submission and a 15-day production rollout serving real users.
+This is a serious, well-engineered system, and nothing below is a knock
+on it.
 
 ---
 
-## 3. Availability vs. continuity
+## 3. Correction: the SDK does persist conversations
+
+The first pass of this file said the automation layer creates a fresh
+conversation per run and hedged on the SDK, since the SDK README was
+silent: *"absence of documented continuity is not proof of its
+absence."* The hedge resolves **against** the cautious reading. The SDK
+persists conversation state thoroughly, and the docs page is titled
+"Persistence — Save and restore conversation state for multi-session
+workflows."
+
+What is persisted, per that page: complete event log (user messages,
+agent responses, system events), agent configuration, execution state
+(status, iteration count, stuck-detection settings), tool outputs,
+token/cost statistics, workspace context, activated skills, secrets, and
+custom agent state. Persistence is automatic — a custom `__setattr__`
+detects any field change and reserializes `base_state.json`, while
+events append as individual JSON files. Conversations restore by ID:
+"Conversations resume by loading `base_state.json` and replaying events
+from the directory, with agents automatically detecting incomplete
+conversations and continuing from the last processed event" (SDK paper
+§4.2). The measured cost is trivial — sub-millisecond persist latency,
+crash recovery under 20 ms (§5.2).
+
+So the honest statement is narrower than the first pass implied, and
+more interesting:
+
+- **They can persist and resume a conversation.** Well, cheaply, with
+  deterministic replay. Table 6 of the SDK paper lists "History
+  Persistence & Restore" as supported by *all five* SDKs compared
+  (OpenAI, Claude, Google ADK, LangChain/LangGraph, OpenHands). This is
+  table stakes, not a differentiator, and this project should never
+  claim otherwise.
+- **The automations product does not use it across runs.** Fresh
+  sandbox, new conversation, per §2.
+- **What persists is a different kind of object.** Their store is a
+  replayable transcript; continuity is achieved by *replaying events
+  back into the context window as messages*. The SDK even ships a
+  documented recipe for it — "Reading serialized events: convert
+  persisted events into LLM-ready messages for reuse or analysis." When
+  the transcript outgrows the window, the **Condenser** "drops events and
+  replaces them with summaries," preserving the full log on disk while
+  the LLM sees a model-written compression (§4.6).
+
+That last point is the one that matters for the thesis, and it is
+sharper now than it was when this file said "no durable store." Their
+durable store is real; what it stores is *the conversation*, recomposed
+for the model by a summarizer. §2d's claim about composition media —
+model-mediated versus schema-mediated — survives intact and gains a
+named, production-grade instance to contrast against: `Condenser` +
+event replay on one side, `memory_entries` with category/tags/goal_id
+and typed `delta_kind` journals queried by structure on the other. The
+aggregator-noise term Xu et al. name as irreducible is exactly what a
+condenser pays and a query does not.
+
+---
+
+## 4. The rejected alternative, in their own words
+
+The single most useful passage for this project is in the SDK paper's
+Discussion (§7, "Architectural Alternatives Considered"):
+
+> For state management, we considered a traditional database-backed
+> model (used by many web frameworks) but rejected it because it would
+> couple the SDK to a specific storage backend and make offline replay
+> difficult; event sourcing was chosen for its reproducibility and
+> storage-agnostic design.
+
+This is worth more to the writeup than any amount of "nobody has done
+this." A production team building the same class of system considered
+precisely the substrate this project is built on, and rejected it **for
+stated engineering reasons that have nothing to do with cognition**:
+backend coupling and replayability. That converts a novelty claim into a
+design-tradeoff argument, which is both more defensible and more honest.
+
+And their reasons name real costs this project pays. Coupling to a
+storage backend is exactly what `OPEN_ITEMS #18` worries about — "the
+substrate is a lease, not a home" — and Leviathan is coupled to SQLite
+in a way an event log is not. Offline replay is genuinely harder here:
+the DB is current state, and reconstructing *why* a decision was made at
+cycle 4,000 depends on scratchpads, journals and commit messages rather
+than on a replayable event stream. Those are the two questions to expect
+from a systems-minded committee member, and the right answer is not to
+dispute them but to say what the coupling buys: cross-session structured
+recall that a transcript cannot serve without re-comprehension.
+
+Also from the paper, worth having on hand — their stated limitation:
+"The current implementation focuses on single-agent conversations. While
+the event-sourced architecture naturally supports interleaving events
+from multiple agents, coordination mechanisms for multi-agent
+collaboration require further design." A production SDK team naming
+multi-agent coordination as unbuilt is useful support for A2's framing.
+
+---
+
+## 5. Availability vs. continuity
 
 | | OpenHands automations | This system |
 |---|---|---|
-| What "always-on" names | the host stays reachable | the process keeps thinking |
-| What starts work | cron or webhook | the lane ladder — including the branch where *nothing happened* |
-| Unit of execution | a fresh conversation per run (RFC #13275) | a cycle inside one continuous entity |
-| Continuity across runs | run-history rows; any real state you write yourself | SQLite *is* the identity — goal DAG, `memory_entries`, append-only deliberation journals, boot-time git-log ingest |
-| Restart semantics | not a concept; runs are ephemeral by design | self-resubmit `RESUBMIT_BUFFER=1800`s before the 172800s Slurm walltime (`run_cognitive.py:78`, `:3915`); watchdog resubmits on stale heartbeat (`watchdog.sh:735`). The process dies routinely; the entity does not |
-| Cost bounding | cron bounds it for free | self-imposed dampers: `DELIBERATION_PACE_S=900`, `RESTRATEGIZE_COOLDOWN_S=7200`, `STRUCTURAL_FLAG_COOLDOWN_S=3600`, `STALE_LEAF_REVIEW_COOLDOWN_S=21600`, structural budget 3-per-10-iterations |
+| What "always-on" names | the host stays reachable — "move it to a VM to keep your agents always-on" | the process keeps thinking |
+| What starts work | cron or webhook; "automation removes the developer from the trigger" | the lane ladder — including the branch where *nothing happened* |
+| Unit of execution | "a fresh sandbox is created," one new conversation per run | a cycle inside one continuous entity |
+| Continuity across runs | none automatic; the saved conversation is for human review, and continuing it is a manual act | SQLite *is* the identity — goal DAG, `memory_entries`, append-only deliberation journals, boot-time git-log ingest |
+| What the store holds | a replayable event log, condensed by a summarizer for the model | schema'd rows queried by structure (goal_id, category, tags, `delta_kind`) |
+| Restart semantics | crash recovery replays the event log in <20 ms | self-resubmit `RESUBMIT_BUFFER=1800`s before the 172800s Slurm walltime (`run_cognitive.py:78`, `:3915`); watchdog resubmits on stale heartbeat (`watchdog.sh:735`). The process dies routinely; the entity does not |
+| Cost bounding | cron bounds it for free; plus "hard caps on iterations and budget per run" | self-imposed dampers: `DELIBERATION_PACE_S=900`, `RESTRATEGIZE_COOLDOWN_S=7200`, `STRUCTURAL_FLAG_COOLDOWN_S=3600`, `STALE_LEAF_REVIEW_COOLDOWN_S=21600`, structural budget 3-per-10-iterations |
 | Output discipline | the workflow's push to Slack/GitHub *is* the deliverable | every Jason-facing send passes the Locutus door — quiet hours 20:00–09:00, salience gate, one living draft (LOCUTUS_SPEC) |
+| Horizon | the SDK paper's own framing: "hours-long async execution" | months of accumulated project state |
 
 The structural inversion is one line of code. `run_cognitive.py:749` is
 a bare `while True:` at `IDLE_POLL_INTERVAL = 5`, and the branch that
@@ -130,9 +231,11 @@ structural cycle → deliberation cycle → idle triage cycle → sleep(5)
 
 **The absence of an external event is itself a dispatch condition.**
 That is the exact complement of an automation service, whose entire job
-is to convert events into runs.
+is to convert events into runs. Their sentence — "automation removes the
+developer from the trigger" — is precise, and the remaining half-step is
+the one this project takes: removing the *trigger*.
 
-### 3a. The idle-triage lane is the evidence this is hard
+### 5a. The idle-triage lane is the evidence this is hard
 
 The lane's own comment (`run_cognitive.py`, added 2026-08-22) is the
 best short argument in the repo for why "always-on" is a design problem
@@ -145,43 +248,44 @@ permitted to reopen, and no API calls for nearly five hours. The
 dispatch banner for that path had existed since a56b1e0 (2026-07-06) —
 the banner anticipated the lane; the lane was never built.
 
-This is worth a paragraph in the writeup on its own terms. It is the
-persistence axis's version of the project's standing failure mode
-(CLAUDE.md §"proxies vs. the thing itself"): *silence read as calm.*
-
-### 3b. The honest reading — why the territory may be empty
+### 5b. The honest reading — why the territory may be empty
 
 Their design **cannot drift, because it cannot act unprompted.** A
 system that only wakes when cron says so has no opportunity to talk
-itself into anything, which is why it needs no goal DAG with
-falsifiable `done_condition`s, no grounding gates, no consolidator, no
-promote-and-confirm. Ephemerality is doing real safety work there, not
-merely missing a feature.
+itself into anything, which is why it needs no goal DAG with falsifiable
+`done_condition`s, no consolidator, no promote-and-confirm. Ephemerality
+is doing real safety work there, not merely missing a feature — and
+their guide is explicit that bounding is per-run: "hard caps on
+iterations and budget per run, and a human approval gate at every
+irreversible step."
 
 The costs run the other way too, and they are on the record here rather
 than hypothetical. `STRUCTURAL_FLAG_COOLDOWN_S` exists because job
 617798 burned ~100 API calls/hr re-inspecting an unchanged drift-flag
 set — a failure mode structurally unavailable to a triggered system.
-The Locutus door exists because something that thinks all night would
-otherwise message all night.
+(Their guide names the general class, citing OWASP: "Denial of Wallet, a
+high-impact failure where an unbounded loop burns through API and
+compute credits." A cron trigger caps it by construction; a `while True`
+must earn the cap.) The Locutus door exists because something that
+thinks all night would otherwise message all night.
 
 So the fair statement is: **industry convergence on trigger-driven
 ephemeral runs is weak evidence of novelty and moderate evidence of
-cost.** It does not show nobody thought of continuous agents; it shows
-the continuous design imports an entire class of problems — unprompted
-dispatch, self-pacing, drift, output suppression — that the triggered
-design gets to skip. Which is the same shape as §2d's honest risk, and
-the same answer: #28's thesis already says grounding is the *enabling
+cost.** It does not show nobody thought of continuous agents — §4 shows
+they thought carefully about the substrate and chose otherwise. It shows
+the continuous design imports a class of problems (unprompted dispatch,
+self-pacing, drift, output suppression) that the triggered design gets
+to skip. That is the same shape as §2d's honest risk, and it has the
+same answer: #28's thesis already says grounding is the *enabling
 condition* for accumulation. OpenHands is what the tradeoff looks like
 taken from the other end.
 
-### 3c. Rhetorical control condition, not an experimental one
+### 5c. Rhetorical control condition, not an experimental one
 
 Tempting framing, worth using carefully: OpenHands is close to a
-**natural control** for A1. Same substrate class (LLM agents doing
-software work), same self-hostability, multi-agent-capable, comparable
-harnesses via ACP — and *no accumulation across runs*. The delta
-between the two designs is close to the single variable A1 claims
+**natural control** for A1. Same substrate class, same self-hostability,
+comparable harnesses via ACP — and no accumulation across runs. The
+delta between the two designs is close to the single variable A1 claims
 matters.
 
 It is not a usable experiment: different tasks, different operator, no
@@ -189,66 +293,162 @@ matched token budget, no shared benchmark — precisely the controls
 Kim et al. supply and §2b names as chapter 8's template. Use it as
 framing in the introduction; chapter 8 remains the experiment.
 
-### 3d. What is worth taking (observation, not a queue item)
+---
 
-Their **Automate view** — every automation on a backend, its config,
-its run history, its lifecycle, in one operator surface. The equivalent
-here is `cycle_summary` rows plus job logs plus `inspect_state.py`, and
-the project's own incident record is unkind about that: a monitor
-tailing a dead job's log converted "I am not watching" into "all is
-calm" for four hours (CLAUDE.md). A run-history view is the artifact
-that failure mode argues for. Noted here as an observation; not opened
-as an item.
+## 6. Convergences — including one that costs this project a claim
+
+### 6.1 Shadow mode is the warn→enforce ramp (⚠️ affects #28 ch. 4)
+
+`OPEN_ITEMS #28` section 4 claims "the **warn→enforce ramp as its own
+methodological contribution** (ship in warn, measure false positives on
+live traffic, then enforce)." The OpenHands workflow guide recommends
+the same staged promotion, unprompted, as step 5 of building any
+automation:
+
+> Shadow mode lets the agent watch real events and comment what it would
+> do without changing anything. After a week or two, you compare what it
+> would have done against what the team did, which surfaces the gap
+> between looks-right and is-right before any code ships. The scope
+> widens one rung at a time from there, moving to low-risk actions with
+> after-the-fact review and finally to autonomous runs behind an
+> approval gate, with each promotion waiting on a clean record at the
+> level below.
+
+Three-phase observe → compare → promote, with promotion gated on a clean
+record at the level below. That is the ramp. **The general pattern is
+not this project's contribution and must not be claimed as one.**
+
+The residue, stated narrowly, and it is real but small: their ramp
+promotes the *agent's authority* (what it is allowed to do); the
+`LEVIATHAN_DONE_GATE` ramp promotes a *gate's enforcement* (how strictly
+a verification mechanism refuses), across a family of gates on one
+switch, measured on live single-operator traffic over months. Ramping a
+verifier is not the same move as ramping a permission, and the writeup
+can say so — but it must cite this passage first and claim the narrower
+thing, exactly as §2c forced A2's novelty to move. Their phrase "the gap
+between looks-right and is-right" is also the best four-word statement
+of this project's central failure mode found anywhere outside it, and
+belongs in the writeup as a quotation.
+
+### 6.2 Other convergences (each mildly reassuring, none novel)
+
+- **Agent stuck detection.** SDK Table 6 lists it as a feature no other
+  compared SDK has; Leviathan has `stuck_iterations`. Independent
+  arrival at the same need.
+- **Action-level risk gating.** `SecurityAnalyzer` rates each tool call
+  low/medium/high/unknown and `ConfirmationPolicy` decides whether to
+  pause in `WAITING_FOR_CONFIRMATION` (§4.9) — the same shape as the
+  write guard and promote-and-confirm, applied per action rather than
+  per self-modification. Their limitation statement is worth quoting
+  when discussing this project's gates: LLM-based security analysis "is
+  subject to adversarial prompts and inconsistent classification,"
+  which is precisely why Leviathan's gates are mechanical.
+- **Per-run cost accounting.** The Automate view reports each run's LLM
+  cost to four decimal places and exports run data as CSV/JSON with raw
+  cost and phase fields. Compare COST_SENSE_SPEC.
+- **Context condensation.** Their `LLMSummarizingCondenser` is reported
+  to cut API cost up to 2× with no performance loss — the analog of the
+  scratchpad cap plus consolidator, and the same tradeoff.
+
+### 6.3 Their failure taxonomy, and one nice piece of evidence
+
+The workflow guide's risk section names three failure modes:
+hallucinated dependencies, runaway loops ("Denial of Wallet"), and
+**"silent regressions: Output looks right but drifts from the intent."**
+⚠️ The supporting numbers there (20% of 576,000 samples recommending
+non-existent packages; a Copilot field experiment reporting +26% PRs
+across ~4,800 developers; a controlled trial where 16 experienced
+developers were 19% slower while believing they were faster; a Columbia
+study; the OWASP cheat sheet; EU AI Act oversight from 2026-08-02) are
+**cited by the blog, not verified here** — chase each primary source
+before any of them enters a document. The 16-developer trial is the most
+on-topic: it is the proxy-vs-thing failure at the human level, and if it
+holds up it belongs in #28's framing.
+
+Better still, and fully verified because it is their own documentation:
+the Event-Based Automations page's prerequisites open with
+
+> If any step is missing, automations will appear to work (manual
+> triggers succeed) but GitHub events will silently never arrive.
+
+and, on the most-missed step, "Without it, GitHub events have nowhere to
+be routed and will be silently dropped." **A triggered, ephemeral,
+production system's own troubleshooting section leads with a
+silent-drop failure that looks exactly like health.** That is this
+project's central finding appearing in someone else's docs, in a design
+that has none of the properties (continuity, accumulation, unprompted
+action) this project blames for it. It generalizes the taxonomy beyond
+n=1 and is the strongest single piece of outside evidence found so far
+for #28's thesis — and it also disciplines the claim: sensor-silencing
+is not a disease of *long-running* agents specifically, it is a disease
+of *systems whose only evidence of working is that nothing complained.*
 
 ---
 
-## 4. Verification debts
+## 7. Verification debts
 
-1. **Re-fetch the blocked OpenHands sources** with open egress:
-   `openhands.dev/blog/introducing-agent-canvas`,
-   `openhands.dev/blog/ai-agent-workflow-automation`,
-   `docs.openhands.dev/openhands/usage/automations/*`,
-   `docs.openhands.dev/sdk`, and arXiv 2511.03690 (the SDK paper).
-   Upgrades §2a's positioning quotes and closes the §2c gap on whether
-   the SDK itself persists conversations.
-2. **Check the other platforms before claiming a pattern.** Nothing in
-   this file licenses a general claim about the industry — only
-   OpenHands was read. Unchecked, in rough order of relevance to A1:
-   Devin, Cursor background agents, GitHub Copilot coding agent,
-   Claude Code's own scheduling/Routines, Lindy, Zapier Agents,
-   Sierra. The specific question to ask each: *does anything dispatch
-   work in the absence of a trigger, and does state accumulate across
-   dispatches?*
-3. **Date-stamp on re-check.** This is a moving product surface; the
-   Agent Canvas launch is June 2026 and the August 2026 release notes
-   already changed the automation UX. An entry here is a snapshot, not
-   a standing fact.
+1. **Closed 2026-09-10.** The blocked OpenHands sources were supplied
+   and read: SDK paper (arXiv 2511.03690v2, MLSys 2026), Automations
+   Overview, Event-Based Automations, Managing Automations, SDK
+   Persistence, Conversation with Async, and both blog posts. §2–§6 are
+   citable.
+2. **Still open — the other platforms.** Nothing here licenses a general
+   claim about the industry; only OpenHands was read. Unchecked, in
+   rough order of relevance to A1: Devin, Cursor background agents,
+   GitHub Copilot coding agent, Claude Code's own scheduling/Routines,
+   Lindy, Zapier Agents, Sierra. The question to ask each: *does
+   anything dispatch work in the absence of a trigger, and does state
+   accumulate across dispatches?* LangGraph deserves a look too — the
+   SDK paper credits it with "durable checkpoints for long-running
+   reasoning workflows," which is the nearest-sounding thing in the
+   comparison table.
+3. **Still open — the second-hand numbers in §6.3.** Vendor blog citing
+   third parties; get each primary source.
+4. **Not yet read.** *OpenHands in August: A Clearer Way to Run, Review,
+   and Automate Agentic Work* (Sept 2026) and the "NVIDIA Nemotron 3.5
+   Lightning and OpenHands: A Faster Path to Always-On Software
+   Engineering Agents" post — the latter's title suggests "always-on"
+   is becoming a load-bearing marketing term worth tracking.
+5. **Date-stamp on re-check.** This is a moving product surface; Agent
+   Canvas launched June 2026 and the August release notes already
+   changed the automation UX. An entry here is a snapshot, not a
+   standing fact.
 
 ---
 
-## 5. The paragraph, for reuse
+## 8. The paragraph, for reuse
 
 > Contemporary agent platforms describe themselves as "always-on," but
-> the term names host availability rather than agent continuity. In
-> OpenHands' Agent Canvas, an automation service "owns automation
-> definitions, cron scheduling, webhooks, run history, dispatch, and
-> sandbox lifecycle orchestration," while a separate agent server
-> executes the work; each firing — cron, webhook, or manual — takes an
-> identical path and "creates a real `AppConversation`," with no
-> documented reuse of conversation state between runs. The system is
-> always *reachable*, so that a trigger may land while the operator is
-> away; between triggers nothing executes. The system described here
-> inverts that: a single process holds one active project, and the
-> absence of an external event is itself a dispatch condition, routing
-> otherwise-idle cycles into structural repair of its own goal graph,
-> paced multi-cycle deliberation, or triage. Continuity is not a
-> retained conversation but a persistent store — a goal DAG, distilled
-> memory entries, append-only deliberation journals — across a process
-> that is expected to die and be resubmitted. The distinction is not
-> incidental: an agent that acts only when triggered cannot drift, and
-> the machinery this work is chiefly about — grounding gates, output
-> salience, self-pacing dampers — is the cost of giving that up.
+> the term names host availability rather than agent continuity. The
+> OpenHands documentation is explicit on both halves: users are told to
+> "move it to a VM to keep your agents always-on," while a run of a
+> scheduled automation begins when "a fresh sandbox is created," ends
+> with a conversation "saved so you can review it later," and carries
+> nothing forward automatically — their automations RFC states that each
+> firing "creates a real `AppConversation`." The platform is always
+> *reachable*, so that a trigger may land while the operator is away;
+> as their own guide puts it, "automation removes the developer from the
+> trigger." The system described here removes the trigger: a single
+> process holds one active project, and the absence of an external event
+> is itself a dispatch condition, routing otherwise-idle cycles into
+> structural repair of its own goal graph, paced multi-cycle
+> deliberation, or triage. Continuity here is also not a retained
+> conversation. The OpenHands SDK persists conversation state well —
+> an event log with deterministic replay and sub-millisecond writes —
+> but what it persists is a transcript, replayed into the context window
+> as messages and compressed by a summarizing condenser when it grows
+> too large; this system's continuity is a schema'd store queried by
+> structure, across a process that is expected to die and be
+> resubmitted. The two designs made opposite choices on the same axis
+> with different objectives: the OpenHands authors report considering "a
+> traditional database-backed model" and rejecting it because it "would
+> couple the SDK to a specific storage backend and make offline replay
+> difficult." That tradeoff is the honest frame for this work, and it
+> cuts both ways — an agent that acts only when triggered cannot drift,
+> and the machinery this work is chiefly about, grounding gates, output
+> salience, and self-pacing dampers, is the cost of giving that up.
 
-*(Sources for the quoted phrases, all fetched 2026-09-10:
-`github.com/OpenHands/automation` README; OpenHands/OpenHands issue
-#13275. Re-verify before submission per §4.1.)*
+*(Every quoted phrase above is from a primary source read in full on
+2026-09-10: the Agent Canvas launch post; AI Agent Workflow Automation;
+Automations Overview; SDK Persistence; arXiv 2511.03690v2 §4.2, §4.6,
+§7; OpenHands/OpenHands issue #13275. Re-date on re-check per §7.5.)*

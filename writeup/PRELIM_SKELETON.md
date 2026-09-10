@@ -201,6 +201,27 @@ review**.
   Also carries first-person researcher quotes about displacement and
   lost human collaboration that are worth citing in a discussion
   section, not just the metrics.
+- **Wang, Rosenberg, Michelini, Smith, Tran, Nyst, Malhotra, Zhou,
+  Chen, Brennan, Neubig, *The OpenHands Software Agent SDK*, arXiv
+  2511.03690v2, MLSys 2026** (read in full 2026-09-10). The systems
+  counterpart to this work, and the only *production* reference
+  architecture in this bibliography: event-sourced state with
+  deterministic replay, immutable component config, opt-in sandboxing,
+  four-package split. Empirics: 61% fewer system-attributable failures
+  vs. V0 over a 15-day parallel rollout; sub-ms persist latency, <20 ms
+  crash recovery over 39,870 events; 14 models across five SE
+  benchmarks. **Three passages carry weight here.** §7 records
+  considering "a traditional database-backed model" and rejecting it
+  for storage coupling and replayability — the named alternative to
+  this system's substrate, and the source of the two hardest questions
+  a systems-minded committee member will ask. §4.6's condenser (drop
+  events, insert model-written summaries) is a production instance of
+  the model-mediated composition medium §2d argues against. And their
+  Limitations concede that "coordination mechanisms for multi-agent
+  collaboration require further design," which supports A2's framing.
+  Horizon framing to contrast in the intro: they describe the frontier
+  as "hours-long async execution." Full treatment in
+  `writeup/RELATED_SYSTEMS.md`.
 
 **Unverified — search summaries only, read before citing:**
 - Google DeepMind et al., *From AGI to ASI* (2026-06, arXiv). ASI via a
@@ -227,9 +248,12 @@ directly on-topic).
 **Deployed platforms, not papers (added 2026-09-10).** The industrial
 comparison — what shipped agent products mean by "always-on," and why
 that question lands on A1 rather than A2 — lives in
-`writeup/RELATED_SYSTEMS.md`, opened with OpenHands / Agent Canvas. Its
-§5 holds a reusable paragraph for the introduction; its §4 lists the
-platforms still unchecked and the sources still blocked.
+`writeup/RELATED_SYSTEMS.md`, opened with OpenHands / Agent Canvas and
+sourced from their docs, blog and MLSys paper read in full. Its §8
+holds a reusable paragraph for the introduction; §4 states the
+database-vs-event-sourcing tradeoff in their own words; §6.1 records a
+methodological claim this project must stop making; §7 lists the
+platforms still unchecked.
 
 ### 2c. A2's competitive landscape (background scan, 2026-08-13)
 

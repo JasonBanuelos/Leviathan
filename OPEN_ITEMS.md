@@ -76,6 +76,17 @@ claim, not the world).
    ramp as its own methodological contribution** (ship in warn, measure
    false positives on live traffic, then enforce). → the done-log,
    already dated.
+   ⚠️ **Corrected 2026-09-10: the general pattern is not ours.** The
+   OpenHands workflow-automation guide recommends the same three-phase
+   promotion unprompted — "shadow mode" (watch real events, comment
+   what it would do, change nothing), then compare against what the
+   team did, then widen "one rung at a time… each promotion waiting on
+   a clean record at the level below." Do not claim the ramp as a
+   contribution. The narrower residue, which is defensible: theirs
+   promotes the *agent's authority*, `LEVIATHAN_DONE_GATE` promotes a
+   *verifier's enforcement* across a family of gates on one switch.
+   Cite their passage first, then claim the smaller thing. Full quote
+   and the argument: `writeup/RELATED_SYSTEMS.md` §6.1.
 5. What generalizes vs. what was K2.6 plumbing. → **#27** produces this
    section as a byproduct.
 6. Limits, stated plainly: n=1, single operator, no control condition,
@@ -127,10 +138,43 @@ state between runs — so "always-on" there names host availability, not
 agent continuity. Purpose in #28: answer "isn't this what OpenHands
 already does?" in one sourced paragraph, and hold the honest converse
 (a triggered agent cannot drift, so the grounding machinery is the
-price of unprompted dispatch). **Carries its own debts:**
-`openhands.dev` and `docs.openhands.dev` were egress-blocked from the
-session, so the positioning quotes are snippet-level; no platform other
-than OpenHands has been checked.
+price of unprompted dispatch).
+
+**Upgraded to primary sources the same day.** Jason supplied the eight
+blocked sources as PDFs (MLSys 2026 SDK paper arXiv 2511.03690v2, four
+automations/SDK docs pages, both blog posts, one async page), all read
+in full, so §2–§6 of that file are citable rather than snippet-level.
+Three things changed on contact with the primary sources, and all three
+are worth more than the original finding:
+- **A correction.** The SDK *does* persist and resume conversations
+  (auto-saved event log, <20 ms crash recovery), and Table 6 of their
+  paper shows all five major agent SDKs do. Never claim persistence as
+  a differentiator. What distinguishes this system is *what* is stored
+  — a replayable transcript recomposed by a summarizing condenser
+  versus a schema'd store queried by structure — which strengthens
+  §2d's composition-medium argument instead of weakening it.
+- **A named rejected alternative.** Their §7 records considering "a
+  traditional database-backed model" and rejecting it as coupling the
+  SDK to a storage backend and making offline replay difficult. That
+  turns a novelty claim into a tradeoff argument, and their two reasons
+  are real costs this project pays (cf. #18, "the substrate is a lease").
+- **A claim lost and a claim gained.** Lost: the warn→enforce ramp,
+  see the ⚠️ on section 4 above. Gained: their Event-Based Automations
+  page opens its prerequisites with "automations will appear to work
+  (manual triggers succeed) but GitHub events will silently never
+  arrive" — the thesis's central failure mode, in a vendor's own
+  troubleshooting section, in a design with none of the properties
+  (continuity, accumulation, unprompted action) this project blames for
+  it. Best outside evidence found so far, and it disciplines the claim:
+  sensor-silencing is a disease of systems whose only evidence of
+  working is that nothing complained, not of long-running agents
+  specifically.
+
+**Debts remaining:** no platform other than OpenHands has been checked
+(Devin, Cursor background agents, Copilot coding agent, Routines,
+LangGraph durable checkpoints); the third-party numbers their blog
+cites second-hand (Copilot +26%, the 16-developer slowdown trial,
+OWASP, Columbia) need primary sources before use.
 
 ### 29 · Land the first governed self-modification — the semester's north star
 *Opened 2026-08-13.* The promote-and-confirm machinery exists
