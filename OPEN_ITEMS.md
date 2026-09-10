@@ -76,6 +76,17 @@ claim, not the world).
    ramp as its own methodological contribution** (ship in warn, measure
    false positives on live traffic, then enforce). → the done-log,
    already dated.
+   ⚠️ **Corrected 2026-09-10: the general pattern is not ours.** The
+   OpenHands workflow-automation guide recommends the same three-phase
+   promotion unprompted — "shadow mode" (watch real events, comment
+   what it would do, change nothing), then compare against what the
+   team did, then widen "one rung at a time… each promotion waiting on
+   a clean record at the level below." Do not claim the ramp as a
+   contribution. The narrower residue, which is defensible: theirs
+   promotes the *agent's authority*, `LEVIATHAN_DONE_GATE` promotes a
+   *verifier's enforcement* across a family of gates on one switch.
+   Cite their passage first, then claim the smaller thing. Full quote
+   and the argument: `writeup/RELATED_SYSTEMS.md` §6.1.
 5. What generalizes vs. what was K2.6 plumbing. → **#27** produces this
    section as a byproduct.
 6. Limits, stated plainly: n=1, single operator, no control condition,
@@ -116,6 +127,154 @@ rather than the point. Deliverable: **`writeup/PRELIM_SKELETON.md`**
 (chapter map with have-vs-need, the controlled-comparison design, and
 the threats to validity). The same artifact serves the paper, the
 prelim, and the hiring case — which is why it sits first here.
+
+**Related-systems track opened 2026-09-10.**
+`writeup/RELATED_SYSTEMS.md` — what deployed agent platforms mean by
+"always-on," starting with OpenHands / Agent Canvas. Artifact-level
+finding: their automation service owns cron/webhook dispatch while a
+separate agent server executes, and their own automations RFC (#13275)
+states each run "creates a real `AppConversation`" with no reuse of
+state between runs — so "always-on" there names host availability, not
+agent continuity. Purpose in #28: answer "isn't this what OpenHands
+already does?" in one sourced paragraph, and hold the honest converse
+(a triggered agent cannot drift, so the grounding machinery is the
+price of unprompted dispatch).
+
+**Upgraded to primary sources the same day.** Jason supplied the eight
+blocked sources as PDFs (MLSys 2026 SDK paper arXiv 2511.03690v2, four
+automations/SDK docs pages, both blog posts, one async page), all read
+in full, so §2–§6 of that file are citable rather than snippet-level.
+Three things changed on contact with the primary sources, and all three
+are worth more than the original finding:
+- **A correction.** The SDK *does* persist and resume conversations
+  (auto-saved event log, <20 ms crash recovery), and Table 6 of their
+  paper shows all five major agent SDKs do. Never claim persistence as
+  a differentiator. What distinguishes this system is *what* is stored
+  — a replayable transcript recomposed by a summarizing condenser
+  versus a schema'd store queried by structure — which strengthens
+  §2d's composition-medium argument instead of weakening it.
+- **A named rejected alternative.** Their §7 records considering "a
+  traditional database-backed model" and rejecting it as coupling the
+  SDK to a storage backend and making offline replay difficult. That
+  turns a novelty claim into a tradeoff argument, and their two reasons
+  are real costs this project pays (cf. #18, "the substrate is a lease").
+- **A claim lost and a claim gained.** Lost: the warn→enforce ramp,
+  see the ⚠️ on section 4 above. Gained: their Event-Based Automations
+  page opens its prerequisites with "automations will appear to work
+  (manual triggers succeed) but GitHub events will silently never
+  arrive" — the thesis's central failure mode, in a vendor's own
+  troubleshooting section, in a design with none of the properties
+  (continuity, accumulation, unprompted action) this project blames for
+  it. Best outside evidence found so far, and it disciplines the claim:
+  sensor-silencing is a disease of systems whose only evidence of
+  working is that nothing complained, not of long-running agents
+  specifically.
+
+**LangGraph checked the same day, from its source (§7).** Its
+checkpointers are thread-scoped crash/pause recovery — durable
+execution, not accumulation. But `BaseStore`'s own docstring reads
+"Stores enable persistence and memory that can be shared across
+threads, scoped to user IDs, assistant IDs, or other arbitrary
+namespaces," with `search` over structured filters *and* natural
+language. **So a second claim retracts: a queryable store spanning
+sessions is not novel** — the most widely used agent framework ships
+one as a primitive. What survives is narrower and should be stated that
+way: a store is memory a triggered run may consult, not an entity that
+decides to; and namespaced entries hold what was learned, where the
+goal DAG holds what the system is *for*, with falsifiable
+`done_condition`s and gates that refuse. Note the pattern — twice now
+the strong substrate claim met a primary source and lost, and twice
+what survived was more specific. Expect a third.
+
+**And a third, same day — the one that matters most (§7c).** The
+blocking question was whether a scheduled run reuses a thread. It does,
+optionally: `CronClient.create_for_thread(thread_id, assistant_id, *,
+schedule, …)` — "the thread ID to run the cron job on" — POSTs to
+`/threads/{thread_id}/runs/crons`, and its `multitask_strategy`
+(reject/interrupt/rollback/enqueue) exists precisely because successive
+firings contend for the same thread. The sibling `create()` is the
+stateless form; the docs say "Stateless cron jobs create a new thread
+for each execution." **So state accumulates across scheduled dispatches
+in a shipping product, and that must never be claimed as unoccupied.**
+
+**Net effect on #28's framing — read this before drafting.** Three
+retractions in one day (no durable store → they have one; nobody
+queries across sessions → LangGraph ships a cross-thread store;
+nothing accumulates across dispatches → thread-bound crons do). One
+claim survives where three stood, and it is load-bearing for the whole
+persistence axis: **nothing surveyed dispatches work in the absence of
+a trigger.** A cron still fires on a human's schedule with a human's
+input; no system chooses *whether* now is the moment or *what* the run
+should be about from its own state. Two supports underneath it: goals
+that can refuse (falsifiable `done_condition`s and gates, versus
+accumulated conversation), and the observation that the nearest
+occupant accumulates *in the medium that degrades* — a thread appended
+to forever, mitigated by a condenser, which is exactly the term §2d
+argues a schema'd store does not pay. That last point is now the most
+defensible thing in the file.
+
+**And a fourth, from the harness this session runs in (§8).** The
+counterexample predicted above arrived within the hour. Claude Code's
+`/loop` without an interval has the agent pick its own delay "based on
+what it observed," and bare `/loop` runs a built-in ladder — continue
+unfinished work, then tend the branch's PR, then cleanup passes "when
+nothing else is pending" — with the agent able to end the loop itself.
+That is self-paced dispatch over a lane ladder, which is the shape of
+`run_cognitive.py`'s idle path. **So "nothing dispatches without a
+trigger" is false too.** §7d is annotated in place rather than edited,
+so the sequence stays legible.
+
+**The fourth and final version of the claim (§8c) — use this one.**
+What the docs also say bounds it precisely: tasks "only fire while
+Claude Code is running and idle," recurring ones "automatically expire
+7 days after creation," a self-paced loop "isn't restored" on resume,
+and Claude "does not start new initiatives outside that scope." So:
+
+> Self-paced dispatch exists in shipped tooling, but only within a
+> human-opened session, about a human-named task, over a horizon capped
+> in days, choosing among ways to continue that one task. Unoccupied is
+> the **conjunction**: dispatch chosen from a durable structure of
+> standing objectives, over an unbounded horizon, across a process
+> expected to die and be resubmitted — where each cycle asks not "how do
+> I continue this task" but "which of my goals is it right to advance
+> now, and is any of them finishable."
+
+Four wide claims became one narrow conjunction in a day. That is the
+right outcome and the file says so, but note what it implies for
+drafting: **write the conjunction, never a component of it.** Each
+component has now been shown to exist somewhere.
+
+**Also gained (§8d):** a second vendor's docs carrying the project's own
+failure mode — "A green status in the run list means the session
+started and exited without an infrastructure error. It does not mean
+the task in your prompt succeeded." With the OpenHands silent-drop
+warning, that is two independent instances, which is the strongest
+support #28 has that the taxonomy generalizes past n=1.
+
+**State the purpose before the properties (Jason, 2026-09-10).** §8c
+now leads with this and it repairs a real weakness. A four-property
+conjunction whose intersection is this system invites "you described
+your own feature list and called it novel." Purpose answers that:
+every mechanism surveyed is a labor-saving device over a job a human
+already decided on, so its bounds — seven-day expiry, session scoping,
+"does not start new initiatives outside that scope" — are correct
+engineering for that purpose rather than gaps anyone missed. This
+system's loop is not labor-saving; the continuous operation is the
+product, because the entity is meant to be the thing that holds the
+goals. The conjunction is downstream of that different intent, which
+is why it is unoccupied, and the writeup should not insinuate the
+field overlooked something.
+
+**Survey closed here.** Devin, Cursor background agents, Copilot coding
+agent, Lindy, Zapier, Sierra stay unchecked, on the judgment that
+marginal value had dropped once the §8c conjunction and the two
+sensor-silencing instances were in hand. ⚠️ The expectation that Devin
+and Lindy would land in the same place is recorded in §9.3 as **a
+stated prior with its reasoning and a falsification condition, not a
+finding** — four confident readings met primary sources today and four
+lost, so a prior may be held but not cited. Also still open: the
+third-party numbers the OpenHands blog cites second-hand (Copilot +26%,
+the 16-developer slowdown trial, OWASP, Columbia).
 
 ### 29 · Land the first governed self-modification — the semester's north star
 *Opened 2026-08-13.* The promote-and-confirm machinery exists
