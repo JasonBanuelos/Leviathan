@@ -224,6 +224,13 @@ review**.
 "Act As a Real Researcher" suite surfaced in search and looks
 directly on-topic).
 
+**Deployed platforms, not papers (added 2026-09-10).** The industrial
+comparison — what shipped agent products mean by "always-on," and why
+that question lands on A1 rather than A2 — lives in
+`writeup/RELATED_SYSTEMS.md`, opened with OpenHands / Agent Canvas. Its
+§5 holds a reusable paragraph for the introduction; its §4 lists the
+platforms still unchecked and the sources still blocked.
+
 ### 2c. A2's competitive landscape (background scan, 2026-08-13)
 
 ⚠️ **Verification status is the headline.** The scan ran from a sandbox

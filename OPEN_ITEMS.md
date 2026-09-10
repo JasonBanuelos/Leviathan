@@ -117,6 +117,21 @@ rather than the point. Deliverable: **`writeup/PRELIM_SKELETON.md`**
 the threats to validity). The same artifact serves the paper, the
 prelim, and the hiring case — which is why it sits first here.
 
+**Related-systems track opened 2026-09-10.**
+`writeup/RELATED_SYSTEMS.md` — what deployed agent platforms mean by
+"always-on," starting with OpenHands / Agent Canvas. Artifact-level
+finding: their automation service owns cron/webhook dispatch while a
+separate agent server executes, and their own automations RFC (#13275)
+states each run "creates a real `AppConversation`" with no reuse of
+state between runs — so "always-on" there names host availability, not
+agent continuity. Purpose in #28: answer "isn't this what OpenHands
+already does?" in one sourced paragraph, and hold the honest converse
+(a triggered agent cannot drift, so the grounding machinery is the
+price of unprompted dispatch). **Carries its own debts:**
+`openhands.dev` and `docs.openhands.dev` were egress-blocked from the
+session, so the positioning quotes are snippet-level; no platform other
+than OpenHands has been checked.
+
 ### 29 · Land the first governed self-modification — the semester's north star
 *Opened 2026-08-13.* The promote-and-confirm machinery exists
 (PROMOTE_CONFIRM_MVP_SPEC, SELF_MOD_GOVERNANCE_SPEC, promotion.py,
