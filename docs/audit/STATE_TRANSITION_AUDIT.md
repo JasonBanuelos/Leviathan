@@ -13,7 +13,9 @@ deliberate and annotated in place (goals `done`, deliberations `concluded`),
 one is a genuine unannotated ratchet (`memory_entries`
 `superseded`/`decayed` — the way *in* is gated, the way *out* does not
 exist), one write path reports success on a no-op (`pin_memory`), and two
-lanes (`tasks.status`, `goals.decomposition_status`) were not covered. A
+lane (`goals.decomposition_status`) was not covered. `tasks.status` was
+covered in a later pass (§5b) and is the largest finding here: three of its
+eight values have no writer in live code, while live branches read them. A
 fourth finding arrived by accident: `GROUNDING_AUDIT` F5 is fixed in code and
 still marked open in the document.
 
@@ -147,6 +149,71 @@ This is inconsistent with the file's own convention: `db.py:1426`, `:2658`,
 It is `ENGINEERING_PRACTICE` §8 inside the database layer — a signal that
 reports the operation, not the artifact.
 
+## 5b. `tasks.status` — three of eight values have no writer (added 2026-09-10)
+
+The eight values in the `CHECK` at `db.py:467` divide cleanly:
+
+| value | live writer |
+|---|---|
+| `pending` | `reset_stale_active_tasks` (`db.py:1444`), `run_cognitive.py:272`, `:299` |
+| `active` | `run_cognitive.py:354`, `:912`, `:2382` |
+| `done` | `run_cognitive.py:402`, `:1149`, `:2426` |
+| `failed` | `run_cognitive.py:385`, `:404`, `:457` |
+| `failed_resolved` | `run_cognitive.py:2088`, `retire_task.py:161`, `:174` |
+| `stuck` | **none** |
+| `awaiting_human` | **none** |
+| `paused` | **none** |
+
+The only writers of the last three are in two modules that nothing
+imports:
+
+- **`task_manager.py`** — `mark_task_stuck`, `mark_task_awaiting_human`,
+  `mark_task_failed_resolved`, `resolve_tasks`, and
+  `transition_task_status`, whose docstring reads *"This is the canonical
+  path for all task status updates."* `grep -rn "import task_manager"`
+  across the tree returns nothing. The module's only mentions anywhere are
+  a filename in a `DEPLOY_NEXT.md` list and a directory listing pasted
+  into an audit transcript.
+- **`handler_patch.py`** — the sole writer of `paused` for tasks
+  (`:11`). Also never imported.
+
+**`task_manager` would fail even if it were called.** `_log_task_event`
+inserts into `task_events`; there is no `task_events` table in `db.py`.
+The insert sits inside a `try/except` that prints and continues, so the
+canonical-path module would have written statuses while silently dropping
+every event it exists to record. Two independent reasons it does nothing,
+neither of which raises.
+
+This is `#42`'s defect at module scale, and the mirror of the
+`resume_goal` finding: not a state you cannot leave, but **states nothing
+can enter.**
+
+### The dead readers are the reason this matters
+
+An unreachable state would be harmless if nothing depended on it. These
+have live consumers:
+
+- `run_cognitive.py:910` — *"Reset awaiting_human if Jason sent a
+  message"*, flipping the root back to `active`. Cannot fire.
+- `run_cognitive.py:1020` — routes an `awaiting_human` root into a
+  deliberation cycle, with a comment tying it to §49's idle-park. Cannot
+  fire.
+- `run_cognitive.py:1164` — selects `failed`/`stuck` tasks; the `stuck`
+  half is inert.
+- `run_cognitive.py:324-325` — renders 🚧 / ⏸️ / 💤 icons for all three.
+- `report_digest.py:94`, `goals.py:25`, `seed_v23_memories.py:130` — all
+  filter on statuses that cannot occur.
+
+`staged_run_cognitive.py` went further and built a ranking apparatus
+around them — a documented sort order (`active > stuck > awaiting_human >
+pending > failed > failed_resolved`, `:251`) and two weight maps
+(`"stuck": 20, "awaiting_human": 10` at `:281`; `200` / `160` at `:293`).
+So both the live and staged lines treat these as ordinary states while no
+line of either can produce one.
+
+Not a 1a.5 regression, as far as this audit can tell: the staged fork
+does not write them either. They appear never to have been wired.
+
 ## 6. Proposed OPEN_ITEMS entries
 
 *Continuing the numbering `PROMOTION_LEDGER_FINDINGS` proposed through #40.
@@ -162,7 +229,9 @@ with the decision and its rationale, per §9. Note that the overlap gate
 lowers the urgency without removing it: a supersession that clears the 0.3
 threshold and is still wrong has no path back.
 
-**#42 · `pin_memory` returns `True` regardless of rowcount.**
+**#42 · `pin_memory` returns `True` regardless of rowcount.** *(FIXED
+2026-09-10, `339927c` — kept here for the record, per §9's rule that a
+closed finding must say so.)*
 `db.py:4349-4363` guards the UPDATE on `status = 'active'` but ignores
 `cursor.rowcount`, printing `[DB] Pinned memory {id}` and returning `True`
 even when nothing matched. Return `cursor.rowcount > 0` per the convention
@@ -177,15 +246,41 @@ as open. Mark it, with the commit and date. Worth a sweep of the other open
 F-numbers in the same file for the same staleness — this one was found by
 accident.
 
+**#44 · `task_manager.py` is unreferenced, and writes to a table that does
+not exist.** Nothing imports it, though `transition_task_status` describes
+itself as "the canonical path for all task status updates". It is the only
+writer of `stuck` and `awaiting_human`, and its `_log_task_event` inserts
+into a `task_events` table absent from `db.py`'s schema — inside a
+`try/except` that prints and continues. `_capture_failure`
+(FAILURE_MEMORY_SPEC Part 1) is dead with it. Decide the module's fate
+rather than leaving it readable-and-inert: wire it in as the canonical path
+it claims to be (adding the `task_events` table), or delete it and move
+`resolve_tasks` next to the live `_resolve_tasks` in `handler.py`. Either
+way it should stop being the answer a reader finds when they grep for task
+lifecycle management. Adjacent to
+`docs/audit/failure_logging_infrastructure_audit.md`, which found the
+*traps* table equally inert — same shape, different table, and that audit
+did not cover this module.
+
+**#45 · Three task statuses are declared, rendered, ranked, and read — and
+cannot be written.** `stuck`, `awaiting_human` and `paused` are in the
+`CHECK` at `db.py:467` and have live consumers, including two branches that
+can never fire: `run_cognitive.py:910` (reset `awaiting_human` when Jason
+messages) and `:1020` (route an `awaiting_human` root to a deliberation
+cycle). Either wire writers — the worker's `action='stuck'` is the obvious
+source, currently handled identically to `finish` at `agents.py:2315` — or
+remove the states and their readers. The current arrangement is the worst
+of the three: code that looks like it handles a case, reviewed as though it
+does. Note `handler_patch.py` is the only writer of task `paused` and is
+also never imported.
+
 ## 7. What this audit did not establish
 
-- **`tasks.status` — the largest lane, uncovered.** Eight values
-  (`pending`, `active`, `done`, `failed`, `stuck`, `awaiting_human`,
-  `failed_resolved`, `paused`) across writes in `db.py`, `handler.py`,
-  `run_cognitive.py` and `agents.py`. `stuck` and `awaiting_human` in
-  particular look like states needing an exit verb, but the write sites were
-  not traced to their callers and no claim is made here. This is the next
-  pass.
+- **`tasks.status` was covered in §5b** and is no longer open. What that
+  section does *not* establish is intent: whether the three unwritable
+  states are abandoned design, work interrupted before its writer landed,
+  or states deliberately reserved. The reader branches suggest the second,
+  but no commit or spec was found stating it either way.
 - **`goals.decomposition_status`** — four values with `claim_decomposition`,
   `release_decomposition` and `reset_stale_decompositions` writing them;
   `reset_stale_decompositions` looks like a timeout-driven exit, which would
@@ -208,6 +303,14 @@ Produced 2026-09-10 from the repository checkout at `d77429d` on branch
 `git log -S'resume_goal'`. No database was opened; no runtime state was
 sampled; no fix was applied. Every line and file reference above was checked
 against the file at that commit.
+
+**Method note.** The write-site scan that produced §5b initially counted
+`confirm_task_dispatch` (`db.py:1419-1423`) as a writer of `pending`. It is
+not: it sets `dispatch_confirmed_at` and merely *guards* on
+`status = 'pending'`. A regex reading a few lines around each `UPDATE tasks`
+cannot tell SET from WHERE, and made the identical mistake on `pin_memory`
+earlier in this audit. Every line reference in §5b was afterwards checked
+against the file individually; that is what caught it.
 
 **Amended 2026-09-10** after `#42` was fixed: §4's claim that supersession is
 unchecked on the way in was wrong — `GROUNDING_AUDIT` F5's fix is live at
