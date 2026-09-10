@@ -251,14 +251,18 @@ that question lands on A1 rather than A2 — lives in
 `writeup/RELATED_SYSTEMS.md`, opened with OpenHands / Agent Canvas and
 sourced from their docs, blog and MLSys paper read in full. Its §9
 holds a reusable paragraph for the introduction; §4 states the
-database-vs-event-sourcing tradeoff in their own words; §8 lists what
-is still unchecked. **§7d is the one to read first:** three claims
+database-vs-event-sourcing tradeoff in their own words; §9 lists what
+is still unchecked. **§8c is the one to read first:** four claims
 retracted there in a day — the warn→enforce ramp (§6.1), cross-session
 queryable memory (§7b, LangGraph ships a store shared across threads),
-and accumulation across scheduled runs (§7c, its crons bind to a
-persistent thread). What survives is a single claim, that nothing
-surveyed dispatches work in the absence of a trigger, and A1's
-persistence axis now rests on it.
+accumulation across scheduled runs (§7c, its crons bind to a persistent
+thread), and untriggered dispatch itself (§8b, Claude Code's self-paced
+`/loop` picks its own cadence and works a lane ladder). What survives is
+a **conjunction**, not any single property: dispatch chosen from a
+durable structure of standing objectives, over an unbounded horizon,
+across a process expected to die and be resubmitted. A1's persistence
+axis rests on that conjunction, so state it whole — every component of
+it now demonstrably exists somewhere in shipped tooling.
 
 ### 2c. A2's competitive landscape (background scan, 2026-08-13)
 

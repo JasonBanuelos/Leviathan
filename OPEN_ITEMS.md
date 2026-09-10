@@ -213,14 +213,52 @@ to forever, mitigated by a condenser, which is exactly the term §2d
 argues a schema'd store does not pay. That last point is now the most
 defensible thing in the file.
 
-**Debts remaining:** ask every other platform (Devin, Cursor background
-agents, Copilot coding agent, Routines, Lindy, Zapier, Sierra) the one
-surviving question — does anything dispatch without a trigger? On
-present evidence the answer is no everywhere, which makes a
-counterexample the single most valuable find available; look hardest
-where a product says "proactive." Also still open: the third-party
-numbers the OpenHands blog cites second-hand (Copilot +26%, the
-16-developer slowdown trial, OWASP, Columbia).
+**And a fourth, from the harness this session runs in (§8).** The
+counterexample predicted above arrived within the hour. Claude Code's
+`/loop` without an interval has the agent pick its own delay "based on
+what it observed," and bare `/loop` runs a built-in ladder — continue
+unfinished work, then tend the branch's PR, then cleanup passes "when
+nothing else is pending" — with the agent able to end the loop itself.
+That is self-paced dispatch over a lane ladder, which is the shape of
+`run_cognitive.py`'s idle path. **So "nothing dispatches without a
+trigger" is false too.** §7d is annotated in place rather than edited,
+so the sequence stays legible.
+
+**The fourth and final version of the claim (§8c) — use this one.**
+What the docs also say bounds it precisely: tasks "only fire while
+Claude Code is running and idle," recurring ones "automatically expire
+7 days after creation," a self-paced loop "isn't restored" on resume,
+and Claude "does not start new initiatives outside that scope." So:
+
+> Self-paced dispatch exists in shipped tooling, but only within a
+> human-opened session, about a human-named task, over a horizon capped
+> in days, choosing among ways to continue that one task. Unoccupied is
+> the **conjunction**: dispatch chosen from a durable structure of
+> standing objectives, over an unbounded horizon, across a process
+> expected to die and be resubmitted — where each cycle asks not "how do
+> I continue this task" but "which of my goals is it right to advance
+> now, and is any of them finishable."
+
+Four wide claims became one narrow conjunction in a day. That is the
+right outcome and the file says so, but note what it implies for
+drafting: **write the conjunction, never a component of it.** Each
+component has now been shown to exist somewhere.
+
+**Also gained (§8d):** a second vendor's docs carrying the project's own
+failure mode — "A green status in the run list means the session
+started and exited without an infrastructure error. It does not mean
+the task in your prompt succeeded." With the OpenHands silent-drop
+warning, that is two independent instances, which is the strongest
+support #28 has that the taxonomy generalizes past n=1.
+
+**Debts remaining:** Devin, Cursor background agents, Copilot coding
+agent, Lindy, Zapier, Sierra — now asked the §8c conjunction, not the
+old question. Prioritize products marketing autonomy over automation;
+on this file's record that is where the next retraction comes from.
+`docs.github.com` is egress-blocked and two `github/docs` raw paths
+404'd, so Copilot needs a supplied page. Also still open: the
+third-party numbers the OpenHands blog cites second-hand (Copilot +26%,
+the 16-developer slowdown trial, OWASP, Columbia).
 
 ### 29 · Land the first governed self-modification — the semester's north star
 *Opened 2026-08-13.* The promote-and-confirm machinery exists

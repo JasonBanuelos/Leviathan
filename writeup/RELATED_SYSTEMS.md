@@ -22,15 +22,18 @@ is safe to cite.** LangGraph / LangSmith Deployment was then checked
 from its own source code (§7), which closed the one question the second
 pass had left blocking. What remains unverified is marked where it
 appears: third-party numbers the OpenHands blog cites second-hand
-(§6.3), and every platform beyond these two (§8.3).
+(§6.3), and every platform beyond these three (§9.3).
 
-**Read §7d before using anything else in this file.** Three separate
+**Read §8c before using anything else in this file.** Four separate
 claims retracted here in one day, each when a strong reading met a
 primary source: they have no durable store (§3), nobody queries one
-across sessions (§7b), and nothing accumulates across scheduled
-dispatches (§7c). What survived is one claim instead of three, and §7d
-states it. That pattern is the file's most useful output and is not a
-sign the file went badly.
+across sessions (§7b), nothing accumulates across scheduled dispatches
+(§7c), and nothing dispatches without a trigger (§8b — Claude Code's
+own self-paced `/loop` does, from a lane ladder, and can end itself).
+Four wide claims collapsed into one narrow conjunction, stated in §8c,
+which is the only version that should reach a document. That pattern is
+this file's most useful output and is not a sign it went badly — each
+retraction was found here rather than by a reviewer.
 
 ---
 
@@ -43,7 +46,7 @@ Two uses, one defensive and one analytical.
 Xu et al.?" Nobody's first reaction to A1 (the time/persistence axis)
 will be a paper. It will be *"isn't this what OpenHands / Devin /
 background agents already do?"* — and that answer has to be one sourced
-paragraph, not an improvisation. §9 holds the paragraph.
+paragraph, not an improvisation. §10 holds the paragraph.
 
 **2. A check on whether the territory is actually unoccupied.**
 §2c found that "multi-agent as context-scaling" is a four-year lineage
@@ -501,20 +504,27 @@ product, today.** §7 predicted a third retreat and it arrived in the
 same session as the second. Do not write that continuous accumulation
 across scheduled runs is unoccupied territory.
 
-### 7d. What is actually left after three retreats
+### 7d. What is left after three retreats
+
+⚠️ **Superseded within the day by §8b — read §8c for the current
+version.** Criterion 1 as written below is too strong: Claude Code's
+self-paced `/loop` does choose its own cadence and its own lane. The
+text is kept rather than edited so the sequence of retreats stays
+legible; criteria 2 and 3 stand unchanged.
 
 Worth stating flatly, because the answer is now small enough to state
 flatly, and because a claim this narrow is worth more than the three
 wide ones it replaced:
 
-1. **Unprompted dispatch.** A thread-bound cron still fires on a
-   schedule a human set, with an `input` a human wrote. Nothing decides
-   *whether* this is a good moment to run or *what* the run should be
-   about. That decision — structural repair, versus advancing a
-   deliberation, versus triage, versus nothing, chosen from the state of
-   the database — is what `run_cognitive.py`'s idle ladder does and what
-   nothing surveyed here does. §5 is untouched by all three retreats,
-   and it is now carrying the whole load.
+1. **Unprompted dispatch.** ⚠️ *Falsified in this strong form — see
+   §8b.* A thread-bound cron still fires on a schedule a human set, with
+   an `input` a human wrote. Nothing decides *whether* this is a good
+   moment to run or *what* the run should be about. That decision —
+   structural repair, versus advancing a deliberation, versus triage,
+   versus nothing, chosen from the state of the database — is what
+   `run_cognitive.py`'s idle ladder does and what nothing surveyed here
+   does. §5 is untouched by all three retreats, and it is now carrying
+   the whole load.
 2. **Objectives that can refuse.** What accumulates in a thread is
    conversation; what accumulates here is a goal DAG with typed kinds,
    falsifiable `done_condition`s, and gates that mechanically decline to
@@ -537,7 +547,123 @@ answered in code rather than in documentation.
 
 ---
 
-## 8. Verification debts
+## 8. Claude Code — and the closest thing to a counterexample (2026-09-10)
+
+Checked because it was on the §9.3 list, and because this file is being
+written from inside it. Sources: `code.claude.com/docs/en/routines` and
+`/docs/en/scheduled-tasks`, both fetched; corroborated against the
+`ScheduleWakeup` and `CronCreate` tool contracts visible to this
+session, which is direct rather than documentary evidence and is
+flagged as such where used.
+
+### 8a. Routines are the OpenHands shape
+
+A routine is "a saved Claude Code configuration: a prompt, one or more
+repositories, and a set of connectors," with schedule, API (`POST
+/fire`), and GitHub-event triggers, singly or combined. Each firing is
+independent: "Each run creates a new session alongside your other
+sessions," each repository "is cloned at the start of a run, starting
+from the default branch," and for events the docs are explicit —
+"Claude Code doesn't reuse sessions across events, so two PR updates
+produce two independent sessions." Minimum schedule interval is one
+hour. Nothing carries forward but the repository and the saved prompt.
+
+So routines land exactly where OpenHands automations land (§2), not
+where LangGraph's thread-bound crons land (§7c).
+
+### 8b. `/loop` in self-paced mode is a partial counterexample
+
+This is the find, and it goes against §7d's surviving claim.
+
+`/loop` without an interval: "Claude chooses one dynamically instead of
+running on a fixed cron schedule. After each iteration it picks a delay
+between one minute and one hour based on what it observed: short waits
+while a build is finishing or a PR is active, longer waits when nothing
+is pending." *(The `ScheduleWakeup` contract this session holds matches:
+`delaySeconds` clamped to [60, 3600], a `reason`, and `stop: true` to
+end the loop.)* The docs add that "Claude can also end the loop on its
+own once the task is complete."
+
+`/loop` with no prompt at all runs a built-in maintenance prompt whose
+iteration is, verbatim, in order:
+
+> * continue any unfinished work from the conversation
+> * tend to the current branch's pull request: review comments, failed
+>   CI runs, merge conflicts
+> * run cleanup passes such as bug hunts or simplification when nothing
+>   else is pending
+
+**That is a lane ladder.** Structurally it is the same object as
+`run_cognitive.py`'s `structural → deliberation → triage → sleep`:
+an ordered fallback of work classes, evaluated each iteration, with a
+lowest lane that fires when nothing else is pending. Combined with
+self-pacing and self-termination, an agent here decides *when* to next
+act, *what class of work* to take up, and *whether to continue at all*.
+
+**So the strong form of §7d criterion 1 — "nothing surveyed dispatches
+work in the absence of a trigger" — is false, and this is the fourth
+retraction.** Say it plainly in the writeup rather than hoping no
+reviewer runs `/loop`.
+
+### 8c. What survives, stated so it stays true
+
+The documented limits are real and they are all in the same direction —
+this is unprompted dispatch **without durability or a goal structure**:
+
+- **It dies with the session.** "Tasks only fire while Claude Code is
+  running and idle. Closing the terminal or letting the session exit
+  stops them firing." A self-paced loop specifically "isn't restored"
+  on `--resume`.
+- **It is capped at seven days by design.** "Recurring tasks
+  automatically expire 7 days after creation… This bounds how long a
+  forgotten loop can run." The horizon is a deliberate ceiling, and it
+  is two orders of magnitude below this project's.
+- **It is scoped, deliberately.** "Claude does not start new initiatives
+  outside that scope." The ladder chooses among *ways of continuing an
+  existing task*; it does not choose *which* of many standing objectives
+  deserves attention, because there is no structure of standing
+  objectives to choose from.
+- **A human starts it and names the task.** The loop is opened by a
+  person, on one conversation, about one job.
+- **Continuity is the transcript.** What persists between iterations is
+  the conversation plus the working tree — §3's medium again, not a
+  queryable store of goals with falsification conditions.
+
+The precise surviving claim, which is the fourth and narrowest version
+and should be the one that goes in the writeup:
+
+> Self-paced dispatch exists in shipped agent tooling, but only *within*
+> a human-opened session, about a human-named task, over a horizon
+> capped in days, choosing among ways to continue that one task. What is
+> unoccupied is the conjunction: dispatch chosen from a **durable**
+> structure of standing objectives, over an **unbounded** horizon,
+> across a process expected to die and be resubmitted — where the
+> question each cycle is not "how do I continue this task" but "which of
+> my goals is it right to advance now, and is any of them finishable."
+
+That conjunction is what §5's ladder plus the goal DAG plus the
+resubmit loop actually are, and it is defensible in a way the three
+earlier versions were not.
+
+### 8d. A second outside instance of the sensor-silencing pattern
+
+For §6.3's file: the routines documentation carries its own version of
+the warning found in the OpenHands docs.
+
+> A green status in the run list means the session started and exited
+> without an infrastructure error. It does not mean the task in your
+> prompt succeeded. Open the run to read the transcript and confirm what
+> Claude actually did.
+
+That is `#28`'s taxonomy exactly — a task marked done because a cycle
+*ran* — written as a caution by a second vendor, in a second triggered
+ephemeral system. Two independent instances is no longer an anecdote,
+and it is the strongest support the writeup has that the finding
+generalizes past n=1.
+
+---
+
+## 9. Verification debts
 
 1. **Closed 2026-09-10.** The blocked OpenHands sources were supplied
    and read: SDK paper (arXiv 2511.03690v2, MLSys 2026), Automations
@@ -550,17 +676,19 @@ answered in code rather than in documentation.
    therefore settled in general and should stop being asked:** state
    *does* accumulate across scheduled dispatches in shipping products.
    Only the first half is still live.
-3. **Still open — the other platforms, on one question only.** Nothing
-   here licenses a general claim about the industry. Unchecked: Devin,
-   Cursor background agents, GitHub Copilot coding agent, Claude Code's
-   own scheduling/Routines, Lindy, Zapier Agents, Sierra. Ask each only
-   the surviving question: ***does anything dispatch work in the absence
-   of a trigger?*** — i.e. does the system itself choose whether and
-   what to run from its own state, rather than executing a schedule and
-   an input a human wrote. On present evidence the answer is no
-   everywhere, and §5 now carries the entire distinction (§7d), which
-   makes a counterexample the single most valuable thing anyone could
-   find. Look hardest where a product claims "proactive."
+3. **Still open — the remaining platforms, on a sharper question.**
+   Claude Code is done (§8) and it supplied the counterexample, so the
+   question is no longer "does anything dispatch untriggered" — the
+   answer is yes. Ask instead the §8c conjunction: ***does anything
+   choose what to work on from a durable structure of standing
+   objectives, over an unbounded horizon, across process restarts?***
+   A self-paced loop inside one session about one task does not count.
+   Unchecked: Devin, Cursor background agents, GitHub Copilot coding
+   agent, Lindy, Zapier Agents, Sierra. Prioritize the ones that market
+   autonomy rather than automation — on this file's record, that is
+   where the next retraction will come from. `docs.github.com` is
+   egress-blocked and two `github/docs` raw paths 404'd, so Copilot
+   needs either a supplied page or a correct in-repo path.
 4. **Still open — the second-hand numbers in §6.3.** Vendor blog citing
    third parties; get each primary source.
 5. **Not yet read.** *OpenHands in August: A Clearer Way to Run, Review,
@@ -575,7 +703,7 @@ answered in code rather than in documentation.
 
 ---
 
-## 9. The paragraph, for reuse
+## 10. The paragraph, for reuse
 
 > Contemporary agent platforms describe themselves as "always-on," but
 > the term names host availability rather than agent continuity. The
@@ -603,16 +731,32 @@ answered in code rather than in documentation.
 > thread, so successive firings extend one growing conversation — but
 > that is accumulation in the medium whose cost grows with length, and
 > it still begins when a human's schedule says so, with a human's
-> input. The two designs made opposite choices on the same axis
-> with different objectives: the OpenHands authors report considering "a
-> traditional database-backed model" and rejecting it because it "would
-> couple the SDK to a specific storage backend and make offline replay
-> difficult." That tradeoff is the honest frame for this work, and it
-> cuts both ways — an agent that acts only when triggered cannot drift,
-> and the machinery this work is chiefly about, grounding gates, output
+> input. Nor is self-pacing the distinction on its own: Claude Code's
+> `/loop`, run without an interval, lets the agent choose its own delay
+> from what it observed, work an ordered ladder of pending
+> work — unfinished business, then the branch's pull request, then
+> cleanup "when nothing else is pending" — and end the loop itself when
+> the task is done. But that runs inside one human-opened session about
+> one human-named task, over a horizon its own documentation caps at
+> seven days, and it is explicit that the agent "does not start new
+> initiatives outside that scope." What is unoccupied is the
+> conjunction rather than any of its parts: dispatch chosen from a
+> durable structure of standing objectives, over an unbounded horizon,
+> across a process expected to die and be resubmitted, where the
+> question each cycle is not how to continue this task but which
+> standing goal it is right to advance now and whether any of them can
+> be closed. The two substrates were chosen against each other
+> knowingly: the OpenHands authors report considering "a traditional
+> database-backed model" and rejecting it because it "would couple the
+> SDK to a specific storage backend and make offline replay difficult."
+> That tradeoff is the honest frame for this work, and it cuts both
+> ways — an agent that acts only when triggered cannot drift, and the
+> machinery this work is chiefly about, grounding gates, output
 > salience, and self-pacing dampers, is the cost of giving that up.
 
-*(Every quoted phrase above is from a primary source read in full on
+*(Every quoted phrase above is from a primary source read on
 2026-09-10: the Agent Canvas launch post; AI Agent Workflow Automation;
 Automations Overview; SDK Persistence; arXiv 2511.03690v2 §4.2, §4.6,
-§7; OpenHands/OpenHands issue #13275. Re-date on re-check per §8.6.)*
+§7; OpenHands/OpenHands issue #13275; `langgraph_sdk/_async/cron.py`;
+`code.claude.com/docs/en/routines` and `/scheduled-tasks`. Re-date on
+re-check per §9.6.)*
