@@ -26,6 +26,15 @@ from pydantic import BaseModel, model_validator
 
 from db import MiniDatabase, MAX_REACTIVATIONS
 from prompt_loader import PromptLoader
+import goals as goals_mod
+
+# Goal-failure scan (GROUNDING_AUDIT-adjacent; docs/audit/LIVE_DEAD_CENSUS
+# #46). 'on' runs the scan and marks failure_state; 'detect' logs what it
+# would mark without writing; 'off' skips it entirely. A knob rather than a
+# bare call because this is the first thing ever to write goals.failure_state
+# on a live database, and a kill switch that needs no deploy is cheap.
+GOAL_FAILURE_SCAN = os.environ.get(
+    "LEVIATHAN_GOAL_FAILURE_SCAN", "on").strip().lower()
 
 
 class MemoryEntry(BaseModel):
@@ -202,6 +211,22 @@ class ConsolidationEngine:
                 did_work = True
         except Exception as e:
             print(f"⚠️  Unserved-direction surfacing error (non-fatal): "
+                  f"{type(e).__name__}: {e}")
+            traceback.print_exc()
+
+        # Goal-failure scan (LIVE_DEAD_CENSUS #46). Task-level failures have
+        # been captured all along — db.record_failure writes the `failures`
+        # table from five sites — but nothing turned that stream into
+        # goal-level state, so goals.failure_state was NULL for every goal
+        # regardless of how many of its tasks died. goals.py existed to close
+        # that and was never called. Pure-SQL detection, no LLM calls; sits
+        # with the other detectors and before the LLM section for the same
+        # reason they do.
+        try:
+            if self._scan_goal_failures() > 0:
+                did_work = True
+        except Exception as e:
+            print(f"⚠️  Goal-failure scan error (non-fatal): "
                   f"{type(e).__name__}: {e}")
             traceback.print_exc()
 
@@ -701,6 +726,50 @@ class ConsolidationEngine:
             surfaced += 1
             print(f"🧭 Surfaced unserved direction {gid} → {delib_id}")
         return surfaced
+
+    def _scan_goal_failures(self) -> int:
+        """Derive goal-level failure state from the tasks below each goal.
+
+        Thin wrapper over goals.detect_goal_failures (a PURE READ) plus
+        goals.mark_goal_failed for each hit. Returns the number of goals
+        newly marked — 0 in 'detect' mode, which logs without writing.
+
+        Why marking and not detection alone: detect_goal_failures selects
+        goals WHERE failure_state IS NULL OR = 'recovering', so a detect-only
+        wiring re-reports the identical set every pass, forever, and never
+        accumulates anything. Detect-then-mark is the module's design.
+
+        Marking is safe on a live database: failure_state has no reader that
+        changes behaviour — the column was migrated ahead of the code that
+        would write it (db.py:862-865) and has been NULL for every goal since.
+        Worst case is a wrong advisory value on a column nothing acts on, and
+        db.reset_goal_failure (db.py:2130) exists to undo it — this lane has
+        its reversal verb already, unlike the ones ENGINEERING_PRACTICE §9
+        was written about.
+        """
+        if GOAL_FAILURE_SCAN == "off":
+            return 0
+        detected = goals_mod.detect_goal_failures(self.db)
+        if not detected:
+            return 0
+
+        if GOAL_FAILURE_SCAN == "detect":
+            for goal_id, reason in detected:
+                print(f"🩺 [GOAL_FAILURE:detect] would mark {goal_id}: {reason}")
+            return 0
+
+        marked = 0
+        for goal_id, reason in detected:
+            try:
+                goals_mod.mark_goal_failed(self.db, goal_id, reason)
+                marked += 1
+                print(f"🩺 [GOAL_FAILURE] {goal_id} → failed ({reason})")
+            except Exception as e:
+                # mark_goal_failed already follows the never-raises pattern;
+                # this is belt-and-braces so one bad goal cannot cost the rest.
+                print(f"⚠️  [GOAL_FAILURE] could not mark {goal_id}: "
+                      f"{type(e).__name__}: {e}")
+        return marked
 
     def _build_scratchpad_distillation_prompt(
         self, goal_id: str, description: str, content: str

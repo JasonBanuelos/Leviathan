@@ -336,6 +336,34 @@ def format_project_state(tasks: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def worker_action_outcome(action: str) -> tuple[str, str]:
+    """Map a worker's terminal action to (task status, failure_kind).
+
+    WorkerAction allows 'finish' and 'stuck' (agents.py:841). Both used to
+    land in the same else-branch here, so every stuck worker was written as
+    'failed' with failure_kind='worker_no_finish' — and tasks.status 'stuck'
+    had no writer anywhere in the tree, which is why that state could never
+    occur despite being in db.py's CHECK, rendered with its own icon, and
+    read by run_cognitive.py:1164 (docs/audit/STATE_TRANSITION_AUDIT §5b,
+    proposal #45).
+
+    A worker that declares itself stuck is telling us something a worker
+    that merely ran out of steps is not, and the distinction was being
+    discarded at the point it arrived.
+
+    Kept module-level and pure so it can be tested without a worker runner;
+    see test_worker_stuck_status.py. Note that 'stuck' counts as a failed
+    task for goals.detect_goal_failures rule (a) — the two must agree or
+    marking a task stuck would quietly remove it from goal-failure
+    detection.
+    """
+    if action == "finish":
+        return "done", ""
+    if action == "stuck":
+        return "stuck", "worker_stuck"
+    return "failed", "worker_no_finish"
+
+
 def _execute_existing_task(task, db, matrix, loader, worker_runner, reviewer_runner):
     """
     Execute an existing leaf task directly (P2 priority path).
@@ -398,21 +426,28 @@ def _execute_existing_task(task, db, matrix, loader, worker_runner, reviewer_run
 
     # Update task status based on worker result
     try:
-        if worker_output.action == "finish":
-            db.update_task_status(task_id, "done")
-        else:
-            db.update_task_status(task_id, "failed")
+        _status, _kind = worker_action_outcome(worker_output.action)
+        db.update_task_status(task_id, _status)
+        if _status != "done":
             try:
                 _traj_len = len(worker_trajectory) if isinstance(worker_trajectory, list) else "unknown"
+                # The note only guesses at step-limit exhaustion for a worker
+                # that simply stopped. A worker that said 'stuck' told us why
+                # itself, and overwriting that with a guess was the old
+                # behaviour's second cost.
+                _note = (
+                    f"\n[worker declared itself stuck; trajectory steps: {_traj_len}]"
+                    if _status == "stuck" else
+                    f"\n[worker did not finish — likely step-limit exhaustion; trajectory steps: {_traj_len}]"
+                )
                 db.record_failure(
                     task_id=task_id,
                     goal_id=task.get("goal_id"),
-                    failure_kind='worker_no_finish',
+                    failure_kind=_kind,
                     task_goal=task.get("goal", ""),
                     worker_prompt_excerpt=worker_user_content,
                     verdict_excerpt=(
-                        (getattr(worker_output, 'deliverables', '') or '')
-                        + f"\n[worker did not finish — likely step-limit exhaustion; trajectory steps: {_traj_len}]"
+                        (getattr(worker_output, 'deliverables', '') or '') + _note
                     ),
                 )
             except Exception as capture_err:

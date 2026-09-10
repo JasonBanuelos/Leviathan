@@ -149,7 +149,7 @@ are added in the same commit as this document.
 | module | disposition |
 |---|---|
 | `task_manager.py` | **Superseded.** Its `_capture_failure` is FAILURE_MEMORY Part 1's original scratchpad shape; `db.record_failure` → `failures` is the later design that won and is live. Delete rather than wire, once its two stragglers are re-homed: `mark_task_stuck` (the only writer of `stuck`, see #45) and `resolve_tasks` (live counterpart: `handler._resolve_tasks`). Revises #44, which was written assuming it was merely unwired. |
-| `goals.py` | **The real gap — wire it.** Complete, tested, and the only thing that would turn the live `failures` stream into goal-level state. See #46. |
+| `goals.py` | **WIRED 2026-09-10** — `ConsolidationEngine._scan_goal_failures`, knob `LEVIATHAN_GOAL_FAILURE_SCAN` (on/detect/off), tests in `test_goal_failure_scan.py`. The census now classifies it `LIVE`, which is the check that it actually landed. #46 closed. |
 | `staged_agents.py`, `staged_consolidation.py`, `staged_run_cognitive.py` | **Dead on purpose.** The re-porting reference for the Section A regressions (`STAGE_1_FAILURE_AUDIT`). Keep; annotate. |
 | `handler_patch.py` | **Superseded.** A two-line patch fragment; the only writer of task `paused`. Delete once #45 decides that status's fate. |
 | `patch_promotion.py` | **Spent.** A one-off patch script against `promotion.py`. |
@@ -184,7 +184,14 @@ gets read.
 
 *Continuing the numbering `STATE_TRANSITION_AUDIT` proposed through #45.*
 
-**#46 · `goals.py` is complete, tested, and never called.** Gen-2 goal
+**#46 · `goals.py` is complete, tested, and never called.** *(SHIPPED
+2026-09-10. Wired into the consolidation pass as `_scan_goal_failures`,
+behind `LEVIATHAN_GOAL_FAILURE_SCAN` (on/detect/off); `test_goal_failure_scan.py`
+covers all three modes plus idempotency. `tasks.status 'stuck'` gained its
+first writer in the same change — `run_cognitive.worker_action_outcome` —
+and rule (a)'s terminal set was widened to match, so the new status could
+not shrink detection. That half closes #45's first branch;
+`awaiting_human` and `paused` still have no writer.)* Gen-2 goal
 failure detection — `detect_goal_failures`, `mark_goal_failed`,
 `record_recovery_attempt` — imported only by
 `test_goal_failure_detection.py`. Its database half is unreferenced too:

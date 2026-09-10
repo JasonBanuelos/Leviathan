@@ -1,29 +1,27 @@
 # ==============================================================
-# UNWIRED as of 2026-09-10. Imported only by test_goal_failure_detection.py.
+# WIRED 2026-09-10. Called from ConsolidationEngine._scan_goal_failures,
+# which runs every consolidation pass alongside the other pure-SQL
+# detectors. Before that this module was complete, tested, and imported
+# by nothing but its own test -- so goals.failure_state was NULL for
+# every goal in the live database no matter how many of its tasks died,
+# even though task-level capture had been working all along
+# (db.record_failure -> the `failures` table, five sites).
 #
-# Verified by docs/audit/LIVE_DEAD_CENSUS.md (rerun: python3
-# live_dead_census.py). This module is complete and tested, and no
-# production code path calls any of its three functions. Its database
-# half is unreferenced too: db.increment_goal_failure_count (db.py:2094)
-# and db.get_goal_failure_stats have no callers outside this file and
-# its test, and the four goals columns they maintain (failure_state,
-# last_failure_reason, recovery_attempt_count, last_recovery_at,
-# migrated at db.py:862-865) are therefore never populated in the live
-# database.
+# Two things to keep in step if you edit either:
 #
-# The migration comment for those columns says the failure_state value
-# vocabulary "will be defined by the recovery code that writes it".
-# That code is this module, and nothing calls it.
+#  * Rule (a)'s terminal-status set below must match what actually gets
+#    written to tasks.status. 'stuck' was added on the same day
+#    run_cognitive.worker_action_outcome started writing it; a new
+#    failure-ish status that is not listed there silently shrinks
+#    detection rather than breaking anything.
+#  * detect_goal_failures selects goals WHERE failure_state IS NULL OR
+#    = 'recovering', so marking is what makes the scan idempotent. A
+#    detect-only wiring re-reports the same goals every pass forever.
 #
-# This is the one real gap in the failure layer, not one of several.
-# Task-level capture works: db.record_failure (db.py:1140) writes the
-# `failures` table automatically from five sites. Nothing aggregates
-# that stream into goal-level state, which is exactly this module's
-# job -- so every goal in the live database has failure_state NULL no
-# matter how many of its tasks failed.
-#
-# Fate is OPEN_ITEMS proposal #46: wire detect_goal_failures into the
-# consolidation pass or the idle ladder.
+# Kill switch: LEVIATHAN_GOAL_FAILURE_SCAN = on | detect | off
+# (consolidation.py). 'detect' logs what it would mark without writing.
+# Reversal verb: db.reset_goal_failure (db.py:2130).
+# History: docs/audit/LIVE_DEAD_CENSUS.md #46.
 # ==============================================================
 """Gen-2 goal failure detection.
 
@@ -49,7 +47,7 @@ def detect_goal_failures(db: dbmod.MiniDatabase) -> list[tuple[str, str]]:
     entry (the first matching reason):
 
     (a) 'all_tasks_failed' -- goal has >=1 task and ALL its tasks have
-        status IN ('failed', 'failed_resolved').
+        status IN ('failed', 'failed_resolved', 'stuck').
     (b) 'stuck_threshold_exceeded' -- the goal's project ROOT task
         (parent_id IS NULL) has stuck_iterations >= 4.
     (c) 'done_gate_refusals_exceeded' -- goals.done_refusal_count >=
@@ -70,7 +68,13 @@ def detect_goal_failures(db: dbmod.MiniDatabase) -> list[tuple[str, str]]:
             row["goal_id"]
             for row in conn.execute(
                 "SELECT goal_id, COUNT(*) AS total, "
-                "SUM(CASE WHEN status IN ('failed', 'failed_resolved') "
+                # 'stuck' joined this set on 2026-09-10, when
+                # worker_action_outcome (run_cognitive.py) started writing it
+                # for a worker that declares itself stuck. Those tasks were
+                # previously written 'failed' and counted here; leaving
+                # 'stuck' out would have silently shrunk goal-failure
+                # detection the moment the new status started being written.
+                "SUM(CASE WHEN status IN ('failed', 'failed_resolved', 'stuck') "
                 "THEN 1 ELSE 0 END) AS failed "
                 "FROM tasks WHERE goal_id IS NOT NULL "
                 "GROUP BY goal_id "

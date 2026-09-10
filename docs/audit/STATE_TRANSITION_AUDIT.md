@@ -263,7 +263,15 @@ lifecycle management. Adjacent to
 did not cover this module.
 
 **#45 · Three task statuses are declared, rendered, ranked, and read — and
-cannot be written.** `stuck`, `awaiting_human` and `paused` are in the
+cannot be written.** *(PARTIALLY SHIPPED 2026-09-10: `stuck` now has a
+writer. `run_cognitive.worker_action_outcome` maps a worker's `action='stuck'`
+to the `stuck` status and a `worker_stuck` failure_kind, instead of folding it
+into `failed` with a step-limit guess. `goals.detect_goal_failures` rule (a)
+was widened to count `stuck` in the same change — otherwise the new status
+would have quietly removed those tasks from goal-failure detection.
+`test_worker_stuck_status.py` covers both halves. `awaiting_human` and
+`paused` remain unwritable, and `run_cognitive.py:910`/`:1020` remain dead
+branches.)* `stuck`, `awaiting_human` and `paused` are in the
 `CHECK` at `db.py:467` and have live consumers, including two branches that
 can never fire: `run_cognitive.py:910` (reset `awaiting_human` when Jason
 messages) and `:1020` (route an `awaiting_human` root to a deliberation
