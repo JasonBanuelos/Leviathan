@@ -286,6 +286,26 @@ its exit verb should be gated no more tightly — ideally less. `pause_goal`
 sits behind the structural claim; `resume_goal` is ungated. That ordering
 is what `afabb91` bought, and it is the ordering to preserve.
 
+**The class is not ours, and not a disease of long-running systems.**
+`writeup/RELATED_SYSTEMS.md` §6.3 and §8d found two vendors documenting it
+in their own troubleshooting pages. OpenHands, on event automations:
+*"automations will appear to work (manual triggers succeed) but GitHub
+events will silently never arrive."* Claude Code, on routines: *"A green
+status in the run list means the session started and exited without an
+infrastructure error. It does not mean the task in your prompt
+succeeded."* Both are triggered, ephemeral systems with none of the
+continuity or accumulation this project otherwise blames for the failure
+— which is what disciplines the claim. In the survey's own words:
+sensor-silencing is "not a disease of *long-running* agents specifically,
+it is a disease of *systems whose only evidence of working is that
+nothing complained.*"
+
+That is clause 3 stated from the outside, and the reason it is a clause
+and not a nicety. A transition whose only evidence is that nothing
+complained has the same standing as `#36`'s record that was written and
+deleted in one transaction: none. (cf. §8, of which this is the
+state-machine case, and §6 on the symmetry.)
+
 ## 10. A stated number is a hypothesis, not a constraint (added 2026-09-10)
 
 The entire 1a.5 accommodation package — step budgets, walltime buffers,

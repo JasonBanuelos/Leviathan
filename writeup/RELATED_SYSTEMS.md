@@ -696,6 +696,16 @@ ephemeral system. Two independent instances is no longer an anecdote,
 and it is the strongest support the writeup has that the finding
 generalizes past n=1.
 
+*Added 2026-09-10, after this survey closed — a pointer out, no claim
+above changed.* The internal rule this evidence and §6.3's now support is
+`ENGINEERING_PRACTICE.md` §9 ("every state needs an exit, a record, and
+one door"), specifically its clause 3 on observability; §6.3's framing —
+a disease of systems whose only evidence of working is that nothing
+complained — is quoted there as the disciplined statement of the class.
+`docs/audit/STATE_TRANSITION_AUDIT.md` is the first application to this
+codebase, and `docs/audit/PROMOTION_LEDGER_FINDINGS.md` #34/#36 are the
+two internal instances that generalized it.
+
 ---
 
 ## 9. Verification debts
