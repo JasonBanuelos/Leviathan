@@ -223,3 +223,95 @@ not presence in the file.
 The operational specifics — which files, which commands, which traps — live
 in `CLAUDE.md`, which loads automatically. This section is the reasoning
 behind them.
+
+## 9. Every state needs an exit, a record, and one door (added 2026-09-10)
+
+`resume_goal` took three commits to land, and the shape of those three is
+the lesson:
+
+- `e7ee457` — the verb did not exist. "The brainstormer had four tools that
+  could stop work — `pause_goal`, `mark_goal_done`, `retire_task`,
+  `update_goal_priority` — and none that could start it again." The live DB
+  held 25 paused goals and 0 active; the system idled for an hour beside a
+  backlog it was structurally forbidden to reopen.
+- `afabb91` — the verb existed but was unreachable. It was registered inside
+  the structural-claim gate, which only opens for cycles dispatched off a
+  drift flag raised on an *active destination*. With zero active
+  destinations, no such flag can exist. "The escape hatch was locked inside
+  the room it was built to open."
+- `a9a2d6d` — the verb was reachable but no cycle ran. The idle branch fell
+  through to `time.sleep()` without firing a brainstormer cycle at all.
+  "Given a blank slate and full authority it deadlocked, and the deadlock
+  looked exactly like healthy idle."
+
+`docs/audit/PROMOTION_LEDGER_FINDINGS.md` found the same class from two
+other directions: a record terminalized and garbage-collected in one atomic
+write, so the state "never existed in any persisted ledger state a human
+could read" (#36); and promotion driven by the presence of a file in
+`.staged/` while the ledger that is supposed to govern promotion is never
+consulted (#34).
+
+Three shapes, one defect: **the state machine is not the thing that
+actually governs state.**
+
+### The practice
+
+Introducing a status value, or a verb that sets one, means writing down
+before the code:
+
+1. **Every transition in and out**, with the verb for each. A state with
+   entries and no exit is a ratchet; name it or close it.
+2. **Reachability from the state the verb repairs.** Registration is not
+   availability (§8). The test is not "is the tool in the dict" but "can a
+   cycle that reaches this tool be dispatched *while the system is in the
+   state the tool exists to fix*."
+3. **Observability after the fact.** A transition that leaves no readable
+   trace did not happen, as far as anyone can tell. Terminal states are the
+   dangerous case: check that the record survives its own terminalization.
+4. **One door.** If a state can be changed by a path that bypasses the
+   verbs — a shell script, a direct UPDATE, a file-presence sweep — then
+   the verbs are decoration.
+
+**A deliberate one-way transition is fine, and must say so where it is
+made.** This is §5 at the state machine. Two of them passed the audit
+because they are annotated in place: `conclude_deliberation` carries "one
+terminal state by design (spec §3)" in its docstring, and `resume_goal`
+refuses a `done` goal with a reason and an alternative — "Reopening a
+closed goal is a different decision — create a new goal or raise it with
+Jason." An unannotated terminal state is indistinguishable from an
+oversight, and will eventually be read as one.
+
+**Reachability asymmetry runs one way.** Where an entry verb is gated,
+its exit verb should be gated no more tightly — ideally less. `pause_goal`
+sits behind the structural claim; `resume_goal` is ungated. That ordering
+is what `afabb91` bought, and it is the ordering to preserve.
+
+## 10. A stated number is a hypothesis, not a constraint (added 2026-09-10)
+
+The entire 1a.5 accommodation package — step budgets, walltime buffers,
+watchdog timeouts, and a `max_steps` cut from 30 to 12 — rested on the
+premise that K2.6 internal deliberation ran 5–15 minutes per call.
+Measured across 1,266 calls: **2.0 s median, 5.7 s mean, 66.4 s worst**
+(`STAGE_1_FAILURE_AUDIT.md` §H.1). Off by roughly two orders of magnitude,
+and it was the root of most findings in that section.
+
+The instrumentation that falsified it shipped *inside the same package*
+(1a.5 item 4). The measurement was not omitted. It was mis-ordered: the
+accommodation was built first and measured after, so a number that could
+have been checked in one run instead became a design constraint carried
+through a config change, a prompt rewrite, and a watchdog timeout. The
+`max_steps` history — 30 → 12 → 30 → 40, now recorded as a comment at
+`prompts/brainstormer.yaml:21` — is the cost, paid in full.
+
+### The practice
+
+**A numeric premise stated in a task — latency, rate, size, frequency —
+gets measured before anything is sized against it, not after.** Where the
+measurement is expensive enough that this would block, ship the
+accommodation *behind the number* rather than around it: a knob with the
+assumption as its default and a note naming the assumption, so falsifying
+it later is a config change and not an archaeology project.
+
+The premise is the input this project cannot check from the inside. Code
+can be read; the outside world has to be measured. §9 is the audit for what
+the machine forgets to ask; this is the audit for what we both assume.

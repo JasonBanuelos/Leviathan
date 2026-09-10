@@ -600,3 +600,25 @@ touched.
 
 The memory-DB entry recommended by the brief's §6.3 was **not** written — it
 requires stopping the pipeline (§6.1) and Jason's go-ahead.
+
+---
+
+## Addendum 2026-09-10 — the defect class, generalized
+
+*Appended after the fact; everything above is unchanged and its provenance
+block still describes how it was produced.*
+
+Findings **#34** (the watchdog promotes on file presence and never consults
+the ledger) and **#36** (a record terminalized and garbage-collected in one
+atomic write) turn out to be two of three shapes of a single defect, the
+third being the `resume_goal` ratchet found independently on the goal
+lifecycle. Stated generally: **the state machine is not the thing that
+actually governs state** — because a state has no exit, because the exit is
+unreachable from the state it repairs, because the transition leaves no
+readable record, or because another path changes the state without going
+through it.
+
+- The rule derived from all three: `ENGINEERING_PRACTICE.md` §9.
+- The companion audit applying it to every lifecycle state field:
+  `docs/audit/STATE_TRANSITION_AUDIT.md`, which proposes OPEN_ITEMS #41-#42,
+  continuing this document's numbering.
