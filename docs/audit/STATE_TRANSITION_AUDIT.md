@@ -10,10 +10,12 @@ in the self-modification ledger; the shared rule this pair produced is
 
 **One-line answer.** Of six lifecycle state fields, two terminal states are
 deliberate and annotated in place (goals `done`, deliberations `concluded`),
-one is a genuine unannotated ratchet already flagged from another angle
-(`memory_entries` `superseded`/`decayed`, = `GROUNDING_AUDIT` F5), one write
-path reports success on a no-op (`pin_memory`), and two lanes
-(`tasks.status`, `goals.decomposition_status`) were not covered.
+one is a genuine unannotated ratchet (`memory_entries`
+`superseded`/`decayed` — the way *in* is gated, the way *out* does not
+exist), one write path reports success on a no-op (`pin_memory`), and two
+lanes (`tasks.status`, `goals.decomposition_status`) were not covered. A
+fourth finding arrived by accident: `GROUNDING_AUDIT` F5 is fixed in code and
+still marked open in the document.
 
 ---
 
@@ -102,11 +104,23 @@ says this is deliberate. The brainstormer has `recall`, `forget`, `pin`,
 `unpin` and `summarize_and_replace` (`run_cognitive.py:1700-1704`) — none
 restores a superseded entry.
 
-This is the same defect `GROUNDING_AUDIT` **F5** reports from the grounding
-side — *"Memory supersession is an unchecked true-memory silencer"*, P1,
-carrying no FIXED marker. This audit adds the transition-table half: there is
-not merely no *check* on supersession, there is no *reversal* either, so a
-wrong supersession is unrecoverable through any actuator the system has.
+`GROUNDING_AUDIT` **F5** covers the way *in* — *"Memory supersession is an
+unchecked true-memory silencer"*, P1. **Correction (2026-09-10): F5's
+prescribed fix has shipped and the audit document is stale.** F5 asks for
+"similarity(old, new) above a threshold, else the new entry is stored WITHOUT
+silencing the old"; `db.py:4240-4256` implements exactly that — Jaccard over
+3+ character words, threshold 0.3, plus refusal when the target is missing or
+not active, emitting `[SUPERSEDE_REFUSED]` and storing the new entry without
+silencing anything. F5 simply never got the **FIXED** marker its siblings F1,
+F3, F6 and F9 carry. Found by a test written for #42, which superseded two
+unrelated strings and was refused.
+
+What this audit adds is the way *out*, and F5 anticipated it in one clause:
+"the superseded row survives (reversible)". That is true of the row and not
+of the system. No verb restores a superseded entry, so recovery requires a
+human with direct database access. Reversible-in-principle and
+reversible-by-the-system are different properties, and only the first
+holds.
 
 ## 5. `pin_memory` reports success on a no-op
 
@@ -139,13 +153,14 @@ reports the operation, not the artifact.
 Not written to `OPEN_ITEMS.md` — proposed for Jason to place.*
 
 **#41 · Memory supersession is a one-way door with no annotation.**
-`create_memory_entry` (`db.py:4272-4274`) sets `status = 'superseded'` on the
-entry it replaces; no verb anywhere restores one, and no comment says the
-one-way-ness is intended. Either close the ratchet (a `restore_memory`
-mirroring `resume_goal` — reason-required, chronicled) or annotate the write
-site with the decision and its rationale, per §9. Related: `GROUNDING_AUDIT`
-F5, which flags the same transition as ungated on the way *in*; the two fixes
-are complementary, not alternatives.
+`create_memory_entry` sets `status = 'superseded'` on the entry it replaces;
+no verb anywhere restores one, and no comment says the one-way-ness is
+intended. The way *in* is now gated (`db.py:4240-4256`, F5's fix); the way
+out does not exist. Either close the ratchet — a `restore_memory` mirroring
+`resume_goal`, reason-required and chronicled — or annotate the write site
+with the decision and its rationale, per §9. Note that the overlap gate
+lowers the urgency without removing it: a supersession that clears the 0.3
+threshold and is still wrong has no path back.
 
 **#42 · `pin_memory` returns `True` regardless of rowcount.**
 `db.py:4349-4363` guards the UPDATE on `status = 'active'` but ignores
@@ -153,6 +168,14 @@ are complementary, not alternatives.
 even when nothing matched. Return `cursor.rowcount > 0` per the convention
 at `:1426`, `:2658`, `:3351`, `:3952`, `:3971`, and let the tool surface the
 failure. Add a test pinning a superseded entry.
+
+**#43 · `GROUNDING_AUDIT` F5 is fixed in code and unmarked in the document.**
+The overlap gate F5 specifies is live at `db.py:4240-4256`; F5 still reads as
+an open P1 finding because it never received the **FIXED** marker used by F1,
+F3, F6 and F9. A reader triaging that file today would rank a closed finding
+as open. Mark it, with the commit and date. Worth a sweep of the other open
+F-numbers in the same file for the same staleness — this one was found by
+accident.
 
 ## 7. What this audit did not establish
 
@@ -186,7 +209,16 @@ Produced 2026-09-10 from the repository checkout at `d77429d` on branch
 sampled; no fix was applied. Every line and file reference above was checked
 against the file at that commit.
 
-Two claims made earlier in the originating conversation were **wrong and are
+**Amended 2026-09-10** after `#42` was fixed: §4's claim that supersession is
+unchecked on the way in was wrong — `GROUNDING_AUDIT` F5's fix is live at
+`db.py:4240-4256` and only its document marker is missing. The error was
+mine, not the file's: F5's status marker was read as the state of the code.
+That is `ENGINEERING_PRACTICE` §8 committed inside an audit whose subject is
+§8, which is worth recording rather than quietly patching. Found by
+`test_pin_memory_rowcount.py`, which superseded two unrelated strings and was
+refused.
+
+Two further claims made in the originating conversation were **wrong and are
 corrected here**: that concluded deliberations were an open ratchet needing a
 hand-written seeder script (they are terminal by spec, and the seeder writes
 a new deliberation), and that `pin_memory` restored superseded entries (the

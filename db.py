@@ -4347,20 +4347,32 @@ class MiniDatabase:
             return [dict(row) for row in cursor.fetchall()]
 
     def pin_memory(self, mem_id: str) -> bool:
-        """Pin a memory entry. Returns False if pin budget exceeded (max 8)."""
+        """Pin a memory entry. Returns False without pinning when the pin
+        budget is full (max 8), and — since the audit proposal #42 in
+        docs/STATE_TRANSITION_AUDIT — when mem_id names no row, or a row
+        whose status is not 'active'. The UPDATE below has always been
+        guarded on status, so pinning a superseded or decayed entry was
+        already a no-op; what changed is that it now says so instead of
+        returning True. Do not "simplify" this back to a bare return: the
+        rowcount IS the outcome, and every sibling mutator in this file
+        reports it the same way (:1426, :2658, :3351, :3952, :3971)."""
         current_pins = self.get_pinned_memories()
         if len(current_pins) >= 8:
             print(f"⚠️  Pin budget exceeded (max 8). Unpin something first.")
             return False
 
         with self._get_connection() as conn:
-            conn.execute(
+            cursor = conn.execute(
                 "UPDATE memory_entries SET pinned = 1 WHERE id = ? AND status = 'active'",
                 (mem_id,)
             )
             conn.commit()
-        print(f"[DB] Pinned memory {mem_id}")
-        return True
+            pinned = cursor.rowcount > 0
+        if pinned:
+            print(f"[DB] Pinned memory {mem_id}")
+        else:
+            print(f"⚠️  [DB] Pin no-op: {mem_id} is absent or not active.")
+        return pinned
 
     def unpin_memory(self, mem_id: str):
         """Unpin a memory entry."""

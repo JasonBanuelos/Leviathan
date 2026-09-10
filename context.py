@@ -1461,6 +1461,16 @@ class ContextTools:
             return json.dumps({"error": f"Memory {memory_id} not found."})
         if entry.get("pinned"):
             return json.dumps({"error": f"Memory {memory_id} is already pinned."})
+        # A superseded/decayed entry is unpinnable: pin_memory's UPDATE is
+        # guarded on status='active'. Checked here rather than inferred from
+        # a False return, so the budget error below stays truthful — with
+        # this guard and the not-found guard above, False means budget.
+        if entry.get("status") != "active":
+            return json.dumps({
+                "error": f"Memory {memory_id} is {entry.get('status')}, not "
+                         f"active — superseded and decayed entries cannot be "
+                         f"pinned. Recall it by content instead.",
+            })
 
         success = self.db.pin_memory(memory_id)
         if not success:
