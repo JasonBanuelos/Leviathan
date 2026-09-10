@@ -170,11 +170,31 @@ are worth more than the original finding:
   working is that nothing complained, not of long-running agents
   specifically.
 
-**Debts remaining:** no platform other than OpenHands has been checked
-(Devin, Cursor background agents, Copilot coding agent, Routines,
-LangGraph durable checkpoints); the third-party numbers their blog
-cites second-hand (Copilot +26%, the 16-developer slowdown trial,
-OWASP, Columbia) need primary sources before use.
+**LangGraph checked the same day, from its source (§7).** Its
+checkpointers are thread-scoped crash/pause recovery — durable
+execution, not accumulation. But `BaseStore`'s own docstring reads
+"Stores enable persistence and memory that can be shared across
+threads, scoped to user IDs, assistant IDs, or other arbitrary
+namespaces," with `search` over structured filters *and* natural
+language. **So a second claim retracts: a queryable store spanning
+sessions is not novel** — the most widely used agent framework ships
+one as a primitive. What survives is narrower and should be stated that
+way: a store is memory a triggered run may consult, not an entity that
+decides to; and namespaced entries hold what was learned, where the
+goal DAG holds what the system is *for*, with falsifiable
+`done_condition`s and gates that refuse. Note the pattern — twice now
+the strong substrate claim met a primary source and lost, and twice
+what survived was more specific. Expect a third.
+
+**Debts remaining:** one platform question that decides how much §7
+matters — does a LangGraph Platform cron firing reuse a `thread_id`
+across firings, or open a fresh thread? (`docs.langchain.com` is
+egress-blocked; unresolvable from the repo. Do not characterize
+LangGraph Platform in any document until it is answered.) Still
+unchecked entirely: Devin, Cursor background agents, Copilot coding
+agent, Routines. And the third-party numbers the OpenHands blog cites
+second-hand (Copilot +26%, the 16-developer slowdown trial, OWASP,
+Columbia) need primary sources before use.
 
 ### 29 · Land the first governed self-modification — the semester's north star
 *Opened 2026-08-13.* The promote-and-confirm machinery exists

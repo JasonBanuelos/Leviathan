@@ -21,7 +21,8 @@ Canvas launch, June 2026; AI Agent Workflow Automation, June 2026).
 is safe to cite.** Two classes remain unverified and are marked where
 they appear: (1) third-party numbers the OpenHands blog itself cites
 second-hand (Copilot/Columbia/OWASP — §6.3); (2) every platform other
-than OpenHands (§7.2). One correction is recorded in §3 — the first
+than OpenHands (§8.2), with LangGraph partially checked in §7. One
+correction is recorded in §3 and a second in §7b — the first
 pass hedged where the answer is now known, and it went against the
 hedge.
 
@@ -36,7 +37,7 @@ Two uses, one defensive and one analytical.
 Xu et al.?" Nobody's first reaction to A1 (the time/persistence axis)
 will be a paper. It will be *"isn't this what OpenHands / Devin /
 background agents already do?"* — and that answer has to be one sourced
-paragraph, not an improvisation. §8 holds the paragraph.
+paragraph, not an improvisation. §9 holds the paragraph.
 
 **2. A check on whether the territory is actually unoccupied.**
 §2c found that "multi-agent as context-scaling" is a four-year lineage
@@ -385,7 +386,91 @@ of *systems whose only evidence of working is that nothing complained.*
 
 ---
 
-## 7. Verification debts
+## 7. LangGraph — the nearest occupant so far (partial check, 2026-09-10)
+
+⚠️ **Partial.** `docs.langchain.com` is egress-blocked, so nothing below
+comes from LangGraph's prose documentation. It comes from the repository
+itself — `libs/checkpoint/README.md` and the `BaseStore` source
+docstrings in `libs/checkpoint/langgraph/store/base/__init__.py` — which
+for these questions is better evidence anyway. The platform question in
+§7c is **unresolved** and is the one that decides how much this section
+matters.
+
+Checked because the SDK paper's related-work section credits
+LangGraph with "durable checkpoints for long-running reasoning
+workflows," making it the likeliest occupant of the territory this file
+was opened to survey.
+
+### 7a. Two different mechanisms, and only one is what it sounds like
+
+**Checkpointers** are the "durable checkpoints" of that phrase. They
+snapshot graph state at each superstep, scoped to a `thread_id`; an
+optional `checkpoint_id` resumes execution from an earlier point *within
+that thread's history*; pending writes from nodes that completed before
+a mid-superstep failure are retained so resumption does not re-execute
+them. This is durable execution — crash and pause recovery inside one
+conversation — and it is functionally what OpenHands' event-log replay
+provides, differently built. It is not accumulation across dispatches.
+
+**The Store is the interesting one**, and it is a different thing
+entirely. From its own docstring: *"Stores enable persistence and memory
+that can be shared across threads, scoped to user IDs, assistant IDs, or
+other arbitrary namespaces."* Hierarchical namespaces as string tuples,
+`put` / `get` / `search` / `list_namespaces`, structured filtering
+**and** natural-language semantic search over indexed fields, TTL,
+sync and async, batched.
+
+### 7b. The claim this costs, stated plainly
+
+That is a queryable store spanning sessions, shipped as a library
+primitive, in the most widely used agent framework there is. **Any claim
+that no deployed agent system has persistent cross-session memory a
+later run can query is false and must not appear in the writeup.**
+
+This is the second retreat in this file — §3 gave up "they have no
+durable store," and §7 gives up "nobody queries one across sessions."
+The pattern is worth naming rather than absorbing quietly: each time the
+strong version of the substrate claim met a primary source it lost, and
+each time what survived was more specific and more defensible. Expect
+the same again. The residue after this round:
+
+- **A store is not an entity.** Nothing in LangGraph dispatches without
+  an invocation; the Store is memory a triggered run may consult, not a
+  thing that decides to consult it. The §5 inversion is untouched.
+- **Memories versus objectives.** Namespaced key-value entries with
+  semantic search hold *what was learned*. The goal DAG holds *what the
+  system is for* — typed kinds, `contributes_to` / `requires` edges,
+  falsifiable `done_condition`s, and gates that mechanically refuse a
+  close. Retrieval over remembered text and a structure that can rule a
+  claim out are not the same instrument, and A1's argument depends on
+  the second.
+- **Semantic search is the thing §2d is about.** Natural-language query
+  over an embedded index is model-mediated retrieval; it reintroduces
+  the fidelity term a `WHERE goal_id = ?` does not pay. Their store
+  supports structured filtering too, so this is a difference in
+  emphasis, not in kind — say it that carefully.
+
+### 7c. The unresolved question that decides this section
+
+LangGraph Platform supports scheduled/cron runs. **Does a cron firing
+reuse a `thread_id` across firings — accumulating checkpoints into one
+growing thread — or does each firing open a fresh thread?**
+
+If it reuses, LangGraph Platform is a genuine partial occupant of "state
+accumulates across dispatches," and the writeup must engage it directly
+rather than at arm's length; the distinction would then rest entirely on
+unprompted dispatch (§5) and on DAG-versus-store (§7b), not on
+persistence at all. If it does not, LangGraph Platform is OpenHands'
+shape with a better store.
+
+Unresolvable from the repository — it is platform behavior. Needs
+`docs.langchain.com/langgraph-platform/` on cron jobs / scheduled runs
+and on assistants-and-threads. **Do not characterize LangGraph Platform
+in any document until this is answered.**
+
+---
+
+## 8. Verification debts
 
 1. **Closed 2026-09-10.** The blocked OpenHands sources were supplied
    and read: SDK paper (arXiv 2511.03690v2, MLSys 2026), Automations
@@ -398,10 +483,8 @@ of *systems whose only evidence of working is that nothing complained.*
    GitHub Copilot coding agent, Claude Code's own scheduling/Routines,
    Lindy, Zapier Agents, Sierra. The question to ask each: *does
    anything dispatch work in the absence of a trigger, and does state
-   accumulate across dispatches?* LangGraph deserves a look too — the
-   SDK paper credits it with "durable checkpoints for long-running
-   reasoning workflows," which is the nearest-sounding thing in the
-   comparison table.
+   accumulate across dispatches?* LangGraph is partially done — see §7;
+   what remains there is one platform question (§7c), not a survey.
 3. **Still open — the second-hand numbers in §6.3.** Vendor blog citing
    third parties; get each primary source.
 4. **Not yet read.** *OpenHands in August: A Clearer Way to Run, Review,
@@ -416,7 +499,7 @@ of *systems whose only evidence of working is that nothing complained.*
 
 ---
 
-## 8. The paragraph, for reuse
+## 9. The paragraph, for reuse
 
 > Contemporary agent platforms describe themselves as "always-on," but
 > the term names host availability rather than agent continuity. The
@@ -451,4 +534,4 @@ of *systems whose only evidence of working is that nothing complained.*
 *(Every quoted phrase above is from a primary source read in full on
 2026-09-10: the Agent Canvas launch post; AI Agent Workflow Automation;
 Automations Overview; SDK Persistence; arXiv 2511.03690v2 §4.2, §4.6,
-§7; OpenHands/OpenHands issue #13275. Re-date on re-check per §7.5.)*
+§7; OpenHands/OpenHands issue #13275. Re-date on re-check per §8.5.)*

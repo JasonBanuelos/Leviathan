@@ -249,11 +249,13 @@ directly on-topic).
 comparison — what shipped agent products mean by "always-on," and why
 that question lands on A1 rather than A2 — lives in
 `writeup/RELATED_SYSTEMS.md`, opened with OpenHands / Agent Canvas and
-sourced from their docs, blog and MLSys paper read in full. Its §8
+sourced from their docs, blog and MLSys paper read in full. Its §9
 holds a reusable paragraph for the introduction; §4 states the
-database-vs-event-sourcing tradeoff in their own words; §6.1 records a
-methodological claim this project must stop making; §7 lists the
-platforms still unchecked.
+database-vs-event-sourcing tradeoff in their own words; §6.1 and §7b
+record two claims this project must stop making — the warn→enforce
+ramp, and cross-session queryable memory as a differentiator (LangGraph
+ships a namespaced store shared across threads); §8 lists what is
+still unchecked.
 
 ### 2c. A2's competitive landscape (background scan, 2026-08-13)
 
