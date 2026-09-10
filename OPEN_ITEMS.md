@@ -251,12 +251,28 @@ the task in your prompt succeeded." With the OpenHands silent-drop
 warning, that is two independent instances, which is the strongest
 support #28 has that the taxonomy generalizes past n=1.
 
-**Debts remaining:** Devin, Cursor background agents, Copilot coding
-agent, Lindy, Zapier, Sierra — now asked the §8c conjunction, not the
-old question. Prioritize products marketing autonomy over automation;
-on this file's record that is where the next retraction comes from.
-`docs.github.com` is egress-blocked and two `github/docs` raw paths
-404'd, so Copilot needs a supplied page. Also still open: the
+**State the purpose before the properties (Jason, 2026-09-10).** §8c
+now leads with this and it repairs a real weakness. A four-property
+conjunction whose intersection is this system invites "you described
+your own feature list and called it novel." Purpose answers that:
+every mechanism surveyed is a labor-saving device over a job a human
+already decided on, so its bounds — seven-day expiry, session scoping,
+"does not start new initiatives outside that scope" — are correct
+engineering for that purpose rather than gaps anyone missed. This
+system's loop is not labor-saving; the continuous operation is the
+product, because the entity is meant to be the thing that holds the
+goals. The conjunction is downstream of that different intent, which
+is why it is unoccupied, and the writeup should not insinuate the
+field overlooked something.
+
+**Survey closed here.** Devin, Cursor background agents, Copilot coding
+agent, Lindy, Zapier, Sierra stay unchecked, on the judgment that
+marginal value had dropped once the §8c conjunction and the two
+sensor-silencing instances were in hand. ⚠️ The expectation that Devin
+and Lindy would land in the same place is recorded in §9.3 as **a
+stated prior with its reasoning and a falsification condition, not a
+finding** — four confident readings met primary sources today and four
+lost, so a prior may be held but not cited. Also still open: the
 third-party numbers the OpenHands blog cites second-hand (Copilot +26%,
 the 16-developer slowdown trial, OWASP, Columbia).
 

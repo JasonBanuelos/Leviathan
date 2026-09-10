@@ -645,6 +645,41 @@ That conjunction is what §5's ladder plus the goal DAG plus the
 resubmit loop actually are, and it is defensible in a way the three
 earlier versions were not.
 
+**But state the purpose before the properties, or the conjunction reads
+as gerrymandered** (Jason's framing, 2026-09-10, and it repairs a real
+weakness). A list of four properties whose intersection happens to be
+this system invites the obvious reply: *you have described your own
+feature list and called it novel.* The properties are checkable, which
+is why they stay, but they do not explain themselves. Purpose does.
+
+A routine, an automation, a thread-bound cron, a `/loop` — every
+mechanism surveyed here is a **labor-saving device over a job a human
+has already decided on.** Its telos is finishing that job without
+someone sitting there. Read that way, each of the bounds in this
+section stops being an omission and becomes correct engineering: a
+seven-day expiry "bounds how long a forgotten loop can run" because a
+forgotten labor-saving device is pure cost; session scoping is right
+because the job ends when the conversation does; "does not start new
+initiatives outside that scope" is right because initiative is not what
+was being bought. None of these are things the vendors failed to build.
+They are things it would be wrong to build for that purpose.
+
+This system's loop is not a labor-saving device. **The continuous
+operation is the product**, because the entity is meant to be the thing
+that holds the goals — to have been thinking about Jason's work for
+weeks when he next speaks to it (README, "What Leviathan is"). The idle
+ladder is not an efficiency measure over a known task; it is the
+mechanism by which the system has anything to think about at all.
+
+So the conjunction in the block above is *downstream of a different
+intent*, and that is why it is unoccupied: the field built task
+automation because task automation is what its customers wanted. The
+gap is not an oversight anyone missed, and the writeup should not
+insinuate that it is. That framing also survives a fifth retraction in
+a way a property list would not — if some product turns out to have one
+more of the four properties, the question to ask is still whether it is
+selling an assistant for a task or an entity with standing objectives.
+
 ### 8d. A second outside instance of the sensor-silencing pattern
 
 For §6.3's file: the routines documentation carries its own version of
@@ -684,11 +719,29 @@ generalizes past n=1.
    objectives, over an unbounded horizon, across process restarts?***
    A self-paced loop inside one session about one task does not count.
    Unchecked: Devin, Cursor background agents, GitHub Copilot coding
-   agent, Lindy, Zapier Agents, Sierra. Prioritize the ones that market
-   autonomy rather than automation — on this file's record, that is
-   where the next retraction will come from. `docs.github.com` is
+   agent, Lindy, Zapier Agents, Sierra. `docs.github.com` is
    egress-blocked and two `github/docs` raw paths 404'd, so Copilot
    needs either a supplied page or a correct in-repo path.
+
+   **Survey stopped here deliberately, 2026-09-10**, on the judgment
+   that marginal value had dropped: the survey had already done its
+   work by converting an unfalsifiable novelty claim into the §8c
+   conjunction and by turning up two independent instances of the
+   sensor-silencing pattern (§6.3, §8d).
+
+   ⚠️ **A stated prior, not a finding.** Jason's expectation, and mine,
+   is that Devin and Lindy will land where everything else did —
+   labor-saving devices over human-decided jobs, per §8c's purpose
+   argument, which is a claim about what they are *sold as* and is
+   therefore reasonably robust. **It is recorded here as a prediction
+   with its reasoning so that a later check can score it, and it must
+   not be cited as though the check happened.** Note the base rate this
+   file establishes: four confident readings met a primary source today
+   and four lost. A prior that survives that record is worth holding;
+   it is not worth writing into a document. The falsification condition
+   is specific — a product where the system selects *which of several
+   standing objectives* to advance, from state it keeps itself, with no
+   human-named task in play.
 4. **Still open — the second-hand numbers in §6.3.** Vendor blog citing
    third parties; get each primary source.
 5. **Not yet read.** *OpenHands in August: A Clearer Way to Run, Review,
