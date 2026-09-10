@@ -186,15 +186,41 @@ goal DAG holds what the system is *for*, with falsifiable
 the strong substrate claim met a primary source and lost, and twice
 what survived was more specific. Expect a third.
 
-**Debts remaining:** one platform question that decides how much §7
-matters — does a LangGraph Platform cron firing reuse a `thread_id`
-across firings, or open a fresh thread? (`docs.langchain.com` is
-egress-blocked; unresolvable from the repo. Do not characterize
-LangGraph Platform in any document until it is answered.) Still
-unchecked entirely: Devin, Cursor background agents, Copilot coding
-agent, Routines. And the third-party numbers the OpenHands blog cites
-second-hand (Copilot +26%, the 16-developer slowdown trial, OWASP,
-Columbia) need primary sources before use.
+**And a third, same day — the one that matters most (§7c).** The
+blocking question was whether a scheduled run reuses a thread. It does,
+optionally: `CronClient.create_for_thread(thread_id, assistant_id, *,
+schedule, …)` — "the thread ID to run the cron job on" — POSTs to
+`/threads/{thread_id}/runs/crons`, and its `multitask_strategy`
+(reject/interrupt/rollback/enqueue) exists precisely because successive
+firings contend for the same thread. The sibling `create()` is the
+stateless form; the docs say "Stateless cron jobs create a new thread
+for each execution." **So state accumulates across scheduled dispatches
+in a shipping product, and that must never be claimed as unoccupied.**
+
+**Net effect on #28's framing — read this before drafting.** Three
+retractions in one day (no durable store → they have one; nobody
+queries across sessions → LangGraph ships a cross-thread store;
+nothing accumulates across dispatches → thread-bound crons do). One
+claim survives where three stood, and it is load-bearing for the whole
+persistence axis: **nothing surveyed dispatches work in the absence of
+a trigger.** A cron still fires on a human's schedule with a human's
+input; no system chooses *whether* now is the moment or *what* the run
+should be about from its own state. Two supports underneath it: goals
+that can refuse (falsifiable `done_condition`s and gates, versus
+accumulated conversation), and the observation that the nearest
+occupant accumulates *in the medium that degrades* — a thread appended
+to forever, mitigated by a condenser, which is exactly the term §2d
+argues a schema'd store does not pay. That last point is now the most
+defensible thing in the file.
+
+**Debts remaining:** ask every other platform (Devin, Cursor background
+agents, Copilot coding agent, Routines, Lindy, Zapier, Sierra) the one
+surviving question — does anything dispatch without a trigger? On
+present evidence the answer is no everywhere, which makes a
+counterexample the single most valuable find available; look hardest
+where a product says "proactive." Also still open: the third-party
+numbers the OpenHands blog cites second-hand (Copilot +26%, the
+16-developer slowdown trial, OWASP, Columbia).
 
 ### 29 · Land the first governed self-modification — the semester's north star
 *Opened 2026-08-13.* The promote-and-confirm machinery exists

@@ -18,13 +18,19 @@ Event-Based Automations, Managing Automations, SDK Persistence), one
 more SDK page (Conversation with Async), and both blog posts (Agent
 Canvas launch, June 2026; AI Agent Workflow Automation, June 2026).
 **Every OpenHands claim below is now quoted from a primary source and
-is safe to cite.** Two classes remain unverified and are marked where
-they appear: (1) third-party numbers the OpenHands blog itself cites
-second-hand (Copilot/Columbia/OWASP — §6.3); (2) every platform other
-than OpenHands (§8.2), with LangGraph partially checked in §7. One
-correction is recorded in §3 and a second in §7b — the first
-pass hedged where the answer is now known, and it went against the
-hedge.
+is safe to cite.** LangGraph / LangSmith Deployment was then checked
+from its own source code (§7), which closed the one question the second
+pass had left blocking. What remains unverified is marked where it
+appears: third-party numbers the OpenHands blog cites second-hand
+(§6.3), and every platform beyond these two (§8.3).
+
+**Read §7d before using anything else in this file.** Three separate
+claims retracted here in one day, each when a strong reading met a
+primary source: they have no durable store (§3), nobody queries one
+across sessions (§7b), and nothing accumulates across scheduled
+dispatches (§7c). What survived is one claim instead of three, and §7d
+states it. That pattern is the file's most useful output and is not a
+sign the file went badly.
 
 ---
 
@@ -386,15 +392,20 @@ of *systems whose only evidence of working is that nothing complained.*
 
 ---
 
-## 7. LangGraph — the nearest occupant so far (partial check, 2026-09-10)
+## 7. LangGraph / LangSmith Deployment — the real occupant (2026-09-10)
 
-⚠️ **Partial.** `docs.langchain.com` is egress-blocked, so nothing below
-comes from LangGraph's prose documentation. It comes from the repository
-itself — `libs/checkpoint/README.md` and the `BaseStore` source
-docstrings in `libs/checkpoint/langgraph/store/base/__init__.py` — which
-for these questions is better evidence anyway. The platform question in
-§7c is **unresolved** and is the one that decides how much this section
-matters.
+⚠️ **Sourced from code, not prose.** `docs.langchain.com` is
+egress-blocked, so almost nothing below comes from LangGraph's
+documentation pages. It comes from the repository —
+`libs/checkpoint/README.md`, the `BaseStore` docstrings in
+`libs/checkpoint/langgraph/store/base/__init__.py`, and the `CronClient`
+source in `libs/sdk-py/langgraph_sdk/_async/cron.py` — plus two short
+quotes from `langchain-ai/docs` (`src/langsmith/`), which is where the
+docs site is authored. For these questions the source is the better
+evidence: the API signatures settle what the prose only implies. **The
+blocking question of the first pass (§7c) is answered**, and it went
+against this project twice over — the answer is yes, and it arrived the
+same day it was asked.
 
 Checked because the SDK paper's related-work section credits
 LangGraph with "durable checkpoints for long-running reasoning
@@ -450,23 +461,79 @@ the same again. The residue after this round:
   supports structured filtering too, so this is a difference in
   emphasis, not in kind — say it that carefully.
 
-### 7c. The unresolved question that decides this section
+### 7c. Answered — and it is the third retreat
 
-LangGraph Platform supports scheduled/cron runs. **Does a cron firing
-reuse a `thread_id` across firings — accumulating checkpoints into one
-growing thread — or does each firing open a fresh thread?**
+**Resolved 2026-09-10, same day it was asked.** The question was whether
+a scheduled firing reuses a `thread_id` across firings or opens a fresh
+thread. *(Naming note: LangGraph Platform is now **LangSmith
+Deployment**; the old URLs redirect. Its execution model is "assistants
+for configuration, threads for state, and runs for workloads.")*
 
-If it reuses, LangGraph Platform is a genuine partial occupant of "state
-accumulates across dispatches," and the writeup must engage it directly
-rather than at arm's length; the distinction would then rest entirely on
-unprompted dispatch (§5) and on DAG-versus-store (§7b), not on
-persistence at all. If it does not, LangGraph Platform is OpenHands'
-shape with a better store.
+**Both exist, and one of them accumulates.** From the SDK source,
+`libs/sdk-py/langgraph_sdk/_async/cron.py`:
 
-Unresolvable from the repository — it is platform behavior. Needs
-`docs.langchain.com/langgraph-platform/` on cron jobs / scheduled runs
-and on assistants-and-threads. **Do not characterize LangGraph Platform
-in any document until this is answered.**
+- `create_for_thread(thread_id, assistant_id, *, schedule, input, …)` —
+  docstring "Create a cron job for a thread," argument documented as
+  "`thread_id`: the thread ID to run the cron job on." It POSTs to
+  `/threads/{thread_id}/runs/crons`: **the cron is a sub-resource of a
+  thread.** Crons can also be searched and filtered by `thread_id`.
+- `create(assistant_id, *, schedule, …)` — "Create a cron run," the
+  stateless form. The docs page states: "Stateless cron jobs create a
+  new thread for each execution."
+
+Corroborating detail, and it is the kind that is hard to fake:
+`create_for_thread` takes a `multitask_strategy` of `reject`,
+`interrupt`, `rollback` or `enqueue` — a collision policy for a new
+firing arriving while a previous run is still going. That parameter only
+has meaning if successive firings contend for the same thread.
+
+**The inference, with its premises named**, since this is one step
+beyond a quote: checkpoints are `thread_id`-scoped (§7a, from
+`libs/checkpoint/README.md`), and a `create_for_thread` cron runs on one
+named thread, therefore **each firing appends to that thread's
+checkpoint history and the next firing begins with everything the
+previous ones left there.** I did not find a sentence asserting that
+directly; the two premises are quoted and the step between them is
+short, but it is a step.
+
+**So: state accumulates across scheduled dispatches, in a shipping
+product, today.** §7 predicted a third retreat and it arrived in the
+same session as the second. Do not write that continuous accumulation
+across scheduled runs is unoccupied territory.
+
+### 7d. What is actually left after three retreats
+
+Worth stating flatly, because the answer is now small enough to state
+flatly, and because a claim this narrow is worth more than the three
+wide ones it replaced:
+
+1. **Unprompted dispatch.** A thread-bound cron still fires on a
+   schedule a human set, with an `input` a human wrote. Nothing decides
+   *whether* this is a good moment to run or *what* the run should be
+   about. That decision — structural repair, versus advancing a
+   deliberation, versus triage, versus nothing, chosen from the state of
+   the database — is what `run_cognitive.py`'s idle ladder does and what
+   nothing surveyed here does. §5 is untouched by all three retreats,
+   and it is now carrying the whole load.
+2. **Objectives that can refuse.** What accumulates in a thread is
+   conversation; what accumulates here is a goal DAG with typed kinds,
+   falsifiable `done_condition`s, and gates that mechanically decline to
+   close a goal. Accumulated state that cannot rule anything out is
+   memory; A1's argument needs a structure that can.
+3. **The medium still degrades.** This is the sharp one, and this
+   finding strengthens it. A thread-bound cron accumulates by appending
+   to one conversation forever — which is exactly the growth
+   Xu et al.'s model taxes, and the mitigation on offer is the same
+   condenser or summarizer §3 describes. The nearest occupant
+   accumulates *in the medium that degrades with length*. §2d's
+   composition-medium argument survives all three retreats and is the
+   most defensible thing in this file.
+
+One more cost note for §5b's ledger: the docs warn that "it is very
+important to delete Cron jobs that are no longer useful." A schedule
+bound to a growing thread is unbounded spend by default, and their
+remedy is operator discipline. The dampers here are the same problem
+answered in code rather than in documentation.
 
 ---
 
@@ -477,22 +544,31 @@ in any document until this is answered.**
    Overview, Event-Based Automations, Managing Automations, SDK
    Persistence, Conversation with Async, and both blog posts. §2–§6 are
    citable.
-2. **Still open — the other platforms.** Nothing here licenses a general
-   claim about the industry; only OpenHands was read. Unchecked, in
-   rough order of relevance to A1: Devin, Cursor background agents,
-   GitHub Copilot coding agent, Claude Code's own scheduling/Routines,
-   Lindy, Zapier Agents, Sierra. The question to ask each: *does
-   anything dispatch work in the absence of a trigger, and does state
-   accumulate across dispatches?* LangGraph is partially done — see §7;
-   what remains there is one platform question (§7c), not a survey.
-3. **Still open — the second-hand numbers in §6.3.** Vendor blog citing
+2. **Closed 2026-09-10 — LangGraph, including the platform question.**
+   §7c is answered from the SDK source: thread-bound crons accumulate,
+   stateless crons do not. **The second half of the survey question is
+   therefore settled in general and should stop being asked:** state
+   *does* accumulate across scheduled dispatches in shipping products.
+   Only the first half is still live.
+3. **Still open — the other platforms, on one question only.** Nothing
+   here licenses a general claim about the industry. Unchecked: Devin,
+   Cursor background agents, GitHub Copilot coding agent, Claude Code's
+   own scheduling/Routines, Lindy, Zapier Agents, Sierra. Ask each only
+   the surviving question: ***does anything dispatch work in the absence
+   of a trigger?*** — i.e. does the system itself choose whether and
+   what to run from its own state, rather than executing a schedule and
+   an input a human wrote. On present evidence the answer is no
+   everywhere, and §5 now carries the entire distinction (§7d), which
+   makes a counterexample the single most valuable thing anyone could
+   find. Look hardest where a product claims "proactive."
+4. **Still open — the second-hand numbers in §6.3.** Vendor blog citing
    third parties; get each primary source.
-4. **Not yet read.** *OpenHands in August: A Clearer Way to Run, Review,
+5. **Not yet read.** *OpenHands in August: A Clearer Way to Run, Review,
    and Automate Agentic Work* (Sept 2026) and the "NVIDIA Nemotron 3.5
    Lightning and OpenHands: A Faster Path to Always-On Software
    Engineering Agents" post — the latter's title suggests "always-on"
    is becoming a load-bearing marketing term worth tracking.
-5. **Date-stamp on re-check.** This is a moving product surface; Agent
+6. **Date-stamp on re-check.** This is a moving product surface; Agent
    Canvas launched June 2026 and the August release notes already
    changed the automation UX. An entry here is a snapshot, not a
    standing fact.
@@ -522,7 +598,12 @@ in any document until this is answered.**
 > as messages and compressed by a summarizing condenser when it grows
 > too large; this system's continuity is a schema'd store queried by
 > structure, across a process that is expected to die and be
-> resubmitted. The two designs made opposite choices on the same axis
+> resubmitted. Accumulation across scheduled runs is not by itself the
+> distinction — LangGraph's platform binds a cron to a persistent
+> thread, so successive firings extend one growing conversation — but
+> that is accumulation in the medium whose cost grows with length, and
+> it still begins when a human's schedule says so, with a human's
+> input. The two designs made opposite choices on the same axis
 > with different objectives: the OpenHands authors report considering "a
 > traditional database-backed model" and rejecting it because it "would
 > couple the SDK to a specific storage backend and make offline replay
@@ -534,4 +615,4 @@ in any document until this is answered.**
 *(Every quoted phrase above is from a primary source read in full on
 2026-09-10: the Agent Canvas launch post; AI Agent Workflow Automation;
 Automations Overview; SDK Persistence; arXiv 2511.03690v2 §4.2, §4.6,
-§7; OpenHands/OpenHands issue #13275. Re-date on re-check per §8.5.)*
+§7; OpenHands/OpenHands issue #13275. Re-date on re-check per §8.6.)*

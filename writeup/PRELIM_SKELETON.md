@@ -251,11 +251,14 @@ that question lands on A1 rather than A2 — lives in
 `writeup/RELATED_SYSTEMS.md`, opened with OpenHands / Agent Canvas and
 sourced from their docs, blog and MLSys paper read in full. Its §9
 holds a reusable paragraph for the introduction; §4 states the
-database-vs-event-sourcing tradeoff in their own words; §6.1 and §7b
-record two claims this project must stop making — the warn→enforce
-ramp, and cross-session queryable memory as a differentiator (LangGraph
-ships a namespaced store shared across threads); §8 lists what is
-still unchecked.
+database-vs-event-sourcing tradeoff in their own words; §8 lists what
+is still unchecked. **§7d is the one to read first:** three claims
+retracted there in a day — the warn→enforce ramp (§6.1), cross-session
+queryable memory (§7b, LangGraph ships a store shared across threads),
+and accumulation across scheduled runs (§7c, its crons bind to a
+persistent thread). What survives is a single claim, that nothing
+surveyed dispatches work in the absence of a trigger, and A1's
+persistence axis now rests on it.
 
 ### 2c. A2's competitive landscape (background scan, 2026-08-13)
 
