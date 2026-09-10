@@ -1,3 +1,24 @@
+# ==============================================================
+# UNWIRED as of 2026-09-10. Imported only by test_goal_failure_detection.py.
+#
+# Verified by docs/audit/LIVE_DEAD_CENSUS.md (rerun: python3
+# live_dead_census.py). This module is complete and tested, and no
+# production code path calls any of its three functions. Its database
+# half is unreferenced too: db.increment_goal_failure_count (db.py:2094)
+# and db.get_goal_failure_stats have no callers outside this file and
+# its test, and the four goals columns they maintain (failure_state,
+# last_failure_reason, recovery_attempt_count, last_recovery_at,
+# migrated at db.py:862-865) are therefore never populated in the live
+# database.
+#
+# The migration comment for those columns says the failure_state value
+# vocabulary "will be defined by the recovery code that writes it".
+# That code is this module, and nothing calls it.
+#
+# Fate is OPEN_ITEMS proposal #46: wire detect_goal_failures into the
+# consolidation pass or the idle ladder, or mark the module explicitly
+# deferred with the condition that would reopen it.
+# ==============================================================
 """Gen-2 goal failure detection.
 
 Pure detection plus thin mutation wrappers over the db.py Gen-2 contract.

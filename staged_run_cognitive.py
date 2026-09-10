@@ -1,3 +1,17 @@
+# ==============================================================
+# DEAD ON PURPOSE. Not imported; not runnable as the live pipeline.
+#
+# This is the Stage 0 fork retrieved for re-porting reference: Stage 0
+# work landed in .staged/, the watchdog never promoted it, and sub-stage
+# 1a.5 rewrote the live file while dropping some of it. See
+# STAGE_1_FAILURE_AUDIT.md Section A for the regressions this file is
+# kept to recover (A1 was re-ported from here; _sanitize_json_string is
+# live at agents.py:43).
+#
+# Do not edit to fix bugs -- fix the live file. Do not read as current
+# behaviour. Delete only once Section A is fully reconciled.
+# Census: docs/audit/LIVE_DEAD_CENSUS.md
+# ==============================================================
 """
 Cognitive Pipeline Main Loop — v2.3.1 (Fast-Path Dispatcher Patch)
 

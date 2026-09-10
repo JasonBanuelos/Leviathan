@@ -13,6 +13,22 @@ carries its evidence, (5) stuck/idle must actuate.*
 structural, from code. Findings F1–F10, ranked. F1 was fixed on this branch
 same-day; the rest carry fix shapes and live in OPEN_ITEMS #19.*
 
+> **Freshness sweep, 2026-09-10.** Five findings carried no status marker.
+> Four of them — **F4, F5, F7, F10** — were already fixed in live code, each
+> with a regression test naming the finding (`test_audit_f4.py`,
+> `test_audit_f5.py`, `test_audit_f7_f10.py`; all pass in the offline suite).
+> Their markers are added above and say when they were added, so this
+> document's own history stays readable. **F8 is the only one genuinely
+> still open.**
+>
+> Four of five unmarked findings being stale is the point, not a footnote: a
+> reader triaging this file before the sweep would have ranked four closed
+> findings as open P1/P2 work. The sweep happened only because
+> `test_pin_memory_rowcount.py` accidentally tripped over F5's shipped fix
+> (`docs/audit/STATE_TRANSITION_AUDIT.md` #43). Marking a finding fixed is
+> part of fixing it — `ENGINEERING_PRACTICE` §9's annotation clause applies
+> to audit documents, not only to code.
+
 ---
 
 ## Actuator inventory
@@ -121,7 +137,7 @@ return, not the mark. Dead loops removed from all three fast-path
 branches. Tail-only classification of the batch remains (F9/OPEN_ITEMS
 #2c). Tested in test_grounding_fixes.py.
 
-### F4 (P1) — `resolved_task_ids`: ungated bulk silencer, phantom on most modes
+### F4 (P1, **FIXED** — marker added 2026-09-10 by freshness sweep) — `resolved_task_ids`: ungated bulk silencer, phantom on most modes
 
 Honored ONLY inside `execute_and_review` (worker_prompt mode) — yet the
 prompt's JSON examples advertise it on set_goal, restart_system, and
@@ -135,7 +151,7 @@ incompleteness sensor at once — a quieter mass-silencer than
 require a reason string stored to result_summary; scope to descendants of
 the active root; one chronicle line per batch.
 
-### F5 (P1) — Memory supersession is an unchecked true-memory silencer
+### F5 (P1, **FIXED** — marker added 2026-09-10 by freshness sweep) — Memory supersession is an unchecked true-memory silencer
 
 `create_memory_entry(supersedes=X)` flips X to `status='superseded'`
 (retrieval-invisible) with **zero relatedness check** — the consolidator
@@ -162,7 +178,7 @@ done. One-line-ish at both sites. **Fix shipped 2026-07-13:** both sites
 stamp on exception AND on an empty reviewer response; the VITALS counter
 waits on VITALS Part 1 (OPEN_ITEMS #9). Tested in test_grounding_fixes.py.
 
-### F7 (P2) — `switch_project` doesn't validate its target
+### F7 (P2, **FIXED** — marker added 2026-09-10 by freshness sweep) — `switch_project` doesn't validate its target
 
 `update_task_status(target_id, 'active')` ignores rowcount (a bogus id is
 a silent no-op reported as SWITCHED — the actuator lies about success),
@@ -180,6 +196,15 @@ and-forgotten is invisible forever; the honest silencer quietly becomes a
 permanent one. **Fix shape:** consolidator emits a low-frequency
 `paused_dwell` note after N weeks paused (surfaces in the weekly VITALS
 digest, never the hot path — §38.3 discipline). Belongs with VITALS Part 1.
+
+**Still open, and it called its shot (noted 2026-09-10).** "The honest
+silencer quietly becomes a permanent one" is exactly what happened six weeks
+later: by 2026-08-22 the live DB held 25 paused goals and 0 active, and the
+system idled beside a backlog it had no verb to reopen (`e7ee457`). The verb
+now exists, so the failure mode is recoverable — but nothing yet *notices*
+the dwell, which is what F8 actually asks for. Recovering from a state and
+sensing it are different fixes; only the first shipped. See
+`ENGINEERING_PRACTICE` §9 and `docs/audit/STATE_TRANSITION_AUDIT.md`.
 
 ### F9 (P2, **FIXED 2026-07-16**) — Fast-path task shape is lossy
 
@@ -199,7 +224,7 @@ stated); the criteria template demands one NAMED verifiable observable
 pre-check and reviewer can verify. Tested in test_audit_f9.py (20).
 Closes the F3 residue; the #2c batch (F4/F5/F7/F9/F10) is complete.
 
-### F10 (P2, minor) — Weight-bump-on-duplicate launders confidence
+### F10 (P2, minor, **FIXED** — marker added 2026-09-10 by freshness sweep) — Weight-bump-on-duplicate launders confidence
 
 A re-emitted near-duplicate memory bumps the existing entry's weight +0.5
 (db.py duplicate path). A false fact the consolidator keeps re-deriving

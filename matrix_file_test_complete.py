@@ -1,4 +1,12 @@
 #!/usr/bin/env python3
+# ==============================================================
+# MANUAL HARNESS, not part of the offline suite. Requires a live
+# Matrix connection and credentials, so CI cannot run it and its
+# filename's test_ -like shape is misleading -- the suite globs
+# test_*.py and never picks this up. Run by hand when verifying
+# Matrix file delivery.
+# Census: docs/audit/LIVE_DEAD_CENSUS.md
+# ==============================================================
 """
 Complete Matrix file test - create file, send to Jason, poll for confirmation.
 """

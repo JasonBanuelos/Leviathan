@@ -1,3 +1,9 @@
+# ==============================================================
+# SPENT one-off. A rewrite script that edits promotion.py in place;
+# its edit has long since landed. Kept only as a record of the change.
+# Not imported, not part of any suite. Safe to delete.
+# Census: docs/audit/LIVE_DEAD_CENSUS.md
+# ==============================================================
 import sys
 
 with open('promotion.py', 'r') as f:

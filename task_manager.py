@@ -1,3 +1,28 @@
+# ==============================================================
+# UNWIRED as of 2026-09-10. NOTHING IMPORTS THIS MODULE.
+#
+# Verified by docs/audit/LIVE_DEAD_CENSUS.md (rerun: python3
+# live_dead_census.py). Despite transition_task_status's docstring
+# below calling itself "the canonical path for all task status
+# updates", no production code path reaches it: live status writes
+# go directly to db.update_task_status.
+#
+# Two independent reasons it does nothing, neither of which raises:
+#   1. no importer;
+#   2. _log_task_event INSERTs into a `task_events` table that does
+#      not exist in db.py's schema, inside a try/except that prints
+#      and continues.
+#
+# Consequences: mark_task_stuck and mark_task_awaiting_human are the
+# only writers of tasks.status 'stuck'/'awaiting_human', so those two
+# states can never occur (STATE_TRANSITION_AUDIT §5b), and
+# _capture_failure -- FAILURE_MEMORY_SPEC Part 1 -- never runs.
+#
+# Do not treat this file as documentation of how task lifecycle works.
+# Its fate is OPEN_ITEMS proposal #44: wire it in as the canonical
+# path it claims to be (which needs the task_events table), or delete
+# it and move resolve_tasks beside handler._resolve_tasks.
+# ==============================================================
 """
 Task lifecycle manager with failure event logging integration.
 

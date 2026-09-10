@@ -1,3 +1,14 @@
+# ==============================================================
+# DEAD as of 2026-09-10. Imported by nothing; a loose patch fragment,
+# not a module -- it defines a replacement _handle_new_project that no
+# longer matches handler.py's live signature usage.
+#
+# Notable only because line 11 is the ONLY writer of tasks.status
+# 'paused' anywhere in the tree, which is why that status can never
+# occur in the live database (STATE_TRANSITION_AUDIT §5b, proposal #45).
+# Delete once #45 decides that status's fate.
+# Census: docs/audit/LIVE_DEAD_CENSUS.md
+# ==============================================================
 # Modified _handle_new_project function
 def _handle_new_project(output, db, matrix, worker_runner, reviewer_runner, loader, active_root):
     """Handle new_project mode - create a new root task."""
