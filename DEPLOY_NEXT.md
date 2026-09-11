@@ -27,6 +27,48 @@ copy-pasteable; ⚠️ marks a judgment point that needs your eyes.*
 > `LEVIATHAN_REPORT_AUTO`) and `28b3a3f` (**D2 conclude-delivery — ON by
 > default**, see the watch list). Deploy `qdndo1`.
 
+> **🔁 RECONCILED 2026-09-11 — the branch moved 30 commits under this
+> sheet.** Everything below §8 was written on 2026-08-21 against tip
+> `bd65593`. `deploy/qdndo1-20260821` is now at **`89fab5e`**, +30 commits,
+> and **none of them are mentioned anywhere else in this file**. The
+> checkout is already on that branch, so §1's checkout dance is NOT needed —
+> a `git pull` is the whole of it:
+>
+> ```bash
+> git -C ~/Leviathan status --short          # expect the known dirty set, nothing new
+> git -C ~/Leviathan pull --ff-only origin deploy/qdndo1-20260821
+> git -C ~/Leviathan log --oneline -1        # expect 89fab5e or later
+> ```
+>
+> **Four changes in those commits have never executed.** They are premises,
+> not measurements (ENGINEERING_PRACTICE §10), and this boot is what
+> falsifies them. Each has a marker in §9's watch list:
+>
+> | change | what it does on first boot | commit |
+> |---|---|---|
+> | goal-failure scan | runs every consolidation pass; **ships in `detect` mode**, see the knob below | `3981e5a`, `b51ce23` |
+> | `worker_action_outcome` | a worker declaring `stuck` now writes `tasks.status='stuck'` instead of `failed` | `3981e5a` |
+> | `pin_memory` | returns the real rowcount; pinning a non-active memory now reports failure instead of success | `339927c` |
+> | `record_failure` worker paths | three `failure_kind`s that have **never been observed in production** — no task has entered `failed` since 2026-05-29 | pre-existing |
+>
+> ⚠️ **Set the goal-failure scan to `detect` for this boot.** It is the first
+> code ever to write `goals.failure_state` on the live DB. `detect` logs what
+> it *would* mark and writes nothing, so you can size the backlog before
+> letting it write. The probe measured **0 to mark / 0 to clear** on
+> 2026-09-11 — only 1 of 103 goals is active — so expect silence, and treat
+> a non-zero count as something to read before flipping to `on`.
+>
+> ```bash
+> grep -q '^LEVIATHAN_GOAL_FAILURE_SCAN=' .env \
+>   || echo 'LEVIATHAN_GOAL_FAILURE_SCAN=detect' >> .env
+> grep -n '^LEVIATHAN_GOAL_FAILURE_SCAN=' .env   # expect exactly one line, =detect
+> ```
+>
+> Also new and inert: `live_dead_census.py` (report, never a gate) and
+> `probe_goal_failure_readonly.py` (read-only, safe against a running
+> pipeline — it refuses to construct `MiniDatabase`, whose `__init__`
+> migrates and would make it a second writer).
+
 > **⚠️ NO `sqlite3` CLI ON THE ARC NODES.** Every `sqlite3 …` one-liner in
 > the original sheet is unrunnable here (`which sqlite3` → nothing). All of
 > them below have been rewritten as `python3 -` heredocs. Python's bundled
@@ -100,7 +142,8 @@ git checkout -- db.py logs/cognitive-631401.err
 
 git fetch origin claude/grounding-deploy-spec-review-qdndo1
 git checkout -B deploy/qdndo1-$(date +%Y%m%d) origin/claude/grounding-deploy-spec-review-qdndo1
-# confirm you are at the intended tip (bd65593 or later):
+# confirm you are at the intended tip — was bd65593 on 2026-08-21,
+# is 89fab5e as of 2026-09-11 (see the RECONCILED block at the top):
 git log --oneline -1
 ```
 
@@ -362,6 +405,27 @@ Watch for, in order:
   A K2.6 id here means a stale pin survived and every call will fail.
 - startup ping; boot structural drain (≤2 last direction cycles is fine —
   see runbook).
+
+**New 2026-09-11 — the four unvalidated changes.** Absence is the expected
+reading for most of these; the point is that the sheet says so in advance
+rather than letting silence pass for either health or breakage:
+- **`🩺 [GOAL_FAILURE:detect] would mark …`** — the scan, in detect mode.
+  **Expect none**: the probe measured 0 to mark on 2026-09-11. Any line here
+  means the DB moved since, and it is a read-before-flip, not an alarm.
+  Seeing `[GOAL_FAILURE]` or `[GOAL_RECOVERED]` *without* `:detect` means the
+  knob is on `on` — stop and check `.env`.
+- **`⚠️ [DB] Pin no-op: … is absent or not active`** — the corrected
+  `pin_memory`. Expect none unless the brainstormer pins a superseded
+  memory; if it appears, that is the fix working, not a fault.
+- **`failure_kind='worker_stuck'`** in the failures table, and
+  `tasks.status='stuck'` — the first ever writer of that status. Only fires
+  when a worker declares itself stuck. `stuck` was 0 rows on 2026-09-11.
+- **`worker_exception` / `worker_no_finish` / `reviewer_rejected`** — three
+  capture paths with **zero rows ever**, because no task has entered `failed`
+  since 2026-05-29 and the call sites landed 2026-08-22. Unfalsified, not
+  proven. The first worker failure of this boot is their test: if a task goes
+  `failed` and no row appears in `failures`, capture is broken and is failing
+  silently inside a try/except.
 
 Clean → Ctrl-C.
 
