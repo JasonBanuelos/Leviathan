@@ -151,6 +151,54 @@ def main():
                      "DESC LIMIT 10"):
         print(f"  goal done_refusal_count {dict(r)}   (rule c fires at >= 2)")
 
+    # --- Q8. Is decision 2 (clearing ignores status) load-bearing? ---
+    section("Q8  goals by status — does the 'marked then paused' case matter?")
+    for r in q(conn, "SELECT status, COUNT(*) AS n FROM goals "
+                     "GROUP BY status ORDER BY n DESC"):
+        print(f"  {dict(r)}")
+    print("  Clearing deliberately does NOT filter on status='active' the way")
+    print("  detection does, so a goal marked failed and later paused can still")
+    print("  recover. If paused goals are a large share here, that choice is")
+    print("  load-bearing; if nearly everything is active, it is insurance.")
+    for r in q(conn, "SELECT COUNT(*) AS non_active_with_failure_state "
+                     "FROM goals WHERE failure_state IS NOT NULL "
+                     "AND status != 'active'"):
+        print(f"  {dict(r)}   <- goals clearing can reach that detection cannot")
+
+    # --- Q9. Does the no-oscillation property hold on REAL data? ---
+    section("Q9  simulated second pass — oscillation check on live data")
+    print("  test_does_not_oscillate proves this on seeded rows. This proves it")
+    print("  on production shape, without writing: mark nothing, but ask whether")
+    print("  the goals we WOULD mark would then be cleared by the very next pass.")
+    try:
+        import goals as goals_mod
+        to_mark, to_clear = goals_mod.scan_failure_state(db)
+        mark_ids = {gid for gid, _ in to_mark}
+        # After marking, these goals join the `marked` set. They would be
+        # cleared next pass only if they match NO rule — but they were selected
+        # precisely because they match one. Recompute against the same snapshot
+        # to confirm that reasoning holds on real rows rather than asserting it.
+        conn2 = db._get_connection()
+        marked_rows = q(conn2, "SELECT id, done_refusal_count FROM goals "
+                               "WHERE id IN ({})".format(
+                                   ",".join("?" * len(mark_ids)) or "NULL"),
+                        tuple(mark_ids)) if mark_ids else []
+        hits_after = dict(goals_mod._rule_hits(conn2, marked_rows)) if marked_rows else {}
+        conn2.close()
+        would_clear_next = mark_ids - set(hits_after)
+        print(f"  would mark this pass          : {len(mark_ids)}")
+        print(f"  of those, still failing after : {len(hits_after)}")
+        print(f"  would be CLEARED next pass    : {len(would_clear_next)}")
+        if would_clear_next:
+            print("  *** OSCILLATION: these goals would be marked then immediately")
+            print(f"  *** cleared, every pass, forever: {sorted(would_clear_next)[:10]}")
+        else:
+            print("  OK — no goal is marked and then immediately cleared.")
+        print(f"  overlap(to_mark, to_clear)    : "
+              f"{sorted(mark_ids & set(to_clear)) or 'empty (correct)'}")
+    except Exception as e:
+        print(f"  !! oscillation check raised: {type(e).__name__}: {e}")
+
     conn.close()
     print("\nDone. Nothing was written.")
     return 0
