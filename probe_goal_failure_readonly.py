@@ -199,6 +199,73 @@ def main():
     except Exception as e:
         print(f"  !! oscillation check raised: {type(e).__name__}: {e}")
 
+    # --- Q10. Is the failures table empty because nothing fails, or because
+    #          capture is broken? The 2026-09-11 run showed 9 rows, two kinds,
+    #          all within 31 hours of 2026-08-22, and ZERO of the three
+    #          worker-path kinds. Both "the pipeline has been idle" and
+    #          "worker-path capture silently fails" predict that. Timestamps
+    #          separate them; nothing else does.
+    section("Q10 recent activity — is this DB idle, or is capture failing?")
+    for label, sql in [
+        ("newest task update", "SELECT MAX(updated_at) AS v FROM tasks"),
+        ("newest task created", "SELECT MAX(created_at) AS v FROM tasks"),
+        ("newest message", "SELECT MAX(created_at) AS v FROM messages"),
+        ("newest memory", "SELECT MAX(created_at) AS v FROM memory_entries"),
+        ("newest goal update", "SELECT MAX(updated_at) AS v FROM goals"),
+        ("newest failure row", "SELECT MAX(created_at) AS v FROM failures"),
+    ]:
+        r = q(conn, sql)
+        print(f"  {label:22s} {dict(r[0]).get('v') if r else '?'}")
+    print("\n  The 10 'failed' tasks, newest first — did any fail AFTER the")
+    print("  last failures row? If yes, worker-path record_failure did not")
+    print("  fire when it should have, and it is wrapped in try/except.")
+    for r in q(conn, "SELECT id, status, updated_at, created_at, "
+                     "substr(goal,1,45) AS g FROM tasks "
+                     "WHERE status = 'failed' ORDER BY updated_at DESC LIMIT 12"):
+        print(f"    {dict(r)}")
+
+    # --- Q11. Where did the 4 paused tasks come from? ---
+    section("Q11 the 4 paused tasks — census said this status has no writer")
+    print("  handler_patch.py:11 is the only writer of tasks.status 'paused'")
+    print("  in the tree and nothing imports it. Rows exist anyway. Either")
+    print("  they predate it being unwired, or something writes it that the")
+    print("  code audit missed. Their timestamps decide which.")
+    for r in q(conn, "SELECT id, status, created_at, updated_at, parent_id, "
+                     "goal_id, substr(goal,1,45) AS g FROM tasks "
+                     "WHERE status = 'paused' ORDER BY updated_at DESC"):
+        print(f"    {dict(r)}")
+
+    # --- Q12. Why the scan is nearly inert: detection only sees active goals ---
+    section("Q12 detection scope — 1 active goal of 103")
+    print("  detect_goal_failures filters status='active', so 102 goals are")
+    print("  invisible to it. Worth knowing what the one active goal is, and")
+    print("  whether the near-threshold rule (b) roots hang off active goals")
+    print("  (in which case the scan will fire soon) or paused ones (in which")
+    print("  case it cannot fire at all).")
+    for r in q(conn, "SELECT id, status, kind, priority, failure_state, "
+                     "substr(description,1,60) AS d FROM goals "
+                     "WHERE status = 'active'"):
+        print(f"    ACTIVE GOAL {dict(r)}")
+    print("\n  Roots at stuck_iterations >= 3, with their goal's status:")
+    for r in q(conn, "SELECT t.id, t.stuck_iterations, t.goal_id, "
+                     "g.status AS goal_status, substr(t.goal,1,40) AS g "
+                     "FROM tasks t LEFT JOIN goals g ON g.id = t.goal_id "
+                     "WHERE t.parent_id IS NULL AND t.stuck_iterations >= 3 "
+                     "ORDER BY t.stuck_iterations DESC"):
+        print(f"    {dict(r)}")
+    print("\n  Paused goals whose tasks are ALL terminal-failed — these would")
+    print("  be marked today if detection considered paused goals (cf.")
+    print("  GROUNDING_AUDIT F8, the open paused-dwell finding):")
+    rows = q(conn, "SELECT g.id, substr(g.description,1,50) AS d "
+                   "FROM goals g WHERE g.status = 'paused' AND EXISTS ("
+                   "  SELECT 1 FROM tasks t WHERE t.goal_id = g.id) "
+                   "AND NOT EXISTS ("
+                   "  SELECT 1 FROM tasks t WHERE t.goal_id = g.id "
+                   "  AND t.status NOT IN ('failed','failed_resolved','stuck'))")
+    for r in rows:
+        print(f"    {dict(r)}")
+    print(f"    -> {len(rows)} paused goal(s) would qualify")
+
     conn.close()
     print("\nDone. Nothing was written.")
     return 0

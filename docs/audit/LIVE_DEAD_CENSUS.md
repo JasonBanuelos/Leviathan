@@ -140,6 +140,58 @@ separately, which is exactly how a systemic gap stays invisible.
 This is not an argument against the milestone. It is an argument about
 ordering.
 
+## 3b. Measured against the live database, 2026-09-11
+
+`probe_goal_failure_readonly.py` run read-only against
+`data/cognitive_run.db` (86.9 MB, 103 goals, 837 tasks, 1316 memories). It
+ran from an extracted copy of this branch rather than the live checkout,
+which is still on `deploy/qdndo1-20260821` and whose `goals.py` has neither
+`scan_failure_state` nor `_rule_hits` — so these numbers describe the code
+about to ship, not the code running. The database was byte-identical
+afterwards (MD5 on the main file and the WAL).
+
+| claim made from code | live result |
+|---|---|
+| `failure_state` NULL for every goal | ✅ 103 / 103 NULL |
+| no `task_events` table | ✅ absent |
+| `stuck` unwritable | ✅ 0 rows |
+| `awaiting_human` unwritable | ✅ 0 rows |
+| `paused` unwritable | ❌ **4 rows** — see STATE_TRANSITION_AUDIT §5b |
+| `record_failure` is live and healthy | ⚠️ **9 rows, 2 of 5 kinds, none since 2026-08-23** |
+
+**The `paused` result is the fifth wrong claim this series has produced
+from code reading.** The pattern is consistent enough to name: absence in
+the code is being reported as absence in the world, and the two are
+different claims requiring different evidence.
+
+**The `record_failure` result needs a discriminator, not an inference.**
+§3 of this document corrected an earlier error by asserting task-level
+capture "works". The live table holds 9 rows spanning 31 hours on
+2026-08-22/23, only `stuck_restrategize` (7) and `review_absent` (2), and
+**zero** rows for the three worker-path kinds cited as the evidence —
+`worker_exception`, `worker_no_finish`, `reviewer_rejected`. Two
+explanations fit equally: the pipeline has been essentially idle since
+2026-08-23 (consistent with 1 active goal, 23 paused, an empty WAL, and the
+2026-08-22 `resume_goal` deadlock), or worker-path capture fails silently
+inside its `try/except`. Probe Q10 separates them by asking whether any of
+the 10 `failed` tasks was updated *after* the newest `failures` row. Until
+that runs, §3's "works" is downgraded to "fires for two kinds; the other
+three are unobserved".
+
+**Why the #46 scan measures zero on this database.** Q5 reports 0 to mark
+and 0 to clear — not because nothing is failing, but because
+`detect_goal_failures` filters `status = 'active'` and **only 1 of 103
+goals is active** (79 done, 23 paused). The wiring is therefore safe to
+deploy and close to inert. Two consequences worth carrying forward:
+
+- The oscillation check (Q9) returned zero over an empty input set. It
+  confirmed nothing. The property still rests on `_rule_hits` being shared
+  and on `test_does_not_oscillate`.
+- Detection's blindness to paused goals is `GROUNDING_AUDIT` **F8** — the
+  still-open paused-dwell finding — arriving from a second direction. 23
+  parked goals, and the one sensor that could notice them declines to look.
+  Probe Q12 counts how many would qualify if it did.
+
 ## 4. Disposition of each dead module
 
 Recorded so the next reader does not have to re-derive it. Annotations to
