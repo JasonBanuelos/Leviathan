@@ -160,22 +160,48 @@ The eight values in the `CHECK` at `db.py:467` divide cleanly:
 | `done` | `run_cognitive.py:402`, `:1149`, `:2426` |
 | `failed` | `run_cognitive.py:385`, `:404`, `:457` |
 | `failed_resolved` | `run_cognitive.py:2088`, `retire_task.py:161`, `:174` |
-| `stuck` | **none** (confirmed: 0 rows in the live DB, 2026-09-11) |
-| `awaiting_human` | **none** (confirmed: 0 rows in the live DB, 2026-09-11) |
-| `paused` | **none found in code — but 4 rows exist in the live DB.** See the correction below. |
+| `stuck` | **none** — the only one that held up (0 rows live; writer added 2026-09-10) |
+| `awaiting_human` | ~~none~~ → **`handler.py:433` and `:446`** |
+| `paused` | ~~none~~ → **`handler.py:718`** |
 
-> **Correction, 2026-09-11, from the live database.** A read-only probe of
-> `data/cognitive_run.db` (837 tasks) found `stuck` and `awaiting_human` at
-> zero, as this section predicted — and **`paused` at 4 rows.** The claim
-> below that all three "cannot be written" is therefore false as stated for
-> `paused`: whatever the code says, the rows are there.
+> ## ⚠️ RETRACTION, 2026-09-11 — two thirds of this section was wrong
 >
-> What is *not* yet established is whether a current code path writes it.
-> The rows may predate `handler_patch.py` being unwired, in which case the
-> code claim stands and only the "can never occur" phrasing was wrong. That
-> distinction needs the rows' timestamps, not an argument — `probe_goal_failure_readonly.py`
-> Q11 fetches them. Until then this section claims only what was verified:
-> no writer was found by code search, and four rows exist.
+> This section claimed three task statuses were declared, rendered, ranked,
+> read, and **unwritable**. Two of the three have live writers in
+> `handler.py`, which is an entry-point module, on routine paths:
+>
+> - **`awaiting_human`** — `handler.py:433` and `:446`, in the "blocked,
+>   need Jason" handler. When the system tells Jason it is stuck and needs
+>   him, it parks the active root in this state. Both call sites are in the
+>   normal message-to-Jason flow, one on the deduplicated branch and one
+>   after `locutus.deliver`.
+> - **`paused`** — `handler.py:718`, in `_handle_switch_project`: "Pause
+>   current project", immediately before activating the target.
+>
+> Only **`stuck`** was genuinely writerless, and that has been re-verified
+> without truncation.
+>
+> **How the error happened, precisely.** The search that established
+> "handler_patch.py is the only writer" was piped through `head -8`.
+> `handler.py:718` is line **24** of that grep's output. Eight lines were
+> read as the whole answer. The same truncation hid both writers.
+>
+> This matters more than the finding it broke: a search whose purpose is to
+> prove *absence* cannot be truncated, because the evidence for absence is
+> the part that got cut. Written up as `ENGINEERING_PRACTICE` §8.
+>
+> **What the live database says, and why it looked like confirmation.** The
+> probe found 0 `awaiting_human` rows, which read as proof of deadness and
+> is nothing of the sort: `run_cognitive.py:910` *clears* the state back to
+> `active` as soon as Jason sends a message. It is a transient state with a
+> writer and a resetter, so zero rows at rest is the expected reading, not
+> evidence of a missing writer. The 4 `paused` rows are all root tasks
+> (`parent_id IS NULL`), last updated 2026-04-24 and 2026-07-06 — exactly
+> what project-switching leaves behind.
+>
+> **The consequences below are retracted in full.** `run_cognitive.py:910`
+> and `:1020` are NOT dead branches; they handle a state the system really
+> enters. The `stuck` half of the finding stands.
 
 The only writers of the last three are in two modules that nothing
 imports:
@@ -282,10 +308,13 @@ to the `stuck` status and a `worker_stuck` failure_kind, instead of folding it
 into `failed` with a step-limit guess. `goals.detect_goal_failures` rule (a)
 was widened to count `stuck` in the same change — otherwise the new status
 would have quietly removed those tasks from goal-failure detection.
-`test_worker_stuck_status.py` covers both halves. `awaiting_human` has no
-writer and zero rows in the live DB, and `run_cognitive.py:910`/`:1020`
-remain dead branches. `paused` has no writer found in code but **4 rows in
-the live DB** — provenance unresolved, see the correction in §5b.)* `stuck`, `awaiting_human` and `paused` are in the
+`test_worker_stuck_status.py` covers both halves. **The rest of this item is
+RETRACTED — see §5b.** `awaiting_human` (`handler.py:433`, `:446`) and
+`paused` (`handler.py:718`) both have live writers on routine handler paths;
+the search that missed them was truncated with `head -8` and the writers sit
+at line 24 of its output. `run_cognitive.py:910`/`:1020` are not dead
+branches. Only the `stuck` third of this finding was real, and it is now
+fixed.)* `stuck`, `awaiting_human` and `paused` are in the
 `CHECK` at `db.py:467` and have live consumers, including two branches that
 can never fire: `run_cognitive.py:910` (reset `awaiting_human` when Jason
 messages) and `:1020` (route an `awaiting_human` root to a deliberation

@@ -3,10 +3,17 @@
 # not a module -- it defines a replacement _handle_new_project that no
 # longer matches handler.py's live signature usage.
 #
-# Notable only because line 11 is the ONLY writer of tasks.status
-# 'paused' anywhere in the tree, which is why that status can never
-# occur in the live database (STATE_TRANSITION_AUDIT §5b, proposal #45).
-# Delete once #45 decides that status's fate.
+# CORRECTION 2026-09-11: an earlier version of this header called this
+# file the ONLY writer of tasks.status 'paused' and concluded the status
+# could never occur. Both wrong. handler.py:718 writes it on a routine
+# path (_handle_switch_project: "Pause current project"), and the live
+# database holds 4 such rows. The audit's search was truncated with
+# head -8 and handler.py:718 sits at line 24 of it -- see
+# ENGINEERING_PRACTICE §8 and STATE_TRANSITION_AUDIT §5b.
+#
+# So this file is a dead COPY of live logic, not the origin of anything.
+# That makes it more dangerous, not less: a reader who greps for 'paused'
+# can land here and mistake a stale fragment for the real handler.
 # Census: docs/audit/LIVE_DEAD_CENSUS.md
 # ==============================================================
 # Modified _handle_new_project function

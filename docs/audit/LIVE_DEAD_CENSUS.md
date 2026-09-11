@@ -91,7 +91,8 @@ losing side of a design change that was never marked as one.
 | traps store, `trap_write` / `trap_query` | global | when the brainstormer decides to | **live** — `run_cognitive.py:1775`, `agents.py:1778`, `db.py:745` |
 | `task_manager.py` + `_capture_failure` → goal scratchpad, `task_events` | task | automatically | **dead, and superseded** — this is FAILURE_MEMORY_SPEC Part 1's *original* shape ("no new store yet", append to the pad). The `failures` table is a different, later design that does the same job better. Nothing imports it; its `task_events` table was never added |
 | `goals.py` + `db.increment_goal_failure_count` / `get_goal_failure_stats` + the four migrated columns (`db.py:862-865`) | **goal** | automatically, by scanning | **built, tested, unwired** — zero production callers |
-| `tasks.status` `stuck` / `awaiting_human` | task | automatically | **no writer** (STATE_TRANSITION_AUDIT §5b) |
+| `tasks.status` `stuck` | task | automatically | **had no writer** until 2026-09-10; one added (`worker_action_outcome`) |
+| `tasks.status` `awaiting_human` | task | automatically | **live** — `handler.py:433`, `:446`; an earlier claim that it had no writer is retracted, see §3b |
 
 Read that way the picture is much better than the first draft claimed, and
 the remaining gap is specific:
@@ -115,17 +116,6 @@ Two documentation consequences follow, both instances of §5's pattern:
   **"Automated failure capture — Missing — Critical."** That row is now
   false; `record_failure` is exactly that. See §5.
 
-### Why this still ranks high
-
-`OPEN_ITEMS #29` makes the first governed self-modification the semester's
-north star. The task-level record is in good shape. What is missing is
-everything that would aggregate it: no goal ever enters `failure_state`, no
-task ever reaches `stuck` or `awaiting_human`, and on the promotion side
-the ledger is bypassed by the watchdog (`PROMOTION_LEDGER_FINDINGS` #34)
-with terminal records collected by the write that creates them (#36). Fine
-per-event capture with nothing accumulating it is a weaker position than it
-looks.
-
 ### Why this ranks above the rest of the queue
 
 `OPEN_ITEMS #29` makes the first governed self-modification the semester's
@@ -133,9 +123,11 @@ north star. The mechanisms that would let anyone reconstruct what the
 system did to itself are: the promotion ledger (bypassed by the watchdog —
 `PROMOTION_LEDGER_FINDINGS` #34; terminal records collected by the write
 that creates them — #36), the task failure log (dead, above), the goal
-failure state (unreferenced, above), and the `stuck` / `awaiting_human`
-statuses (unwritable). Every one is compromised, and each was found
-separately, which is exactly how a systemic gap stays invisible.
+failure state (unreferenced, above), and — as originally written — the
+`stuck` / `awaiting_human` statuses. That last item is **retracted**:
+`awaiting_human` has live writers and only `stuck` lacked one. The
+remaining three stand, and each was found separately, which is how a
+systemic gap stays invisible.
 
 This is not an argument against the milestone. It is an argument about
 ordering.
@@ -154,9 +146,9 @@ afterwards (MD5 on the main file and the WAL).
 |---|---|
 | `failure_state` NULL for every goal | ✅ 103 / 103 NULL |
 | no `task_events` table | ✅ absent |
-| `stuck` unwritable | ✅ 0 rows |
-| `awaiting_human` unwritable | ✅ 0 rows |
-| `paused` unwritable | ❌ **4 rows** — see STATE_TRANSITION_AUDIT §5b |
+| `stuck` unwritable | ✅ 0 rows, and re-verified untruncated |
+| `awaiting_human` unwritable | ❌ **live writers at `handler.py:433`, `:446`** — 0 rows because `run_cognitive.py:910` clears it |
+| `paused` unwritable | ❌ **live writer at `handler.py:718`** — 4 rows, all roots |
 | `record_failure` is live and healthy | ⚠️ **9 rows, 2 of 5 kinds, none since 2026-08-23** |
 
 **The `paused` result is the fifth wrong claim this series has produced
@@ -164,7 +156,25 @@ from code reading.** The pattern is consistent enough to name: absence in
 the code is being reported as absence in the world, and the two are
 different claims requiring different evidence.
 
-**The `record_failure` result needs a discriminator, not an inference.**
+**RESOLVED 2026-09-11 (second probe run): the failures table is thin
+because the pipeline has been idle, not because capture is broken.** The
+database's newest activity of any kind is 2026-08-26; the newest `failures`
+row is 2026-08-23. Every one of the 10 `failed` tasks was last updated
+**2026-05-29 or earlier** — roughly three months *before* the failures
+window, and before the worker-path call sites existed at all (they landed
+`e669e32` / `a703951`, both 2026-08-22). So during the only window in which
+the worker-path capture existed and the pipeline ran, **no task entered
+`failed`**, and the three unobserved kinds had no opportunity to fire. The
+two kinds that did fire — `stuck_restrategize`, `review_absent` — are not
+worker-path.
+
+The honest status is therefore *unfalsified and unproven*: nothing suggests
+worker-path capture is broken, and nothing demonstrates it works. Only a
+live worker failure will settle it, and the database cannot say more. The
+original, more alarming reading is recorded below because the reasoning that
+produced it is the reusable part.
+
+**The `record_failure` result needed a discriminator, not an inference.**
 §3 of this document corrected an earlier error by asserting task-level
 capture "works". The live table holds 9 rows spanning 31 hours on
 2026-08-22/23, only `stuck_restrategize` (7) and `review_absent` (2), and
@@ -181,16 +191,26 @@ three are unobserved".
 **Why the #46 scan measures zero on this database.** Q5 reports 0 to mark
 and 0 to clear — not because nothing is failing, but because
 `detect_goal_failures` filters `status = 'active'` and **only 1 of 103
-goals is active** (79 done, 23 paused). The wiring is therefore safe to
+goals is active** (79 done, 23 paused). That goal is `goal_dc072e53`, a
+**direction** at priority 95 ("Advance Jason's core technical research…"),
+not the `goal_migration_default` sentinel a seeded reproduction had
+suggested it might be. Both roots sitting at `stuck_iterations = 3` belong
+to non-active goals (one paused, one done), so rule (b) cannot fire either,
+and every `done_refusal_count` is 0. The wiring is therefore safe to
 deploy and close to inert. Two consequences worth carrying forward:
 
 - The oscillation check (Q9) returned zero over an empty input set. It
   confirmed nothing. The property still rests on `_rule_hits` being shared
   and on `test_does_not_oscillate`.
 - Detection's blindness to paused goals is `GROUNDING_AUDIT` **F8** — the
-  still-open paused-dwell finding — arriving from a second direction. 23
-  parked goals, and the one sensor that could notice them declines to look.
-  Probe Q12 counts how many would qualify if it did.
+  still-open paused-dwell finding — arriving from a second direction. But
+  the first draft of this bullet overstated it, and Q12 says so:
+  **0 of the 23 paused goals would qualify under rule (a)** even if
+  detection looked at them. One root at `stuck_iterations = 3`
+  (`task_bb06f3da`, goal `goal_d7dec3bd`, paused) is one increment from
+  rule (b). So widening detection to paused goals is a real gap in
+  *coverage* and not a backlog of missed failures — F8's dwell concern
+  stands on its own merits, not on this.
 
 ## 4. Disposition of each dead module
 

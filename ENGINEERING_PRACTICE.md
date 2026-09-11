@@ -220,6 +220,34 @@ observation as health.
 **Registration is not reachability.** Assert position relative to the gate,
 not presence in the file.
 
+**Never truncate a search you are using to prove absence (added 2026-09-11).**
+The most consequential wrong claim of the 2026-09 audit series — that three
+task statuses had no writer anywhere in the tree — came from one pipe:
+
+```
+grep -rn "'paused'" --include=*.py . | grep -v ... | head -8
+```
+
+`handler.py:718` is line **24** of that output. Two of the three statuses
+had live writers on routine paths in an entry-point module, and the same
+`head -8` hid both. Eight lines were read as the whole answer, and the
+finding was published, annotated into the source files, and acted on before
+a live database contradicted it.
+
+The asymmetry is the point. When a search is looking for *a* hit, truncation
+is harmless — you found one. When it is establishing that there are *no*
+hits, the omitted tail is precisely the evidence, so `head` does not shorten
+the answer, it fabricates one. The rule: **an absence claim must come from
+a complete result — pipe to `wc -l` first, or `sort | uniq -c`, or read all
+of it.** If the output is too long to read, that is information about the
+claim, not permission to sample it.
+
+The same shape produced the other misses in that series: a status marker read
+for the state of the code, a stale local ref read for the state of the
+remote, dead module names read for the state of a subsystem. Every one is a
+cheap proxy standing in for the thing, and the absence case is the one where
+the substitution is invisible — nothing looks wrong about an empty result.
+
 The operational specifics — which files, which commands, which traps — live
 in `CLAUDE.md`, which loads automatically. This section is the reasoning
 behind them.
