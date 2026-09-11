@@ -742,10 +742,25 @@ class ConsolidationEngine:
         Marking is safe on a live database: failure_state has no reader that
         changes behaviour — the column was migrated ahead of the code that
         would write it (db.py:862-865) and has been NULL for every goal since.
-        Worst case is a wrong advisory value on a column nothing acts on, and
-        db.reset_goal_failure (db.py:2130) exists to undo it — this lane has
-        its reversal verb already, unlike the ones ENGINEERING_PRACTICE §9
-        was written about.
+        Worst case is a wrong advisory value on a column nothing acts on.
+
+        KNOWN RATCHET (§9 clause 2, reachability). db.reset_goal_failure
+        (db.py:2130) exists, but NOTHING IN PRODUCTION CALLS IT — nor
+        goals.record_recovery_attempt, nor anything that sets failure_state
+        to 'recovering'. detect_goal_failures only considers goals WHERE
+        failure_state IS NULL OR = 'recovering', so this scan makes
+        NULL -> 'failed' a one-way transition: automatic on the way in,
+        manual-only on the way out. A goal whose tasks are later retried and
+        succeed keeps failure_state = 'failed' indefinitely.
+
+        A reversal verb that nothing invokes is not an exit — that is the
+        clause, and this code is currently on the wrong side of it. The fix
+        is small (have this scan clear failure_state for goals that no
+        longer match any rule, making it self-correcting rather than
+        append-only) and is deliberately NOT taken here: it widens the scan
+        from marking to unmarking, which is a second behaviour on a live
+        database and wants reviewing on its own. Until then the harm is
+        bounded by nothing reading the column.
         """
         if GOAL_FAILURE_SCAN == "off":
             return 0
