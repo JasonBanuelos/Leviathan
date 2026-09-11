@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""READ-ONLY probe: what would the goal-failure scan do to the live DB?
+
+Answers the questions docs/audit/LIVE_DEAD_CENSUS.md and the #46 wiring
+could not answer without a live database. Safe to run while the pipeline
+is up: it opens the file with SQLite's `mode=ro` URI, so every write path
+raises instead of writing.
+
+WHY NOT JUST USE MiniDatabase: its __init__ calls initialize_schema() and
+_run_migrations(), both of which WRITE. Constructing it here would make this
+a second writer against a live WAL database while the pipeline holds it —
+the exact shape of the 2026-04-09 corruption (INCIDENT_REPORT.md §3). So
+this file never constructs one. It passes a read-only shim into the real
+goals.scan_failure_state instead, which means the numbers below come from
+the actual shipped code path rather than a paraphrase of it that could
+drift.
+
+WHY NOT sqlite3(1): not installed on ARC compute nodes (CLAUDE.md).
+
+Run (from the repo root, on the node that has data/cognitive_run.db):
+    python3 probe_goal_failure_readonly.py [path/to/cognitive_run.db]
+"""
+import os
+import sqlite3
+import sys
+
+DEFAULT_DB = "data/cognitive_run.db"
+
+
+class ReadOnlyDB:
+    """Minimal stand-in exposing the one method goals.py needs.
+
+    goals.scan_failure_state only ever calls db._get_connection() and runs
+    SELECTs through it. Handing it a read-only connection exercises the real
+    rule evaluation with no possibility of a write: if the shipped code ever
+    grows a write on this path, this probe raises OperationalError rather
+    than silently mutating production. That failure would itself be the
+    finding.
+    """
+
+    def __init__(self, path):
+        self.db_path = path
+
+    def _get_connection(self):
+        conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+
+def q(conn, sql, params=()):
+    try:
+        return conn.execute(sql, params).fetchall()
+    except sqlite3.Error as e:
+        return [{"__error__": f"{type(e).__name__}: {e}"}]
+
+
+def section(title):
+    print(f"\n{'=' * 68}\n{title}\n{'=' * 68}")
+
+
+def main():
+    path = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_DB
+    if not os.path.exists(path):
+        print(f"No database at {path!r}. Pass the path as argv[1].")
+        return 2
+    print(f"Probing {path} (read-only)\n"
+          f"size: {os.path.getsize(path) / 1e6:.1f} MB")
+    for side in ("-wal", "-shm"):
+        p = path + side
+        if os.path.exists(p):
+            print(f"  {side}: {os.path.getsize(p) / 1e6:.1f} MB")
+
+    db = ReadOnlyDB(path)
+    conn = db._get_connection()
+
+    # --- Q1. Does the census's "never populated" claim hold on real data? ---
+    section("Q1  failure_state distribution (census claims: all NULL)")
+    for r in q(conn, "SELECT COALESCE(failure_state,'<NULL>') AS s, "
+                     "COUNT(*) AS n FROM goals GROUP BY s ORDER BY n DESC"):
+        print(f"  {dict(r)}")
+    print("  Anything other than <NULL> means something writes failure_state")
+    print("  that the code audit did not find — report it, do not assume.")
+
+    # --- Q2. Task status census, incl. the three claimed-unwritable ones ---
+    section("Q2  tasks by status (census claims stuck/awaiting_human/paused = 0)")
+    for r in q(conn, "SELECT status, COUNT(*) AS n FROM tasks "
+                     "GROUP BY status ORDER BY n DESC"):
+        print(f"  {dict(r)}")
+
+    # --- Q3. Is record_failure actually firing in production? ---
+    section("Q3  failures table (claimed live; 5 failure_kinds)")
+    for r in q(conn, "SELECT failure_kind, COUNT(*) AS n FROM failures "
+                     "GROUP BY failure_kind ORDER BY n DESC"):
+        print(f"  {dict(r)}")
+    for r in q(conn, "SELECT COUNT(*) AS total, MIN(created_at) AS first, "
+                     "MAX(created_at) AS last FROM failures"):
+        print(f"  {dict(r)}")
+
+    # --- Q4. task_events: claimed absent from the schema ---
+    section("Q4  task_events table (claimed NOT to exist)")
+    rows = q(conn, "SELECT name FROM sqlite_master WHERE type='table' "
+                   "AND name IN ('task_events','failures','traps','goals','tasks')")
+    print(f"  tables present: {sorted(r['name'] for r in rows if 'name' in r.keys())}")
+
+    # --- Q5. THE DEPLOY QUESTION: first-run blast radius ---
+    section("Q5  what the first scan would do  ← the deploy-blocking number")
+    try:
+        import goals as goals_mod
+        to_mark, to_clear = goals_mod.scan_failure_state(db)
+        print(f"  would MARK  : {len(to_mark)} goal(s)")
+        print(f"  would CLEAR : {len(to_clear)} goal(s)")
+        reasons = {}
+        for _gid, reason in to_mark:
+            reasons[reason] = reasons.get(reason, 0) + 1
+        print(f"  by rule     : {reasons or '{}'}")
+        print("\n  First 25 goals that would be marked, with context to judge")
+        print("  whether the verdict is fair:")
+        for gid, reason in to_mark[:25]:
+            g = q(conn, "SELECT status, priority, kind, done_refusal_count, "
+                        "substr(description,1,60) AS d FROM goals WHERE id=?",
+                  (gid,))
+            t = q(conn, "SELECT status, COUNT(*) AS n FROM tasks "
+                        "WHERE goal_id=? GROUP BY status", (gid,))
+            gd = dict(g[0]) if g else {}
+            td = {dict(r).get("status"): dict(r).get("n") for r in t}
+            print(f"    {gid}  [{reason}]")
+            print(f"      goal : {gd}")
+            print(f"      tasks: {td}")
+        if len(to_mark) > 25:
+            print(f"    ... and {len(to_mark) - 25} more")
+    except Exception as e:
+        print(f"  !! scan_failure_state raised: {type(e).__name__}: {e}")
+        print("  If this is 'attempt to write a readonly database', the shipped")
+        print("  scan has a write on what is documented as a pure read — that")
+        print("  is a finding, not a probe bug. Report it verbatim.")
+
+    # --- Q6. Per-pass cost input ---
+    section("Q6  table sizes (the scan group-bys run every consolidation pass)")
+    for tbl in ("goals", "tasks", "failures", "memory_entries", "messages"):
+        r = q(conn, f"SELECT COUNT(*) AS n FROM {tbl}")
+        print(f"  {tbl:16s} {dict(r[0]) if r else '?'}")
+
+    # --- Q7. Rule (b)/(c) inputs, to judge whether they are near-threshold ---
+    section("Q7  rule (b)/(c) inputs — are these rules near firing?")
+    for r in q(conn, "SELECT stuck_iterations, COUNT(*) AS n FROM tasks "
+                     "WHERE parent_id IS NULL GROUP BY stuck_iterations "
+                     "ORDER BY stuck_iterations DESC LIMIT 10"):
+        print(f"  root stuck_iterations {dict(r)}   (rule b fires at >= 4)")
+    for r in q(conn, "SELECT done_refusal_count, COUNT(*) AS n FROM goals "
+                     "GROUP BY done_refusal_count ORDER BY done_refusal_count "
+                     "DESC LIMIT 10"):
+        print(f"  goal done_refusal_count {dict(r)}   (rule c fires at >= 2)")
+
+    conn.close()
+    print("\nDone. Nothing was written.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
