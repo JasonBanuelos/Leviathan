@@ -12,12 +12,16 @@ in the self-modification ledger; the shared rule this pair produced is
 deliberate and annotated in place (goals `done`, deliberations `concluded`),
 one is a genuine unannotated ratchet (`memory_entries`
 `superseded`/`decayed` — the way *in* is gated, the way *out* does not
-exist), one write path reports success on a no-op (`pin_memory`), and two
-lane (`goals.decomposition_status`) was not covered. `tasks.status` was
-covered in a later pass (§5b) and is the largest finding here: three of its
-eight values have no writer in live code, while live branches read them. A
-fourth finding arrived by accident: `GROUNDING_AUDIT` F5 is fixed in code and
-still marked open in the document.
+exist), and one write path reported success on a no-op (`pin_memory`, since
+fixed). One lane, `goals.decomposition_status`, was not covered.
+
+`tasks.status` was covered in a later pass (§5b) and was written up as the
+largest finding here — three of its eight values supposedly unwritable.
+**Two thirds of that is retracted**: `awaiting_human` and `paused` have live
+writers in `handler.py` that a truncated search missed. Only `stuck` was
+real, and it now has a writer. A separate finding arrived by accident:
+`GROUNDING_AUDIT` F5 was fixed in code and still marked open in the
+document, which turned out to be four of five unmarked findings.
 
 ---
 
@@ -256,7 +260,9 @@ does not write them either. They appear never to have been wired.
 ## 6. Proposed OPEN_ITEMS entries
 
 *Continuing the numbering `PROMOTION_LEDGER_FINDINGS` proposed through #40.
-Not written to `OPEN_ITEMS.md` — proposed for Jason to place.*
+**Placed in `OPEN_ITEMS.md` on 2026-09-11**: #41 in Next, #44/#47/#48 in Now,
+#42/#43/#46 in the done log, #45 in the done log as part-done/part-retracted.
+The text below is the evidence each item points back to.*
 
 **#41 · Memory supersession is a one-way door with no annotation.**
 `create_memory_entry` sets `status = 'superseded'` on the entry it replaces;

@@ -37,11 +37,101 @@ redeploy (with completed items marked) is **DEPLOY_NEXT.md**. *(§57 items
 §58 / GROUNDING Part 3 minimal core — validates the zombie-goal exit
 lane on real data. *(§57 fresh-eyes item 1.)*
 
+### 44 · Delete `task_manager.py`
+It calls itself *"the canonical path for all task status updates"* and
+nothing imports it, so a reader grepping for task lifecycle lands on a
+file that governs nothing. Superseded rather than unwired: its
+`_capture_failure` is FAILURE_MEMORY Part 1's original scratchpad shape,
+and `db.record_failure` → the `failures` table is the later design that
+won. Two stragglers to re-home first — `mark_task_stuck` (nearly moot now
+that `worker_action_outcome` writes `stuck`) and `resolve_tasks` (live
+counterpart: `handler._resolve_tasks`). Its `_log_task_event` inserts into
+a `task_events` table that does not exist in the schema, inside a
+try/except, so even calling it would have been a silent no-op.
+*(docs/audit/LIVE_DEAD_CENSUS.md #44.)*
+
+### 47 · Two documents still stale toward pessimism
+`failure_logging_infrastructure_audit.md` rates four `trap_write`
+components and "automated failure capture" as Missing/Critical; all have
+shipped. `FAILURE_MEMORY_SPEC.md` §7's progress log is empty though Parts
+2 and 3 landed and Part 1 landed in a different shape. `GROUNDING_AUDIT`
+is done — F4/F5/F7/F10 marked 2026-09-10. The durable fix is the
+discipline, not the sweep: the commit that ships a fix marks the finding.
+*(docs/audit/LIVE_DEAD_CENSUS.md #47.)*
+
+### 48 · Keep the live/dead census runnable
+`python3 live_dead_census.py` answers "is this file live?" in one command
+— import graph from the real entry points, production and test closures
+kept apart. Worth a line in RELAUNCH_RUNBOOK or the CI workflow **as a
+report, never a gate**: dead-on-purpose files are legitimate and the
+staged forks must not fail a build. The value is that the answer stops
+depending on whether someone thinks to grep.
+*(docs/audit/LIVE_DEAD_CENSUS.md #48.)*
+
 ---
 
 ---
 
 ## Next (post-deploy, roughly in order)
+
+### 41 · Memory supersession has no reversal verb
+`create_memory_entry` flips the superseded entry to `status='superseded'`;
+nothing anywhere restores one, and no comment says the one-way-ness is
+intended. The way *in* is gated (`db.py:4240-4256`, Jaccard ≥ 0.3 — F5's
+shipped fix); the way out does not exist, so a supersession that clears
+the threshold and is still wrong is unrecoverable through any actuator the
+system has. Either a `restore_memory` mirroring `resume_goal`
+(reason-required, chronicled) or an annotation at the write site with the
+rationale, per ENGINEERING_PRACTICE §9. F5 called the surviving row
+"reversible", which is true of the row and not of the system.
+*(docs/audit/STATE_TRANSITION_AUDIT.md #41.)*
+
+### 36 · A terminalized ledger record is GC'd by the write that terminalizes it
+`_mutate` (`promotion.py:165-177`) calls `_gc` immediately after the
+mutating function, and `_gc` drops terminal records with `promoted_at`
+older than `GC_AGE_DAYS = 7`. Any long-open record — exactly the ones
+`superseded_by_evolution` exists to settle — is already past the cutoff
+when it terminalizes, so the verdict is written and deleted in one atomic
+write and never observable. `chg_75698917` is the worked example: promoted
+2026-07-17, settled 2026-08-23, absent from the file today. Fix: GC on
+time-since-*terminalization*, or persist an audit trail before collecting.
+*(docs/audit/PROMOTION_LEDGER_FINDINGS.md #36.)*
+
+### 35 · `confirm_on_boot`'s `rejected` bucket is unreported and mislabelled
+`run_cognitive.py:638` guards the Matrix send on `in_effect_confirmed`
+only, so `rejected` reaches nobody, and it prints as *"orphaned staged
+record(s) rejected"* — a label describing only the oldest of three
+branches now feeding it. Has already fired once unreported
+(`cognitive-727728-runtime.log:34`, 2026-08-23). Notify on a non-empty
+`rejected`, list ids and target paths, relabel per branch.
+*(docs/audit/PROMOTION_LEDGER_FINDINGS.md #35.)*
+
+### 37 · `superseded_by_evolution` shipped with no spec entry and no test
+`c5febb8` added a terminal state and turned drift from signal into
+persisted verdict. `PROMOTE_CONFIRM_MVP_SPEC` describes neither;
+`test_promotion.py` predates it. The worker verified it at authoring time,
+but that verification lives in a DB column rather than the suite. Add spec
+text and tests for all three `confirm_on_boot` branches.
+*(docs/audit/PROMOTION_LEDGER_FINDINGS.md #37.)*
+
+### 38 · `test_code_change_requires_restart` is green by coincidence
+`test_promotion.py:104` uses `loaded_hash_fn=lambda _t: "irrelevant"`. The
+assertion it guards held under the old guard by construction; it now holds
+only because that literal is not a valid hash. A production-realistic stub
+inverts it. Rewrite to assert the intended invariant, or delete the
+comment claiming an invariant the code no longer carries.
+*(docs/audit/PROMOTION_LEDGER_FINDINGS.md #38.)*
+
+### 40 · #29 and `PRELIM_SKELETON` §3b are stale about promotion
+`OPEN_ITEMS.md:124` says the machinery *"has never successfully promoted a
+change"*; `writeup/PRELIM_SKELETON.md:433` says *"it has never landed a
+change."* There are 22 `[ctOS] promoted staged changes` commits, 19 between
+08-21 and 08-23, and four ledger records `in_effect` with
+`boot_confirmed: true`. The north star was met and the notes still call it
+pending. Correct carefully rather than quickly: what has *not* happened is
+a promotion a human reviewed before it went live. **Left unedited on
+purpose** — rewriting #29 is the substance of this item, not its prelude.
+*(docs/audit/PROMOTION_LEDGER_FINDINGS.md #40.)*
 
 ### 28 · The writeup — the field study nobody else has
 *Placed first in this section deliberately (2026-08-12).* The §57 career
@@ -665,6 +755,32 @@ interlock that grounds direction goals (GROUNDING §5). *(§53 items 4-5.)*
 
 ## Holding (needs Jason, or blocked on something above)
 
+### 34 · Ghost-promotion: the watchdog promotes on file presence, not on a ledger record
+`watchdog.sh:394-406` globs `.staged/*.py`; `:613-625` promotes and
+git-commits without a single ledger call. A worker told to write
+`.staged/<file>` — the *correct*, instructed behaviour — gets its change
+into live code and into git with no `staged_changes.json` record, no
+`reason`, no `created_by_cycle`, nothing for `confirm_on_boot` to confirm.
+Workers cannot call `request_promotion` (a brainstormer tool), so the only
+lane that can author a file is structurally unable to register it. Options:
+refuse to promote a `.staged/` file with no matching open record; have the
+watchdog write a `provenance: watchdog-sweep` record itself; or give
+workers a `request_promotion` equivalent. **Holding because it changes how
+self-modification is allowed to happen — a governance call, not a
+cleanup.** Pairs with #36: together they are why nobody can reconstruct
+what the system did to itself, which is the thing #29 needs.
+*(docs/audit/PROMOTION_LEDGER_FINDINGS.md #34.)*
+
+### 39 · The provenance scissor, three-bladed
+Structural cycles stamp `created_by_cycle` and log no reasoning;
+non-structural cycles log truncated reasoning and stamp no cycle id;
+workers persist reasoning in full and cannot create a ledger record at
+all. No lane produces both halves. Cheapest partial fix: have
+`request_promotion` accept and store an authoring `task_id`, and have
+whatever registers a swept `.staged/` file (#34) record the task that
+wrote it. Held with #34 — the fix shape depends on which option that one
+takes. *(docs/audit/PROMOTION_LEDGER_FINDINGS.md #39.)*
+
 ### 10 · Operating Agreement doc
 Falls out of the career/life conversations; wires into Locutus + the
 done-gate + confirm triggers. *(§57 item 9.)*
@@ -1222,3 +1338,74 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 - 2026-08-24 — DONE: #31 Phantom-completion fix ungated path. Modified _handle_project_complete to return PROJECT_COMPLETE and moved DB update to _handle_cycle_result, gating it out of PRIORITY 3. Updated [PLAN_HELD] to read actual DB status.
 - 2026-08-24 — DONE: #32 Promotion gate is py_compile only. Added offline test suite gate to watchdog.sh, refusing promotion if any test fails. Also added an age check to reject staged files older than their live counterparts.
 - 2026-08-24 — DONE: #33 Human edits register as unexplained drift. Added a check in promotion.py so that if a file is cleanly tracked in git HEAD, its divergence from pre-live and staged hashes is classed as SUPERSEDED_BY_EVOLUTION rather than DRIFT.
+
+- 2026-09-10 — DONE: **#42 `pin_memory` reported the attempt, not the
+  outcome.** The UPDATE was always guarded on `status='active'`, but the
+  method ignored `cursor.rowcount` and returned `True` unconditionally —
+  so pinning a superseded or decayed entry printed `[DB] Pinned memory X`,
+  returned True, and changed nothing. ENGINEERING_PRACTICE §8 inside the
+  database layer. Now returns `rowcount > 0` with a distinct no-op line,
+  matching the convention every sibling mutator already follows (`:1426`,
+  `:2658`, `:3351`, `:3952`, `:3971`). `context.py`'s `pin()` needed the
+  other half: it mapped ANY falsy return to "Pin budget exceeded", so the
+  truthful rowcount would have produced a false error for a non-active
+  entry — a status guard now sits ahead of the call, and with it plus the
+  existing not-found guard, False does mean budget. `339927c`,
+  test_pin_memory_rowcount.py (21 checks; confirmed the old `return True`
+  fails 2 of them). *(docs/audit/STATE_TRANSITION_AUDIT.md #42.)*
+
+- 2026-09-10 — DONE: **#43 GROUNDING_AUDIT F5 was fixed in code and
+  unmarked in the document.** F5's prescribed overlap gate is live at
+  `db.py:4240-4256`; it simply never got the FIXED marker its siblings
+  carry. The sweep it triggered found F4, F7 and F10 in the same state —
+  **four of five unmarked findings were stale**, so a reader triaging that
+  file would have ranked four closed findings as open P1/P2 work. All four
+  marked, dated. F8 is the only one genuinely open, and it called its shot:
+  "the honest silencer quietly becomes a permanent one" is the 25-paused /
+  0-active deadlock that arrived six weeks later. Found by accident —
+  `test_pin_memory_rowcount.py` tripped over the shipped fix.
+  *(docs/audit/STATE_TRANSITION_AUDIT.md #43.)*
+
+- 2026-09-10 — DONE: **#46 `goals.py` was complete, tested, and never
+  called.** Gen-2 goal-failure detection, imported by nothing but its own
+  test, so `failure_state` was NULL for every goal in the live database
+  however many of its tasks died — while task-level capture had been
+  working all along (`db.record_failure` → the `failures` table, five
+  sites). Wired into the consolidation pass as `_scan_goal_failures`,
+  beside the other pure-SQL detectors, behind
+  `LEVIATHAN_GOAL_FAILURE_SCAN` (on|detect|off). The first wiring
+  (`3981e5a`) marked without clearing and so introduced a §9 ratchet one
+  commit after §9 was written — `db.reset_goal_failure` existed and
+  nothing called it, which is not an exit. Closed in `b51ce23`:
+  `scan_failure_state` returns `(to_mark, to_clear)` from one snapshot and
+  the pass acts on both, sharing `_rule_hits` so the two directions cannot
+  drift and oscillate. Clearing deliberately does not inherit detection's
+  `status='active'` filter — that would freeze paused goals, the same
+  ratchet one level down. test_goal_failure_scan.py (26 checks).
+  **Measures zero on the live DB** and will until more than one goal is
+  active: only 1 of 103 is (79 done, 23 paused).
+  *(docs/audit/LIVE_DEAD_CENSUS.md #46.)*
+
+- 2026-09-11 — PART DONE / PART RETRACTED: **#45 "three task statuses are
+  declared, rendered, ranked, read — and cannot be written."** One third
+  was true. `stuck` genuinely had no writer: every worker that declared
+  itself stuck was recorded `failed` with a note guessing at step-limit
+  exhaustion, discarding what the worker had just said.
+  `worker_action_outcome` (`run_cognitive.py`) now maps `action='stuck'` →
+  `stuck` / `worker_stuck`, and `goals.detect_goal_failures` rule (a) was
+  widened to count `stuck` in the same change — writing a new terminal
+  status without that would have silently removed those tasks from
+  goal-failure detection, a regression that only ever fails in the
+  direction of noticing less. `3981e5a`, test_worker_stuck_status.py (9).
+  **The other two thirds are retracted.** `awaiting_human`
+  (`handler.py:433`, `:446`, the "blocked, need Jason" handler) and
+  `paused` (`handler.py:718`, `_handle_switch_project`) both have live
+  writers on routine paths in an entry-point module. The search that
+  concluded otherwise ended in `head -8`; `handler.py:718` is line **24**
+  of its output, and the same truncation hid both. The live DB's zero
+  `awaiting_human` rows read as confirmation and were not —
+  `run_cognitive.py:910` clears the state when Jason messages, so it is
+  transient and zero-at-rest is expected. `run_cognitive.py:910`/`:1020`
+  are NOT dead branches. Written up as ENGINEERING_PRACTICE §8: a search
+  proving *absence* cannot be truncated, because the omitted tail is the
+  evidence. *(docs/audit/STATE_TRANSITION_AUDIT.md #45.)*

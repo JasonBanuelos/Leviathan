@@ -254,7 +254,9 @@ gets read.
 
 ## 6. Proposed OPEN_ITEMS entries
 
-*Continuing the numbering `STATE_TRANSITION_AUDIT` proposed through #45.*
+*Continuing the numbering `STATE_TRANSITION_AUDIT` proposed through #45.
+**Placed in `OPEN_ITEMS.md` on 2026-09-11** — #44/#47/#48 in Now, #46 in the
+done log.*
 
 **#46 · `goals.py` is complete, tested, and never called.** *(SHIPPED
 2026-09-10. Wired into the consolidation pass as `_scan_goal_failures`,

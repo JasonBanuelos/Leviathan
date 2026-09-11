@@ -497,8 +497,11 @@ green.
 
 ## Proposed OPEN_ITEMS entries
 
-*Not written to `OPEN_ITEMS.md` — that file belongs to the live checkout and
-this commit is on an investigation branch. Proposed for Jason to place.*
+*Originally proposed rather than placed, because this commit was on an
+investigation branch. **All of #34-#40 were placed in `OPEN_ITEMS.md` on
+2026-09-11**: #35-#38 and #40 in Next, #34 and #39 in Holding (both change
+how self-modification is allowed to happen, which is a governance call).
+The text below is kept as the evidence each item points back to.*
 
 **#34 · Ghost-promotion: the watchdog promotes on file presence, not on a
 ledger record.** `watchdog.sh:394-406` globs `.staged/*.py`; `:613-625`
