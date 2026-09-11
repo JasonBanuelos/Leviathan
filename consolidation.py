@@ -744,47 +744,60 @@ class ConsolidationEngine:
         would write it (db.py:862-865) and has been NULL for every goal since.
         Worst case is a wrong advisory value on a column nothing acts on.
 
-        KNOWN RATCHET (§9 clause 2, reachability). db.reset_goal_failure
-        (db.py:2130) exists, but NOTHING IN PRODUCTION CALLS IT — nor
-        goals.record_recovery_attempt, nor anything that sets failure_state
-        to 'recovering'. detect_goal_failures only considers goals WHERE
-        failure_state IS NULL OR = 'recovering', so this scan makes
-        NULL -> 'failed' a one-way transition: automatic on the way in,
-        manual-only on the way out. A goal whose tasks are later retried and
-        succeed keeps failure_state = 'failed' indefinitely.
+        The scan runs in BOTH directions, and that is load-bearing rather
+        than a nicety. detect_goal_failures only considers goals WHERE
+        failure_state IS NULL OR = 'recovering', so marking alone would make
+        NULL -> 'failed' a one-way door: automatic in, manual-only out, with
+        a goal whose tasks were later retried and succeeded keeping
+        failure_state = 'failed' forever. db.reset_goal_failure existed the
+        whole time and nothing called it — a reversal verb nothing invokes
+        is not an exit (ENGINEERING_PRACTICE §9 clause 2), which is exactly
+        the defect this scan was written to sense, one level up.
 
-        A reversal verb that nothing invokes is not an exit — that is the
-        clause, and this code is currently on the wrong side of it. The fix
-        is small (have this scan clear failure_state for goals that no
-        longer match any rule, making it self-correcting rather than
-        append-only) and is deliberately NOT taken here: it widens the scan
-        from marking to unmarking, which is a second behaviour on a live
-        database and wants reviewing on its own. Until then the harm is
-        bounded by nothing reading the column.
+        So: detect_recovered_goals is the mirror of detect_goal_failures over
+        the same shared rule evaluation (goals._rule_hits). Sharing it is
+        what stops the two disagreeing — if they ever diverge, one marks
+        what the other clears and the scan oscillates once per pass.
+
+        Returns marked + cleared, so a pass that only heals still counts as
+        work done.
         """
         if GOAL_FAILURE_SCAN == "off":
             return 0
-        detected = goals_mod.detect_goal_failures(self.db)
-        if not detected:
+
+        # One snapshot for both directions — see goals.scan_failure_state on
+        # why this is not two calls.
+        detected, recovered = goals_mod.scan_failure_state(self.db)
+        if not detected and not recovered:
             return 0
 
         if GOAL_FAILURE_SCAN == "detect":
             for goal_id, reason in detected:
                 print(f"🩺 [GOAL_FAILURE:detect] would mark {goal_id}: {reason}")
+            for goal_id in recovered:
+                print(f"🩺 [GOAL_FAILURE:detect] would clear {goal_id}")
             return 0
 
-        marked = 0
+        changed = 0
         for goal_id, reason in detected:
             try:
                 goals_mod.mark_goal_failed(self.db, goal_id, reason)
-                marked += 1
+                changed += 1
                 print(f"🩺 [GOAL_FAILURE] {goal_id} → failed ({reason})")
             except Exception as e:
                 # mark_goal_failed already follows the never-raises pattern;
                 # this is belt-and-braces so one bad goal cannot cost the rest.
                 print(f"⚠️  [GOAL_FAILURE] could not mark {goal_id}: "
                       f"{type(e).__name__}: {e}")
-        return marked
+        for goal_id in recovered:
+            try:
+                goals_mod.clear_goal_failure(self.db, goal_id)
+                changed += 1
+                print(f"🩺 [GOAL_RECOVERED] {goal_id} → failure_state cleared")
+            except Exception as e:
+                print(f"⚠️  [GOAL_RECOVERED] could not clear {goal_id}: "
+                      f"{type(e).__name__}: {e}")
+        return changed
 
     def _build_scratchpad_distillation_prompt(
         self, goal_id: str, description: str, content: str
