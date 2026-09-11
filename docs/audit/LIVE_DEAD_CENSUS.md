@@ -149,7 +149,7 @@ are added in the same commit as this document.
 | module | disposition |
 |---|---|
 | `task_manager.py` | **Superseded.** Its `_capture_failure` is FAILURE_MEMORY Part 1's original scratchpad shape; `db.record_failure` → `failures` is the later design that won and is live. Delete rather than wire, once its two stragglers are re-homed: `mark_task_stuck` (the only writer of `stuck`, see #45) and `resolve_tasks` (live counterpart: `handler._resolve_tasks`). Revises #44, which was written assuming it was merely unwired. |
-| `goals.py` | **WIRED 2026-09-10** — `ConsolidationEngine._scan_goal_failures`, knob `LEVIATHAN_GOAL_FAILURE_SCAN` (on/detect/off), tests in `test_goal_failure_scan.py`. The census now classifies it `LIVE`, which is the check that it actually landed. #46 closed. |
+| `goals.py` | **WIRED 2026-09-10** — `ConsolidationEngine._scan_goal_failures`, knob `LEVIATHAN_GOAL_FAILURE_SCAN` (on/detect/off), tests in `test_goal_failure_scan.py`. The census now classifies it `LIVE`, which is the check that it actually landed. #46 closed. The first wiring (`3981e5a`) marked without clearing and so introduced a §9 ratchet of its own, closed in `b51ce23` — `scan_failure_state` now returns `(to_mark, to_clear)` from one snapshot and the pass acts on both. |
 | `staged_agents.py`, `staged_consolidation.py`, `staged_run_cognitive.py` | **Dead on purpose.** The re-porting reference for the Section A regressions (`STAGE_1_FAILURE_AUDIT`). Keep; annotate. |
 | `handler_patch.py` | **Superseded.** A two-line patch fragment; the only writer of task `paused`. Delete once #45 decides that status's fate. |
 | `patch_promotion.py` | **Spent.** A one-off patch script against `promotion.py`. |

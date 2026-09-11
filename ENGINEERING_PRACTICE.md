@@ -286,6 +286,21 @@ its exit verb should be gated no more tightly — ideally less. `pause_goal`
 sits behind the structural claim; `resume_goal` is ungated. That ordering
 is what `afabb91` bought, and it is the ordering to preserve.
 
+**Worked example, from the day this section was written.** Wiring
+`goals.py` into the consolidation pass (`3981e5a`) gave every goal an
+automatic `NULL → failure_state='failed'` transition. `db.reset_goal_failure`
+existed and had existed all along — and nothing called it, so the new
+transition was one-way the moment it shipped. Clause 1 was satisfied (a
+reversal verb exists) and clause 2 was not (nothing reaches it), which is
+the distinction the clause is for. Closed in `b51ce23` by making the scan
+clear as well as mark. Two details generalise: the clearing path must not
+inherit the marking path's scope filter — restricting clears to `active`
+goals would have frozen paused ones, the same ratchet one level down — and
+both directions must share one rule evaluation, or they disagree and the
+system oscillates between marking and clearing forever. **A two-way lane is
+two halves of one decision; splitting them across two functions is how they
+drift.**
+
 **The class is not ours, and not a disease of long-running systems.**
 `writeup/RELATED_SYSTEMS.md` §6.3 and §8d found two vendors documenting it
 in their own troubleshooting pages. OpenHands, on event automations:
