@@ -339,8 +339,11 @@ def _send_system_notification(matrix, db: MiniDatabase, msg: str) -> bool:
     # door is open, else stashes into the living draft for delivery when quiet
     # hours end. deliver() owns the save_message on actual send. A held message
     # still counts as handled (True) — it is not a duplicate to re-emit.
+    # urgency_for() decides routine vs fire from one definition rather than
+    # this call site growing its own; almost everything here is routine.
     import locutus
-    result = locutus.deliver(db, matrix, msg, urgency="routine")
+    result = locutus.deliver(db, matrix, msg,
+                             urgency=locutus.urgency_for(msg))
     return bool(result.get("ok"))
 
 
@@ -437,9 +440,16 @@ def _handle_needs_human(output, db, matrix, worker_runner, reviewer_runner, load
     
     # Route through Locutus's send door. A "blocked, need you" note is routine,
     # not fire — it can wait until morning rather than waking Jason (LOCUTUS_SPEC
-    # §3). deliver() owns the save on actual send.
+    # §3), and the 🛑 prefix deliberately does NOT earn fire urgency.
+    #
+    # But `fire` had no emitter anywhere in the system, which made the
+    # documented promise that distress "always passes" false in the way that
+    # matters: it passed the altitude classifier and then waited thirteen
+    # hours behind the door. urgency_for() escalates the narrow class where
+    # morning is genuinely too late — an emergency, or something irreversible
+    # about to happen — and leaves ordinary "blocked, need you" routine.
     import locutus
-    locutus.deliver(db, matrix, msg, urgency="routine")
+    locutus.deliver(db, matrix, msg, urgency=locutus.urgency_for(msg))
 
     if active_root:
         try:

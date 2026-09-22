@@ -620,7 +620,7 @@ def main():
                 "read_jason_message": _make_read_jason_tool(db),
                 "set_jason_timezone": _make_set_timezone_tool(db),
                 "get_current_time": _make_get_current_time_tool(db),
-                "set_availability": locutus.make_set_availability_tool(db, matrix),
+                "set_availability": locutus.make_set_availability_tool(db, matrix),  # (state, until=None)
                 # Living-draft read/rewrite (OPEN_ITEMS #17): the held draft
                 # is editable, not append-only — refine a report before it
                 # goes out. Rewrites pass the salience altitude gate.
@@ -1020,20 +1020,51 @@ def main():
                     print(f"📨 {len(unread)} message(s) | No active project")
                 print(f"{'='*50}")
 
-                # Try fast-path classification first
-                fast_result = classify_and_route(
-                    unread_messages=unread,
-                    root_task=active_root,
-                    db=db, matrix=matrix, loader=loader,
-                    worker_runner=worker_runner, reviewer_runner=reviewer_runner,
-                    context_builder=context_builder, brainstormer=brainstormer
-                )
-                
-                if fast_result is not None:
-                    # Fast-path handled it
-                    _handle_cycle_result(fast_result, active_root, db)
+                # Locutus owns the inbound voice (LOCUTUS_SPEC §4.6). It
+                # answers chat itself — one model call, no brainstormer cycle,
+                # which is where the cost win lives since most traffic is chat
+                # — and escalates work carrying the inbound packet (Jason's
+                # verbatim quote as the spec, Locutus's framing as advisory)
+                # instead of the one-word label classify_and_route produced
+                # after throwing the message away.
+                #
+                # Every fault route returns 'escalate' and falls through to
+                # that old fast path, unchanged, so this can only add a lane:
+                # LEVIATHAN_LOCUTUS_INBOUND=off restores the previous
+                # behaviour exactly.
+                from agents import HandlerResult as _HR
+                inbound_packet = None
+                handled = False
+                try:
+                    routed = locutus.inbound(
+                        db, matrix, unread, root_task=active_root)
+                except Exception as e:
+                    print(f"⚠️  Locutus inbound raised "
+                          f"({type(e).__name__}: {e}) — falling back")
+                    routed = {"route": "escalate", "reason": "exception"}
+
+                if routed.get("route") == "conversational":
+                    _handle_cycle_result(_HR.SENT_MESSAGE, active_root, db)
+                    handled = True
+                elif routed.get("route") == "work":
+                    inbound_packet = routed.get("packet")
                 else:
-                    # Fall back to full brainstormer
+                    print(f"↩️  Locutus deferred "
+                          f"({routed.get('reason', 'unknown')}) — fast path")
+                    fast_result = classify_and_route(
+                        unread_messages=unread,
+                        root_task=active_root,
+                        db=db, matrix=matrix, loader=loader,
+                        worker_runner=worker_runner,
+                        reviewer_runner=reviewer_runner,
+                        context_builder=context_builder,
+                        brainstormer=brainstormer
+                    )
+                    if fast_result is not None:
+                        _handle_cycle_result(fast_result, active_root, db)
+                        handled = True
+
+                if not handled:
                     result = _run_brainstormer_cycle(
                         brainstormer=brainstormer,
                         context_builder=context_builder,
@@ -1042,6 +1073,7 @@ def main():
                         reviewer_runner=reviewer_runner,
                         root_task=active_root,
                         unread_messages=unread,
+                        inbound_packet=inbound_packet,
                     )
                     _handle_cycle_result(result, active_root, db)
                 continue
@@ -1566,6 +1598,7 @@ def _run_brainstormer_cycle(
     deliberation_focus=None,
     cycle_reason=None,
     stale_leaf_review=None,
+    inbound_packet=None,
 ):
     """
     Run one full brainstormer invocation: build context → explore → decide → handle.
@@ -1706,6 +1739,7 @@ def _run_brainstormer_cycle(
         project_state_str=project_state_str,
         structural_mode=structural_mode,
         walltime_remaining_s=_walltime_remaining(),
+        inbound_packet=inbound_packet,
     )
 
     # --- Set up context tools ---

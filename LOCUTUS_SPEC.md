@@ -124,7 +124,9 @@ Jason-notes), different task framing:
 - **Fire** — immediate bypass.
 
 ### 4.5 DND by voice (Phase 1)
-A Locutus tool `set_availability(state, until=None)` mirroring `set_jason_timezone`:
+A Locutus tool `set_availability(state, until=None)` mirroring
+`set_jason_timezone` (the `until` horizon shipped 2026-09-22; before that the
+argument was dropped and every override expired at the next 9am):
 - "going to bed" / "in meetings till 3" → writes `do_not_disturb_until` to
   `system_state`.
 - "back" / "awake" → clears it.
@@ -183,7 +185,8 @@ front-of-house seat, not the planner.
    commits at 09:00; a `fire` sends immediately; a second flag before commit
    *revises* the draft rather than queuing a second message; Jason messaging at
    01:00 commits the pending draft and resets DND.
-2. **Phase 2 — inbound voice.** `locutus_inbound()` replaces `classify_and_route`:
+2. **Phase 2 — inbound voice.** ✅ *(salience half 2026-07-20; inbound half
+   2026-09-22 — see §8.)* `locutus_inbound()` replaces `classify_and_route`:
    conversational solo-reply (planner untouched), work-request escalation with
    the inbound packet. *Smoke test:* "hi" gets a Locutus reply with no
    brainstormer cycle; "build me an app that does X" escalates with the verbatim
@@ -425,5 +428,180 @@ client + caching, limiter slot, narrative cap, wiring greps); full offline
 suite green (39 files). Still deferred: the auto-cadence flip (Jason),
 PDF variant if wanted, Phase 2 inbound voice.
 
-*(Phase 2 inbound voice, Phase 4 people-model + confidence — land here as
-they ship.)*
+### Design review — five findings, fixed ✅ (shipped 2026-09-22, branch `claude/locutus-design-feedback-ppogeu`; OPEN_ITEMS #49)
+
+A review of the shipped design (Jason asked "how does the design of Locutus
+look to you?"). The architecture held up — the chokepoint over the schema
+surgery, the single living draft, the fail-closed door, the gate-once
+invariant. Five defects, each reproduced against the real modules before
+being called one, and each now pinned by a test.
+
+**1 · The door silenced Jason's own conversation.** `_in_active_conversation`
+exempted a reply from the altitude and dedup gates but not from the door, and
+`commit_pending(force=...)` fires at the top of the poll — *before* the cycle
+that composes the reply. Observable result: Jason asked a question at 01:00
+and the answer sat in the draft until 09:00, reaching him only if he messaged
+again. §4.4 always intended otherwise ("Jason sends any message — he's
+available now"), but that was written for a `locutus_inbound` that composes
+and commits in one call; with the inbound half unbuilt the hook fired a beat
+early and nothing else could open the door. `door_open` now has an explicit
+precedence — **explicit available > explicit DND > active conversation >
+quiet hours** — so "going to bed" still beats the 30-minute window that
+saying it necessarily creates. Separate knob (`LOCUTUS_DOOR_ACTIVE_WINDOW_S`)
+from the gate-bypass window: the two answer different questions ("did he ask
+for this?" vs "is he awake?") and must be tunable apart.
+
+**2 · A failed flush destroyed the overnight draft.** `deliver` cleared the
+pending draft *before* `_raw_send`, so one transport blip lost a night's
+accumulation with no way to recover it — while `commit_pending`, the same
+operation, had the ordering right all along. `deliver` now clears only after
+the transport confirms, and on failure retains the new text alongside the
+draft so the next open-door poll retries the whole thing.
+
+**3 · One word disarmed the altitude gate.** `_is_obligated` matched
+`\bstuck\b` anywhere and returned a *total* bypass, so a three-marker
+housekeeping post-mortem containing "the goal was stuck in decomposition" —
+or merely quoting the `stuck_iterations` counter — passed the gate
+completely. That is the 618486 shape the gate exists to stop, and the prompt
+published the magic words. Self-referential patterns now require first-person
+framing ("I'm stuck", "I've gotten stuck", "I'm blocked"). The #19 guarantee
+is unchanged: real distress still passes, and a model writing "I'm stuck" to
+dodge the gate has told Jason it is stuck, in his words, which he can act on.
+
+**4 · The draft separator collided with report content.** `DRAFT_SEP` was
+`"\n\n---\n\n"` — exactly a markdown rule, and Phase 3 ships reports. A
+held two-part report read as two items, and a revision replaced only the half
+it resembled, stitching the new report's first half onto the old report's
+second half and delivering that as one coherent-looking message. Storage and
+presentation are now separate: `DRAFT_SEP` is U+001E RECORD SEPARATOR (no
+model emits it, no HTML/markdown report contains it) and `render_draft`
+converts it to the rule on the way out. Legacy drafts carrying literal `---`
+are read as ONE opaque item — safe, and the conservative direction.
+
+**5 · "Always passes" was not true.** `fire` was plumbed with no emitter
+anywhere, so a 🛑 distress signal bypassed the *classifier* and then waited
+behind the *door* until morning — while `_ALTITUDE_HINT` and the prompt both
+said distress "always passes", which any reader takes as a delivery promise.
+Both now say precisely what the bypass does, and `urgency_for()` gives the
+fire lane real callers from one definition: 🚨, "emergency", "irreversible".
+It deliberately excludes 🛑 — "blocked, need you" stays routine per §8's
+original decision. `LOCUTUS_FIRE_ENABLED=off` disables the escalation.
+
+**Also:** §4.5's `until` argument, dropped by the first implementation while
+the prompt still offered "offline until Friday" as an `unavailable` trigger —
+a signal that silently lapsed the next morning and resumed delivering into a
+channel Jason had said was dark. `set_availability(state, until=None)` now
+parses durations (`2h`, `45m`, `3d`), clock times (`3pm`, `15:30`), weekdays
+(`friday`), and dates, resolved in Jason's zone, capped at
+`MAX_AVAILABILITY_DAYS` (14) so an override always self-heals, and *says so*
+when it cannot parse rather than silently falling back. Plus: `door_open`'s
+self-contradicting docstring rewritten, and its recency check now honours the
+`now` it is handed (the report cadence asks about 02:00, not wall-clock now —
+caught by `test_report_digest.py`, which is exactly what that test is for).
+
+**Two more, found by replaying the fixes end to end** — both pre-existing,
+both made *reachable* by the fixes above, which is why an end-to-end replay
+is worth running after a change and not only a test suite:
+
+**6 · The conversation window was a blanket exemption.** `_in_active_conversation`
+exempted *everything* sent inside it from the altitude gate, on the reasoning
+that Jason's own answers must not be gated away from him. True for an answer;
+false for an unrelated post-mortem that happens to fire at 01:10 while he is
+asking about a benchmark — and once finding 1 let an active conversation open
+the **door** too, riding the window stopped meaning "held until morning" and
+started meaning "reaches him now". The bypass now also requires topical
+overlap with what he actually said (`LOCUTUS_TOPIC_OVERLAP`, stopword-filtered
+content words; two shared words always suffice). He asks about drift flags →
+the drift-flag answer still passes. He asks about a benchmark → the
+reactivation post-mortem is refused as it always should have been. A message
+too short to judge ("ok", "yes") stays permissive, the same direction the bare
+window chose.
+
+**7 · A `fire` dumped the held draft with it — contract changed.**
+`deliver` flushed the pending draft alongside any open-door send, and `fire`
+took that path even through a *shut* door. So an emergency at 3am would have
+arrived with the night's routine updates stapled to it: content Jason was
+deliberately spared, delivered by the mechanism meant to spare him. The draft
+now flushes only when the door is genuinely open; a fire bypassing a shut door
+carries itself alone and the routine half still waits for morning. This was
+already understood at one call site — `make_set_availability_tool` sends its
+hold notice through `_raw_send` precisely to dodge the fire flush — and that
+per-site workaround stopped scaling the moment `urgency_for` gave `fire` real
+callers. **`test_locutus.py`'s "fire flushed draft + msg" assertion was
+changed, not worked around**; the replacement test states why in place.
+
+**Accepted tradeoff:** a due 3-day report can now land at 02:00 if Jason
+happens to be mid-conversation. He is demonstrably awake, the cadence is
+72h, and the alternative is the silence finding 1 removed — but it is a
+behaviour change worth watching on the first live overnight conversation.
+
+### Phase 2, inbound half — `locutus_inbound` ✅ (shipped 2026-09-22, branch `claude/locutus-design-feedback-ppogeu`; OPEN_ITEMS #49)
+
+The last unbuilt piece of the original four phases, and the one that makes
+Locutus a **seat** rather than a filter. Everything shipped before this was
+subtractive — refuse, hold, collapse — which is what produced finding 1
+above: in a purely subtractive design nothing is empowered to decide "this
+one should go now."
+
+`locutus.inbound(db, matrix, unread, root_task=...)` replaces
+`classify_and_route`, which spent a model call producing a one-word label and
+then **threw the message away**.
+
+**The two lanes (§4.6):**
+- **Chat** → Locutus composes the reply in the *same* call that classifies,
+  delivers it through the door, and the brainstormer is never invoked. One
+  call instead of one cycle.
+- **Work** → escalates carrying the inbound packet: `jason_quote` (verbatim,
+  the whole batch, labelled in-context as **the specification**),
+  `locutus_framing` (labelled **advisory**, explicitly losing to the quote),
+  `conversation_excerpt`, `routing_meta`. Rendered as a PROTECTED
+  "Inbound request from Jason" section above the raw messages.
+
+**Why the routing floor can afford to be paranoid.** Today every message that
+is not a clean CLEAR_TASK/COMPLEX already costs a full cycle. So anything
+this router escalates costs exactly what it costs now, and anything it
+answers itself is pure saving — a false "this is work" is free while a false
+"this is chat" loses a request. Two mechanical floors exploit that asymmetry,
+both able to push only *toward* escalation:
+- **`awaiting_human` never routes to chat**, decided before any model call.
+  The project is awaiting_human because the system asked Jason a question and
+  stopped; whatever he says next is the answer, *including a bare "yes"*.
+  GROUNDING_AUDIT F3 is the story of exactly that approval being eaten at the
+  front door, and no classifier gets a vote on it.
+- **`_WORK_FLOOR_PATTERNS`** overrides a "chat" verdict on approval/decision,
+  direction-change, request-framing, build-imperative and correction
+  vocabulary.
+
+**And the grounding rule that matters most**, carried in the system prompt:
+Locutus does not have the system's working memory. If answering honestly
+would need anything outside its context — task state, file contents, what a
+cycle concluded, whether something shipped — that is work, not chat. Never
+guess at status to keep a conversation going.
+
+**Every fault escalates.** Unparseable response, model exception, empty
+batch, a reply the altitude gate refuses, `LEVIATHAN_LOCUTUS_INBOUND=off` —
+all return `route='escalate'` and fall through to `classify_and_route`
+unchanged. The fallback is the behaviour this replaces, so the new lane can
+only add; the kill switch restores the old path exactly. (Note for
+OPEN_ITEMS #27's scale-fragile tagging: the classifier fast path survives as
+that fallback, not as the primary lane.)
+
+**Verification.** `test_locutus_inbound.py` 71/71 (both lanes, the packet's
+quote-beats-framing precedence, the `awaiting_human` floor deciding *without*
+a model call, each work-floor category, every fault path, tolerant JSON
+parsing, draft-flush-on-inbound, and the packet rendering into a **real
+built `ContextManifest`** rather than a grep for the call site).
+`test_locutus_door_fixes.py` 73/73 (all seven findings above, each written
+against the reproduction that found it). `test_locutus.py` 44/44 — two
+assertions changed for finding 7's deliberate contract change, the rest
+untouched. Unchanged and green: `test_locutus_salience.py` 56/56,
+`test_report_digest.py` 36/36, `test_report_composer.py` 38/38. **Full suite:
+50 files, 0 failing, with real imports** — pydantic, nio and openai were
+installed in this sandbox, so `agents.py`, `handler.py` and `run_cognitive.py`
+were genuinely imported and exercised rather than `py_compile`-checked as in
+the Phase 1 entry.
+
+**Still deferred:** Phase 4 (people-model depth + confidence-sense); the
+report auto-cadence flip (Jason's format sign-off); a PDF variant.
+
+*(Phase 4 people-model + confidence — lands here as it ships.)*

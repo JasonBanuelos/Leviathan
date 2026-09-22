@@ -97,13 +97,38 @@ def test_deliver_and_commit():
         check("held1 flagged held", held1.get("held") is True)
         check("draft accumulated both", "alpha" in db.get_pending_draft() and "beta" in db.get_pending_draft())
 
-        # Fire bypasses the closed door and flushes the draft with it.
+        # Fire bypasses the closed door — and carries ONLY itself.
+        #
+        # Contract changed 2026-09-22: this used to assert that a fire
+        # flushed the held draft with it. It should not. The door is shut,
+        # so the held content is routine content Jason was deliberately
+        # spared; an emergency that wakes him at 3am with three status
+        # updates stapled to it is not the emergency he needs to read, and
+        # the routine half can still wait for morning. The old behaviour was
+        # already understood to be wrong at one call site —
+        # make_set_availability_tool sends its hold notice through _raw_send
+        # specifically to dodge the fire flush — and that per-site workaround
+        # stopped scaling once urgency_for() gave `fire` real callers.
         fire = locutus.deliver(db, mx, "URGENT", urgency="fire")
         check("fire sent", fire.get("sent") is True)
-        check("fire flushed draft + msg", len(mx.sent) == 1 and "alpha" in mx.sent[0] and "URGENT" in mx.sent[0])
-        check("draft cleared after flush", db.get_pending_draft() is None)
+        check("fire carries only itself through a shut door",
+              mx.sent == ["URGENT"])
+        check("held draft survives the fire",
+              "alpha" in db.get_pending_draft()
+              and "beta" in db.get_pending_draft())
+
+        # An open door still flushes alongside — nothing is being spared then.
+        db.clear_availability()
+        mx.sent.clear()
+        open_send = locutus.deliver(db, mx, "epsilon", urgency="routine")
+        check("open door flushes the draft with the send",
+              open_send.get("sent") is True and len(mx.sent) == 1
+              and "alpha" in mx.sent[0] and "epsilon" in mx.sent[0])
+        check("draft cleared after the open-door flush",
+              db.get_pending_draft() is None)
 
         # Re-stash, then commit_pending(force) delivers it (Jason messaged).
+        db.set_dnd_until(far)
         mx.sent.clear()
         locutus.deliver(db, mx, "gamma", urgency="routine")
         committed = locutus.commit_pending(db, mx, force=True)

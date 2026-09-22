@@ -16,8 +16,12 @@ defaulting to the ``LEVIATHAN_DONE_GATE`` ramp):
 - **Altitude** — internal housekeeping (reactivation post-mortems, drift-flag
   churn, decomposition mechanics) never reaches Jason: a text carrying two or
   more distinct housekeeping markers is refused with a correctable hint.
-  Obligated signals (distress, 🛑/🚨), ``fire`` urgency, and an active
-  conversation (Jason messaged recently — he is steering) always pass.
+  First-person distress (🛑/🚨, "I'm stuck", "I need you"), ``fire`` urgency,
+  and an active conversation (Jason messaged recently — he is steering) are
+  exempt from *this gate*. Exempt from the gate is not the same as sent:
+  only ``fire`` bypasses the door as well (:func:`urgency_for` decides which
+  texts earn it — an emergency or something irreversible, never the ordinary
+  "blocked, need you", which is routine by design).
 - **Dedup** — a send similar to one that recently went out collapses into the
   living draft *even with the door open*, under a short flush-hold, so Jason
   gets one consolidated revision instead of a drip of near-duplicates (the
@@ -31,10 +35,19 @@ editable, not append-only — "refine the held report before morning" is a
 so everything that can reach the outbound pipe is gated exactly once, on the
 way in.
 
-Quiet hours default to 20:00–09:00 in Jason's local timezone (env-overridable).
-Explicit voice-set availability (``set_availability``) overrides the inferred
-window in either direction and auto-expires at the next 9am so state never
-sticks.
+Quiet hours default to 20:00–09:00 in Jason's local timezone (env-overridable),
+but an ACTIVE CONVERSATION opens the door regardless of the clock: if Jason
+messaged inside the door window he is awake and owed an answer now, not at
+09:00. Explicit voice-set availability (``set_availability``) overrides both
+directions and outranks the conversational window, so "going to bed" wins over
+the 30 minutes that saying it creates. An override auto-expires — at the next
+9am, or at the horizon Jason named, capped by ``MAX_AVAILABILITY_DAYS`` — so
+state never sticks.
+
+Phase 2, inbound half (:func:`inbound`): Jason's messages are classified by
+Locutus rather than by a one-word classifier that discarded them. Chat is
+answered here, in one call, with no brainstormer cycle; work escalates with an
+inbound packet whose verbatim quote is the spec.
 
 This module sits low in the layering: it depends only on :mod:`timeutil` and on
 the ``db``/``matrix`` objects passed in — no imports of db.py or run_cognitive.py,
@@ -44,10 +57,11 @@ so it introduces no cycles.
 import os
 import re
 import json
-from datetime import timedelta
+from datetime import timedelta, timezone as _timezone
 
 from timeutil import (
     now_utc, to_local, format_clock, in_quiet_hours, next_local_hour, age,
+    resolve_timezone,
 )
 
 # Door shut during these local hours unless an explicit availability override
@@ -55,12 +69,37 @@ from timeutil import (
 QUIET_START_HOUR = int(os.environ.get("LOCUTUS_QUIET_START", "20"))
 QUIET_END_HOUR = int(os.environ.get("LOCUTUS_QUIET_END", "9"))
 
-# Separator between accumulated items in the living draft. Distinctive on
-# purpose: the dedup collapse needs to recover the individual held items to
-# revise one in place, and a bare "\n\n" is indistinguishable from a blank
-# line inside a single item. Renders as a horizontal rule when flushed —
-# a multi-item held draft reads as separated items to Jason.
-DRAFT_SEP = "\n\n---\n\n"
+# Separator between accumulated items in the living draft. The dedup collapse
+# needs to recover the individual held items to revise one in place, so the
+# boundary must be unambiguous.
+#
+# TWO separators, deliberately. Storage and presentation used to be the same
+# string ("\n\n---\n\n"), which silently corrupted structured content: a
+# report whose own body contained a markdown rule was read as two held items,
+# and a later revision replaced only the half it resembled — stitching the new
+# report's first half onto the old report's second half and delivering the
+# result as one coherent-looking message. U+001E RECORD SEPARATOR is a control
+# character that no model emits in prose and no HTML/markdown report contains,
+# so item boundaries are now unforgeable by construction.
+DRAFT_SEP = "\n\n\x1e\n\n"
+
+# What the storage delimiter renders as on the way out to Jason: the
+# horizontal rule that makes a multi-item held draft read as separated items.
+DRAFT_RENDER_SEP = "\n\n---\n\n"
+
+
+def render_draft(text: str) -> str:
+    """Storage form → what Jason reads.
+
+    Drafts written before the storage/render split carry literal '---' rules
+    and pass through untouched: to the collapse logic such a draft is ONE
+    opaque item, which is safe (it can still be appended to or replaced
+    wholesale, just not sub-segmented) and is exactly the conservative
+    direction — no legacy draft can be mis-split by the new code.
+    """
+    if not text:
+        return text
+    return text.replace(DRAFT_SEP, DRAFT_RENDER_SEP)
 
 
 def salience_gate_mode() -> str:
@@ -86,18 +125,69 @@ def salience_gate_mode() -> str:
 # — outcomes and decisions instead of mechanics — is exactly what the
 # refusal hint asks for, so most "dodges" are the fix working.
 #
-# Obligated signals are checked FIRST and always pass (§57: genuine distress
-# interrupts any time). 🛑 is the needs_human prefix — "I need Jason" must
-# never be eaten (the #19 lesson).
+# Obligated signals are checked FIRST and bypass the altitude classifier
+# (§57: genuine distress interrupts any time). 🛑 is the needs_human prefix —
+# "I need Jason" must never be eaten (the #19 lesson).
+#
+# NOTE what this bypass does and does not do: it exempts the text from the
+# ALTITUDE classifier, not from the send door. An obligated message still
+# waits for the door unless it is also tagged `fire` (see _FIRE_PATTERNS /
+# urgency_for). Saying "always passes" without that qualifier is how the
+# docs came to promise a delivery guarantee the code never made.
+#
+# The self-referential patterns require FIRST-PERSON framing on purpose.
+# A bare r"\bstuck\b" matched any occurrence of the word, so a three-marker
+# housekeeping post-mortem ("the goal was stuck in decomposition", or any
+# text quoting the `stuck_iterations` counter) disarmed the gate completely —
+# and that is precisely the 618486 shape the gate exists to stop. Tightening
+# the trigger to a claim the system makes about ITSELF keeps the #19
+# guarantee (a real "I'm stuck" still passes) while closing the accidental
+# trip. A model that writes "I'm stuck" purely to dodge the gate has not
+# dodged anything useful: it has told Jason it is stuck, in Jason's words,
+# which he can see and act on.
 _OBLIGATED_PATTERNS = [
     r"🛑", r"🚨",
-    r"\bstuck\b",
+    r"\bi(?:'m| am)\s+(?:completely\s+|totally\s+|really\s+)?stuck\b",
+    r"\bi(?:'ve| have)\s+(?:gotten|got)\s+stuck\b",
+    r"\bi(?:'m| am)\s+blocked\b",
     r"\birreversible\b",
     r"\bneed (?:you|your|jason)\b",
-    r"\bgone idle\b",
+    r"\bi(?:'ve| have)\s+gone idle\b",
     r"\bnot sure (?:i|it) (?:built|did|actually)\b",
     r"\bemergency\b",
 ]
+
+# The narrow subset that also bypasses the DOOR (urgency='fire'): things that
+# genuinely justify waking Jason at 3am. Deliberately excludes 🛑 — the
+# needs_human prefix — because "blocked, need you" is routine by design
+# (LOCUTUS_SPEC §8: it can wait until morning). What is left is the class
+# where morning is too late: an emergency, or something irreversible about to
+# happen. Set LOCUTUS_FIRE_ENABLED=off to disable the escalation entirely.
+_FIRE_PATTERNS = [
+    r"🚨",
+    r"\bemergency\b",
+    r"\birreversible\b",
+]
+
+
+def fire_enabled() -> bool:
+    return os.environ.get("LOCUTUS_FIRE_ENABLED", "on").strip().lower() not in (
+        "off", "0", "false", "no")
+
+
+def urgency_for(text: str, default: str = "routine") -> str:
+    """The urgency a caller should hand :func:`deliver` for ``text``.
+
+    One definition of "this cannot wait for morning", so call sites do not
+    each grow their own. Returns 'fire' only for the narrow _FIRE_PATTERNS
+    class; everything else keeps the caller's default.
+    """
+    if not text or not fire_enabled():
+        return default
+    low = text.lower()
+    if any(re.search(p, low) for p in _FIRE_PATTERNS):
+        return "fire"
+    return default
 
 # A text is housekeeping when ≥2 DISTINCT categories match. One marker alone
 # never refuses — a real report may legitimately mention "the decomposition
@@ -148,19 +238,102 @@ def _housekeeping_markers(text: str) -> list:
     return matched
 
 
-def _in_active_conversation(db) -> bool:
-    """True when Jason messaged within LOCUTUS_REPLY_WINDOW_S (default 30
-    min). The altitude contract targets the system's *unattended* noise —
-    618486 blasted while Jason was away all day. When he is actively
-    talking, he asked for what he's getting and can steer; gating his own
-    answers away from him (e.g. he asks about drift flags, the reply
-    mentions drift flags) would be the false positive that matters most."""
-    window = int(os.environ.get("LOCUTUS_REPLY_WINDOW_S", "1800"))
+def _last_jason_age_s(db, now=None):
+    """Seconds since Jason last said anything, or None if unknown.
+
+    ``now`` is honoured because door_open() takes an explicit clock — the
+    report cadence asks "would the door be open at 02:00?" about a moment
+    that is not wall-clock now, and a recency check measured against the
+    real clock would answer a different question than the one asked.
+    """
     try:
         ts = db.get_last_message_time("jason")
-        return ts is not None and age(ts).total_seconds() < window
+        if ts is None:
+            return None
+        return age(ts, now=now).total_seconds()
     except Exception:
+        return None
+
+
+# Function words that say nothing about topic. Small and length-filtered on
+# purpose — this is a relevance hint, not a linguistics project.
+_STOPWORDS = {
+    "the", "and", "with", "that", "this", "what", "was", "were", "for",
+    "you", "your", "are", "has", "have", "had", "not", "but", "from",
+    "they", "them", "its", "how", "did", "does", "out", "any", "all",
+    "can", "get", "got", "now", "still", "just", "about", "there", "here",
+    "been", "will", "would", "could", "should", "when", "where", "who",
+}
+
+
+def _content_words(text: str) -> set:
+    return {w for w in _significant_words(text) if w not in _STOPWORDS}
+
+
+def _in_active_conversation(db, text: str = None) -> bool:
+    """True when Jason messaged within LOCUTUS_REPLY_WINDOW_S (default 30
+    min) AND — when ``text`` is given — what we are about to send is
+    plausibly about what he asked.
+
+    The window exists because the altitude contract targets the system's
+    *unattended* noise: 618486 blasted while Jason was away all day. When he
+    is actively talking he asked for what he's getting and can steer, and
+    gating his own answers away from him (he asks about drift flags, the
+    answer mentions drift flags) is the false positive that matters most.
+
+    The topical check closes the other end of that hole. A bare time window
+    exempts EVERYTHING sent inside it, so an unrelated post-mortem fired at
+    01:10 rode a conversation about a benchmark straight through the gate —
+    and once the door also opens for an active conversation, riding the
+    window means reaching Jason immediately rather than merely being held.
+    Overlap with his own words separates "this is the answer he asked for"
+    from "this is noise that happened to coincide".
+
+    Unjudgeable cases stay permissive (fewer than two content words in his
+    message — "ok", "yes" — tell us nothing about topic), which is the same
+    direction the bare window chose.
+    """
+    window = int(os.environ.get("LOCUTUS_REPLY_WINDOW_S", "1800"))
+    elapsed = _last_jason_age_s(db)
+    if elapsed is None or elapsed >= window:
         return False
+    if text is None:
+        return True
+    try:
+        rows = db.get_recent_messages(limit=10)
+    except Exception:
+        return True
+    asked = set()
+    for msg in rows:
+        if msg.get("sender") == "jason":
+            asked |= _content_words(msg.get("content") or "")
+    if len(asked) < 2:
+        return True
+    threshold = float(os.environ.get("LOCUTUS_TOPIC_OVERLAP", "0.2"))
+    shared = asked & _content_words(text)
+    # Two shared content words is a strong signal however long his message
+    # was; below that, the ratio decides — one shared word out of five ("send
+    # me the audit status" → an audit report) is the answer he asked for, one
+    # out of twenty is a coincidence.
+    if len(shared) >= 2:
+        return True
+    return (len(shared) / len(asked)) >= threshold
+
+
+def _door_active_conversation(db, now=None) -> bool:
+    """True when Jason is at the keyboard at ``now``, for DOOR purposes.
+
+    Separate knob from the gate-bypass window above because the two answer
+    different questions — "did he ask for this?" versus "is he awake?" —
+    and a future tuning of one must not silently move the other. Defaults
+    to the same 30 minutes: a full brainstormer cycle can take minutes to
+    compose the reply to a message, so a tighter window would re-open the
+    very hole this exists to close.
+    """
+    default = os.environ.get("LOCUTUS_REPLY_WINDOW_S", "1800")
+    window = int(os.environ.get("LOCUTUS_DOOR_ACTIVE_WINDOW_S", default))
+    elapsed = _last_jason_age_s(db, now=now)
+    return elapsed is not None and 0 <= elapsed < window
 
 
 def _altitude_verdict(db, text: str) -> dict:
@@ -171,7 +344,7 @@ def _altitude_verdict(db, text: str) -> dict:
     """
     if _is_obligated(text):
         return {"housekeeping": False, "matched": [], "bypass": "obligated_signal"}
-    if _in_active_conversation(db):
+    if _in_active_conversation(db, text):
         return {"housekeeping": False, "matched": [], "bypass": "active_conversation"}
     matched = _housekeeping_markers(text)
     return {"housekeeping": len(matched) >= 2, "matched": matched, "bypass": None}
@@ -183,8 +356,11 @@ _ALTITUDE_HINT = (
     "reaches Jason. If this genuinely matters to him, re-express what it "
     "MEANS for him (the outcome, the decision he'd care about, the risk) "
     "without the internal mechanics. If it is ops noise, don't send it — "
-    "chronicle or journal it instead. Genuine distress ('I'm stuck', 'about "
-    "to do something irreversible', 🛑) always passes."
+    "chronicle or journal it instead. First-person distress ('I'm stuck', "
+    "'I need you', 🛑) is never refused by this gate — but passing the gate "
+    "is not the same as sending: it still waits for the send door unless it "
+    "is genuinely urgent (an emergency, or something irreversible), which "
+    "routes immediately."
 )
 
 
@@ -291,12 +467,29 @@ def _active_until(stored, now) -> bool:
 def door_open(db, now=None) -> bool:
     """Whether a routine message may go out right now.
 
-    Precedence: an explicit 'available' override opens the door regardless of
-    the clock; an explicit DND shuts it regardless of the clock; otherwise the
-    inferred quiet-hours window decides. Best-effort — any failure defaults to
-    *open* so a state bug silences the system rather than the reverse... except
-    that would risk the 2am blast, so on a clock-read failure we treat it as the
-    safe direction (open only outside a hard error) — see the try/except below.
+    Precedence, highest first:
+
+    1. An explicit 'available' override opens the door regardless of the clock.
+    2. An explicit DND shuts it regardless of the clock — and regardless of
+       rule 3. "Going to bed" must beat the 30-minute conversational window
+       that saying it necessarily creates, or the system would keep talking
+       for half an hour after being told to stop.
+    3. An ACTIVE CONVERSATION opens it: Jason messaged within the door window,
+       so he is demonstrably awake and waiting on an answer.
+    4. Otherwise the inferred quiet-hours window decides.
+
+    Rule 3 closes the hole this door shipped with. `_in_active_conversation`
+    exempted a reply from the altitude and dedup gates but not from the door,
+    and `commit_pending(force=...)` fires at the top of the poll — BEFORE the
+    cycle that composes the reply. The observable result: Jason asked a
+    question at 01:00 and the answer sat in the draft until 09:00, reaching
+    him only if he messaged again. That is precisely the silence
+    `run_cognitive`'s CASUAL fall-through calls "the price of never going
+    silent on Jason", collected anyway at the last gate.
+
+    Best-effort: any failure holds the door CLOSED. A delayed message is
+    recoverable (commit_pending retries once the fault clears, and nothing is
+    lost); a 2am blast is not.
     """
     now = now or now_utc()
     try:
@@ -304,24 +497,28 @@ def door_open(db, now=None) -> bool:
             return True
         if _active_until(db.get_dnd_until(), now):
             return False
+        if _door_active_conversation(db, now=now):
+            return True
         tz = db.get_jason_timezone()
         local = to_local(now, tz)
         return not in_quiet_hours(local, QUIET_START_HOUR, QUIET_END_HOUR)
     except Exception as e:
-        # A bug here should not strand messages forever, but also must not blast
-        # at 2am. Hold (closed) on error: commit_pending will retry once the
-        # fault clears, and nothing is lost.
         print(f"⚠️  Locutus door check error (holding): {type(e).__name__}: {e}")
         return False
 
 
 def deliver(db, matrix, text: str, urgency: str = "routine") -> dict:
     """Send ``text`` now if the door is open (or ``urgency='fire'``), else stash
-    it into the living draft. An open-door send first flushes any held draft so
-    nothing is left stranded behind the new message.
+    it into the living draft.
+
+    An **open-door** send first flushes any held draft, so nothing is stranded
+    behind the new message. A ``fire`` through a **shut** door does not: it
+    carries itself alone and the held routine content keeps waiting for
+    morning, which is the whole point of having been held.
 
     Phase 2: the salience gate runs first (OPEN_ITEMS #6). ``fire`` bypasses
-    everything — a genuine emergency must never be eaten or merged."""
+    the gates and the door — a genuine emergency must never be eaten or
+    merged — but it is not a licence to deliver everything else with it."""
     if not text or not text.strip():
         return {"ok": False, "error": "empty message"}
 
@@ -344,7 +541,8 @@ def deliver(db, matrix, text: str, urgency: str = "routine") -> dict:
             print(f"[SALIENCE:warn] would refuse housekeeping send "
                   f"(matched: {matched}): {text[:120]}")
 
-    if urgency == "fire" or door_open(db):
+    door_is_open = door_open(db)
+    if urgency == "fire" or door_is_open:
         # ── Dedup: a send similar to one that recently went out does not
         # re-ping Jason — it collapses into the living draft under a short
         # flush-hold, delivering later as one consolidated revision (or
@@ -352,7 +550,7 @@ def deliver(db, matrix, text: str, urgency: str = "routine") -> dict:
         # Bypassed in an active conversation for the same reason as
         # altitude: if Jason just asked, holding the answer because it
         # resembles an earlier one is a conversational black hole.
-        if gated and not _in_active_conversation(db):
+        if gated and not _in_active_conversation(db, text):
             similar = _recent_similar_sent(db, text)
             if similar:
                 if mode == "enforce":
@@ -379,17 +577,55 @@ def deliver(db, matrix, text: str, urgency: str = "routine") -> dict:
                 print(f"[SALIENCE:warn] would collapse (similar to a send "
                       f"{similar['age_s']}s ago, jaccard "
                       f"{similar['similarity']}): {text[:120]}")
-        pending = db.get_pending_draft()
-        if pending:
-            text = pending + DRAFT_SEP + text
-            db.clear_pending_draft()
-        sent = _raw_send(matrix, text)
+        # Flush any held draft alongside this send so nothing is stranded
+        # behind the new message. The draft is cleared only AFTER the
+        # transport confirms — clearing first meant a single network blip
+        # destroyed a night's accumulated draft with no way to recover it
+        # (commit_pending has always had this ordering right; deliver did
+        # not, and the two are the same operation).
+        #
+        # But ONLY when the door is genuinely open. A `fire` bypassing a shut
+        # door carries itself and nothing else: it is 3am, the held content is
+        # routine content Jason was deliberately spared, and an emergency that
+        # arrives with three status updates stapled to it is not the emergency
+        # he needs to read. The draft stays held for morning. This was already
+        # understood at one call site — make_set_availability_tool sends its
+        # hold notice through _raw_send precisely to dodge a fire flush — and
+        # that workaround does not scale now that `fire` has real callers, so
+        # the rule lives here instead.
+        pending = db.get_pending_draft() if door_is_open else None
+        outgoing = (pending + DRAFT_SEP + text) if pending else text
+        rendered = render_draft(outgoing)
+        sent = _raw_send(matrix, rendered)
         if sent:
+            if pending:
+                db.clear_pending_draft()
             try:
-                db.save_message("system", text)
+                db.save_message("system", rendered)
             except Exception:
                 pass
-        return {"ok": sent, "sent": sent, "urgency": urgency}
+            return {"ok": True, "sent": True, "urgency": urgency,
+                    "flushed_draft": bool(pending)}
+        # Transport failed. Stash the new text with the draft rather than
+        # dropping it, so the next open-door poll retries the whole thing.
+        #
+        # A failed FIRE lands in the routine draft too, which silently
+        # downgrades its urgency to "next time the door opens". That is still
+        # the right trade — reaching Jason in the morning beats never — but a
+        # downgraded emergency must not be a silent event, so it is logged as
+        # one and named in the result.
+        if not pending:
+            db.append_pending_draft(text, separator=DRAFT_SEP)
+        else:
+            db.rewrite_pending_draft(outgoing)
+        out = {"ok": False, "sent": False, "held": True,
+               "reason": "send_failed_retained", "urgency": urgency}
+        if urgency == "fire":
+            print("🚨 [LOCUTUS] a FIRE send failed the transport and was "
+                  "retained in the routine draft — it now waits for the "
+                  "door instead of bypassing it. Retry if it still matters.")
+            out["downgraded_from_fire"] = True
+        return out
 
     # ── Door shut → stash. In enforce mode the stash collapses (similar
     # held item replaced, not duplicated); warn/off keep the plain append.
@@ -428,14 +664,135 @@ def commit_pending(db, matrix, force: bool = False) -> bool:
                 return False
         except Exception:
             pass
-    if _raw_send(matrix, pending):
+    rendered = render_draft(pending)
+    if _raw_send(matrix, rendered):
         try:
-            db.save_message("system", pending)
+            db.save_message("system", rendered)
         except Exception:
             pass
         db.clear_pending_draft()
         return True
     return False
+
+
+# ── Availability horizons (LOCUTUS_SPEC §4.5 `until`) ──────────────────────
+# The spec signature is set_availability(state, until=None); the first
+# implementation dropped `until` and always expired at the next 9am, while
+# the brainstormer prompt still offered "offline until Friday" as a trigger
+# for 'unavailable'. That signal silently expired the next morning and the
+# system started delivering into a channel Jason had said was dark.
+
+_WEEKDAYS = {
+    "monday": 0, "mon": 0, "tuesday": 1, "tue": 1, "tues": 1,
+    "wednesday": 2, "wed": 2, "thursday": 3, "thu": 3, "thur": 3, "thurs": 3,
+    "friday": 4, "fri": 4, "saturday": 5, "sat": 5, "sunday": 6, "sun": 6,
+}
+_DUR_RE = re.compile(r"^(\d+)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours"
+                     r"|d|day|days)$")
+_CLOCK_RE = re.compile(r"^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$")
+_DATE_RE = re.compile(r"^(\d{4})-(\d{1,2})-(\d{1,2})$")
+_DATETIME_RE = re.compile(r"^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})$")
+
+# No availability override may outlive this, however it was phrased. The
+# auto-expiry is what makes a stuck state self-heal (LOCUTUS_SPEC §8); a
+# parser that honoured "until next March" would hand that property back.
+MAX_AVAILABILITY_DAYS = int(os.environ.get("LOCUTUS_MAX_AVAILABILITY_DAYS", "14"))
+
+
+def _parse_until(raw, now, tz):
+    """Parse a voice-set availability horizon → (aware UTC datetime, error).
+
+    Accepts durations ('2h', '45m', '3d'), clock times ('3pm', '15:30'),
+    weekday names ('friday' → that day at the quiet-hours end hour),
+    'tomorrow', dates ('2026-09-30') and datetimes ('2026-09-30 14:00').
+    Everything is resolved in Jason's local zone and returned as UTC.
+
+    On failure returns (None, reason) rather than guessing, so the caller can
+    fall back to the next-9am default and SAY that it did. A horizon that
+    silently lands somewhere other than where Jason said it should is worse
+    than not supporting horizons at all.
+    """
+    if raw is None:
+        return None, None
+    text = str(raw).strip().lower()
+    if not text:
+        return None, None
+    for prefix in ("until ", "till ", "til ", "through ", "for "):
+        if text.startswith(prefix):
+            text = text[len(prefix):].strip()
+    if text in ("next 9am", "morning", "tomorrow morning", "9am"):
+        return next_local_hour(now, tz, QUIET_END_HOUR), None
+
+    zone = resolve_timezone(tz)
+    local_now = now.astimezone(zone)
+
+    def _localize(dt_local):
+        return dt_local.replace(tzinfo=zone).astimezone(_timezone.utc)
+
+    m = _DUR_RE.match(text)
+    if m:
+        n, unit = int(m.group(1)), m.group(2)
+        if unit.startswith("m"):
+            delta = timedelta(minutes=n)
+        elif unit.startswith("h"):
+            delta = timedelta(hours=n)
+        else:
+            delta = timedelta(days=n)
+        return now + delta, None
+
+    if text == "tomorrow":
+        target = (local_now + timedelta(days=1)).replace(
+            hour=QUIET_END_HOUR, minute=0, second=0, microsecond=0)
+        return _localize(target.replace(tzinfo=None)), None
+
+    if text in _WEEKDAYS:
+        ahead = (_WEEKDAYS[text] - local_now.weekday()) % 7
+        if ahead == 0:
+            ahead = 7
+        target = (local_now + timedelta(days=ahead)).replace(
+            hour=QUIET_END_HOUR, minute=0, second=0, microsecond=0)
+        return _localize(target.replace(tzinfo=None)), None
+
+    m = _DATETIME_RE.match(text)
+    if m:
+        y, mo, d, hh, mm = (int(g) for g in m.groups())
+        try:
+            target = local_now.replace(year=y, month=mo, day=d, hour=hh,
+                                       minute=mm, second=0, microsecond=0)
+        except ValueError:
+            return None, f"'{raw}' is not a real date/time"
+        return _localize(target.replace(tzinfo=None)), None
+
+    m = _DATE_RE.match(text)
+    if m:
+        y, mo, d = (int(g) for g in m.groups())
+        try:
+            target = local_now.replace(year=y, month=mo, day=d,
+                                       hour=QUIET_END_HOUR, minute=0,
+                                       second=0, microsecond=0)
+        except ValueError:
+            return None, f"'{raw}' is not a real date"
+        return _localize(target.replace(tzinfo=None)), None
+
+    m = _CLOCK_RE.match(text)
+    if m:
+        hh = int(m.group(1))
+        mm = int(m.group(2) or 0)
+        ampm = m.group(3)
+        if ampm == "pm" and hh < 12:
+            hh += 12
+        elif ampm == "am" and hh == 12:
+            hh = 0
+        if hh > 23 or mm > 59:
+            return None, f"'{raw}' is not a real clock time"
+        target = local_now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if target <= local_now:
+            target = target + timedelta(days=1)
+        return _localize(target.replace(tzinfo=None)), None
+
+    return None, (f"could not read '{raw}' as a time. Use a duration (2h, "
+                  "45m, 3d), a clock time (3pm, 15:30), a weekday (friday), "
+                  "or a date (2026-09-30).")
 
 
 def make_set_availability_tool(db, matrix=None):
@@ -458,17 +815,41 @@ def make_set_availability_tool(db, matrix=None):
     _AVAILABLE = {"available", "awake", "back", "up", "online", "here"}
     _DEFAULT = {"default", "clear", "auto", "reset", "normal"}
 
-    def set_availability_tool(state: str) -> str:
+    def set_availability_tool(state: str, until=None) -> str:
         s = (state or "").strip().lower()
         now = now_utc()
         tz = db.get_jason_timezone()
-        until = next_local_hour(now, tz, QUIET_END_HOUR)
-        until_str = until.strftime("%Y-%m-%d %H:%M:%S")
-        local = to_local(until, tz)
+
+        # Horizon: what Jason actually said, else the next-9am default.
+        horizon, parse_error = _parse_until(until, now, tz)
+        capped = False
+        if horizon is None:
+            horizon = next_local_hour(now, tz, QUIET_END_HOUR)
+        else:
+            ceiling = now + timedelta(days=MAX_AVAILABILITY_DAYS)
+            if horizon > ceiling:
+                horizon, capped = ceiling, True
+            elif horizon <= now:
+                horizon = next_local_hour(now, tz, QUIET_END_HOUR)
+                parse_error = (parse_error or
+                               f"'{until}' is already in the past")
+        until_str = horizon.strftime("%Y-%m-%d %H:%M:%S")
+        local = to_local(horizon, tz)
         until_local = (
+            f"{local.strftime('%a %b %-d')} {format_clock(local)} "
+            f"{local.strftime('%Z') or tz}"
+        ) if (horizon - now) > timedelta(hours=24) else (
             f"{local.strftime('%A')} {format_clock(local)} "
             f"{local.strftime('%Z') or tz}"
         )
+        notes = []
+        if parse_error:
+            notes.append(f"Could not use the horizon you gave ({parse_error}) "
+                         f"— fell back to {until_local}.")
+        if capped:
+            notes.append(f"Horizon capped at {MAX_AVAILABILITY_DAYS} days "
+                         f"({until_local}) so the override always self-heals; "
+                         f"set it again if the window is genuinely longer.")
         if s in _UNAVAILABLE:
             notice_sent = False
             if matrix is not None:
@@ -493,17 +874,24 @@ def make_set_availability_tool(db, matrix=None):
                        "send another confirmation." if notice_sent else
                        "Confirm back briefly (e.g. 'Night — I'll hold "
                        "anything non-urgent till morning')."))
-            return json.dumps({
+            out = {
                 "ok": True, "state": "unavailable", "until_local": until_local,
                 "notice_sent": notice_sent,
                 "hint": hint,
-            })
+            }
+            if notes:
+                out["notes"] = notes
+            return json.dumps(out)
         if s in _AVAILABLE:
             db.set_available_until(until_str)
-            return json.dumps({
+            out = {
                 "ok": True, "state": "available", "until_local": until_local,
-                "hint": "Send door is open through quiet hours until morning.",
-            })
+                "hint": (f"Send door is forced open through quiet hours "
+                         f"until {until_local}."),
+            }
+            if notes:
+                out["notes"] = notes
+            return json.dumps(out)
         if s in _DEFAULT:
             db.clear_availability()
             return json.dumps({"ok": True, "state": "default"})
@@ -540,7 +928,11 @@ def make_draft_tools(db):
                 "held": False,
                 "note": "No outbound draft is currently held.",
             })
-        content = db.get_pending_draft() or ""
+        # Rendered, not stored: the model should read what Jason will read,
+        # and a control character in the middle of the draft is noise to it.
+        # A rewrite comes back as ONE item, which is correct — a wholesale
+        # rewrite IS one living thing.
+        content = render_draft(db.get_pending_draft() or "")
         out = {
             "held": True,
             "chars": meta["chars"],
@@ -620,6 +1012,333 @@ def make_draft_tools(db):
         "read_pending_draft": read_pending_draft,
         "rewrite_pending_draft": rewrite_pending_draft,
     }
+
+
+# ── Phase 2: the inbound voice (LOCUTUS_SPEC §4.6) ─────────────────────────
+# Replaces run_cognitive.classify_and_route, which spent a model call to
+# produce a one-word label and then THREW THE MESSAGE AWAY: CLEAR_TASK built
+# a task out of the raw batch with boilerplate success criteria and no
+# framing, and CASUAL fell through to a full brainstormer cycle. Locutus
+# classifies and — when the message is chat — answers in the SAME call, so
+# the common case costs one call instead of one cycle, and work escalates
+# carrying a packet instead of a label.
+#
+# The cost argument is strictly one-directional, which is why the routing
+# floor below can afford to be paranoid: today EVERY message that is not a
+# clean CLEAR_TASK/COMPLEX already costs a full cycle. Anything this router
+# escalates costs exactly what it costs now; anything it answers itself is
+# pure saving. So a false "this is work" is free and a false "this is chat"
+# loses a request — and the floor is tuned to that asymmetry.
+
+
+def inbound_enabled() -> bool:
+    """Kill switch for the Phase 2 inbound path (LEVIATHAN_LOCUTUS_INBOUND).
+    Off restores the classify_and_route fast path exactly."""
+    return os.environ.get(
+        "LEVIATHAN_LOCUTUS_INBOUND", "on"
+    ).strip().lower() not in ("off", "0", "false", "no")
+
+
+# Deterministic floor under the model's routing judgement. Matching ANY of
+# these forces the work route no matter what the model said — it can only
+# push toward escalation, never toward chat, so a miscalibrated model cannot
+# swallow a request. Deliberately includes the approval/decision vocabulary
+# that GROUNDING_AUDIT F3 lost ("a short needs_human approval eaten").
+_WORK_FLOOR_PATTERNS = {
+    "approval/decision": (r"\b(?:go ahead|do it|go for it|approved?|proceed|"
+                          r"ship it|send it|sounds good,? (?:do|go)|"
+                          r"yes,? (?:do|go|please|build|make|start))\b"),
+    "direction change": (r"\b(?:stop|cancel|abort|pause|resume|drop that|"
+                         r"switch to|instead of|change of plan|new priority|"
+                         r"deprioriti[sz]e|priorit(?:y|ise|ize))\b"),
+    "request framing": (r"\b(?:can you|could you|would you|please|i want you|"
+                        r"i need you|i'd like you|let's|lets|your task|"
+                        r"new project|task for you|work on)\b"),
+    "build imperative": (r"\b(?:build|implement|refactor|deploy|rewrite|"
+                         r"write up|set up|fix|debug|investigate|research|"
+                         r"draft|design|audit|review|migrate)\b"),
+    "correction": (r"\b(?:that's wrong|thats wrong|not what i|you misread|"
+                   r"redo|try again|revert|undo|you broke)\b"),
+}
+
+
+def _work_floor_markers(text: str) -> list:
+    return [name for name, pat in _WORK_FLOOR_PATTERNS.items()
+            if re.search(pat, text, re.IGNORECASE)]
+
+
+_INBOUND_SYSTEM = (
+    "You are Locutus, the front-of-house voice of Jason's autonomous system. "
+    "You are the only part of the system that talks to Jason directly. Two "
+    "jobs, in this order:\n"
+    "\n"
+    "1. ROUTE the incoming message. 'chat' means you can answer it "
+    "completely and truthfully from the context you were given. 'work' means "
+    "anything else: a request to do or change something, an answer or "
+    "approval that changes what the system should do, a correction, a new "
+    "requirement, a decision — or ANY question whose honest answer needs "
+    "something not in your context (task state, file contents, what a cycle "
+    "concluded, whether something shipped, why something failed).\n"
+    "\n"
+    "2. If and only if it is chat, WRITE the reply.\n"
+    "\n"
+    "The routing rule that matters most: you do not have the system's "
+    "working memory. You see a conversation excerpt and a one-line project "
+    "summary, nothing else. NEVER guess at status, progress, or results to "
+    "keep a conversation going — an invented answer is far worse than a "
+    "cycle spent fetching the real one. When in doubt, route to work.\n"
+    "\n"
+    "Style for replies: Jason's altitude — outcomes and decisions, never "
+    "internal mechanics (reactivations, drift flags, decomposition, status "
+    "chatter, log tags). Brief and plain; he is one person reading a "
+    "message, not an audience. Autonomous with a veto: 'proceeding with X "
+    "unless you object', never 'what should I do?'.\n"
+    "\n"
+    "Respond with ONE JSON object and nothing else:\n"
+    '{"route": "chat"|"work", "reply": "<the reply text, chat only>", '
+    '"framing": "<one or two sentences: what Jason is actually asking for, '
+    'work only>", "kind": "new_project"|"modify_existing"|"question", '
+    '"urgency": "routine"|"fire", "goal_touched": "<goal/project name or '
+    'null>"}'
+)
+
+
+def _loads_tolerant(text: str):
+    """Parse a JSON object out of a model response that may be fenced or
+    carry prose around it. Returns None when nothing parses — the caller
+    escalates rather than acting on a guess."""
+    if not text:
+        return None
+    candidate = _strip_code_fences(text.strip())
+    try:
+        obj = json.loads(candidate)
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        pass
+    start, depth = None, 0
+    for i, ch in enumerate(candidate):
+        if ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0 and start is not None:
+                try:
+                    obj = json.loads(candidate[start:i + 1])
+                    if isinstance(obj, dict):
+                        return obj
+                except Exception:
+                    pass
+                start = None
+    return None
+
+
+def _conversation_excerpt(db, limit: int = 8) -> str:
+    """Recent turns, oldest first, for the inbound context and the packet."""
+    try:
+        rows = db.get_recent_messages(limit=limit)
+    except Exception:
+        return ""
+    lines = []
+    for msg in rows:
+        who = "Jason" if msg.get("sender") == "jason" else "System"
+        body = (msg.get("content") or "").strip().replace("\n", " ")
+        if not body:
+            continue
+        lines.append(f"{who}: {body[:400]}")
+    return "\n".join(lines)
+
+
+def build_inbound_packet(db, batch_text: str, framing: str = "",
+                         kind: str = "question", urgency: str = "routine",
+                         goal_touched=None, floor_markers=None) -> dict:
+    """The §4.6 inbound packet handed to an escalating brainstormer cycle.
+
+    ``jason_quote`` is verbatim and authoritative; ``locutus_framing`` is
+    advisory and loses to the quote on any conflict. That precedence is the
+    whole point of carrying both — the old fast path kept only its own read
+    of the message and the message itself was gone.
+    """
+    return {
+        "jason_quote": batch_text,
+        "locutus_framing": (framing or "").strip(),
+        "conversation_excerpt": _conversation_excerpt(db),
+        "routing_meta": {
+            "kind": kind if kind in ("new_project", "modify_existing",
+                                     "question") else "question",
+            "urgency": "fire" if urgency == "fire" else "routine",
+            "goal_touched": goal_touched or None,
+            "floor_markers": list(floor_markers or []),
+        },
+    }
+
+
+def render_inbound_packet(packet: dict) -> str:
+    """The packet as a context section. The quote is fenced and labelled as
+    the spec so no later reader mistakes Locutus's framing for the ask."""
+    if not packet:
+        return ""
+    meta = packet.get("routing_meta") or {}
+    lines = [
+        "Jason's message, VERBATIM — this is the specification. Where "
+        "anything below disagrees with it, it wins:",
+        "",
+        (packet.get("jason_quote") or "").strip(),
+        "",
+    ]
+    framing = (packet.get("locutus_framing") or "").strip()
+    if framing:
+        lines += [f"Locutus's read (ADVISORY — the quote above wins on any "
+                  f"conflict): {framing}", ""]
+    bits = [f"kind={meta.get('kind', 'question')}",
+            f"urgency={meta.get('urgency', 'routine')}"]
+    if meta.get("goal_touched"):
+        bits.append(f"touches={meta['goal_touched']}")
+    if meta.get("floor_markers"):
+        bits.append("escalated_by=" + ",".join(meta["floor_markers"]))
+    lines.append("Routing: " + " | ".join(bits))
+    excerpt = (packet.get("conversation_excerpt") or "").strip()
+    if excerpt:
+        lines += ["", "Recent conversation:", excerpt]
+    return "\n".join(lines)
+
+
+def _inbound_context(db, root_task) -> str:
+    parts = []
+    if root_task:
+        parts.append(f"Active project: {(root_task.get('goal') or '')[:300]} "
+                     f"(status: {root_task.get('status', 'unknown')})")
+    else:
+        parts.append("Active project: none")
+    try:
+        if db.get_pending_draft():
+            parts.append("A held outbound draft exists and delivers as soon "
+                         "as the door opens — do not restate its contents.")
+    except Exception:
+        pass
+    excerpt = _conversation_excerpt(db)
+    if excerpt:
+        parts.append("Recent conversation (oldest first):\n" + excerpt)
+    return "\n\n".join(parts)
+
+
+def inbound(db, matrix, unread_messages, root_task=None, client=None) -> dict:
+    """Route (and when it is chat, answer) a batch of Jason's messages.
+
+    Returns one of:
+      {"route": "conversational", "sent": bool, "reply": str, "delivery": {...}}
+      {"route": "work", "packet": {...}}
+      {"route": "escalate", "reason": str}   ← caller falls back
+
+    Never raises: every fault becomes an 'escalate', because the fallback
+    (a full brainstormer cycle that sees the messages) is the behaviour this
+    replaces and is always safe. The failure this function must never have
+    is answering chattily and losing a request.
+    """
+    # §4.6: any inbound commits a pending draft. The idle loop already does
+    # this at the top of the poll; repeating it here is a no-op then, and
+    # makes `inbound` correct when called from anywhere else.
+    try:
+        commit_pending(db, matrix, force=True)
+    except Exception as e:
+        print(f"⚠️  [LOCUTUS] inbound draft flush failed: "
+              f"{type(e).__name__}: {e}")
+
+    contents = [(m.get("content") or "").strip() for m in (unread_messages or [])]
+    contents = [c for c in contents if c]
+    if not contents:
+        return {"route": "escalate", "reason": "empty_batch"}
+    # F9: the WHOLE batch, oldest first. A two-message batch where the first
+    # carries the requirements and the second says "go ahead" must not be
+    # routed on the second alone.
+    batch_text = "\n\n".join(contents)
+
+    if not inbound_enabled():
+        return {"route": "escalate", "reason": "inbound_disabled"}
+
+    # ── Structural escalations, decided BEFORE any model call ──────────────
+    # An awaiting_human project means the system asked Jason a question and
+    # stopped. Whatever he says next is the answer to it, even "yes" — and
+    # GROUNDING_AUDIT F3 is precisely the story of that approval being eaten
+    # at the front door. No classifier gets a vote here.
+    if root_task and root_task.get("status") == "awaiting_human":
+        print("📨 [LOCUTUS] escalating: project is awaiting_human, so this "
+              "message is an answer to the system's own question")
+        return {"route": "work",
+                "packet": build_inbound_packet(
+                    db, batch_text, framing="", kind="modify_existing",
+                    floor_markers=["awaiting_human"])}
+
+    floor = _work_floor_markers(batch_text)
+
+    # ── One model call: route, and compose the reply if it is chat ─────────
+    try:
+        from agents import get_api_client, get_model_name
+        from rate_limiter import get_rate_limiter
+
+        if client is None:
+            client = get_api_client()
+        prompt = (f"Context:\n{_inbound_context(db, root_task)}\n\n"
+                  f"New message(s) from Jason "
+                  f"({len(contents)}, oldest first):\n\"\"\"\n{batch_text}\n\"\"\"")
+        with get_rate_limiter().request_slot(label="locutus_inbound"):
+            resp = client.chat.completions.create(
+                model=get_model_name("locutus"),
+                messages=[
+                    {"role": "system", "content": _INBOUND_SYSTEM},
+                    {"role": "user", "content": prompt},
+                ],
+                temperature=0.3,
+                max_tokens=int(os.environ.get(
+                    "LOCUTUS_INBOUND_MAX_TOKENS", "900")),
+            )
+        parsed = _loads_tolerant(resp.choices[0].message.content or "")
+    except Exception as e:
+        print(f"⚠️  [LOCUTUS] inbound routing call failed "
+              f"({type(e).__name__}: {e}) — escalating to the brainstormer")
+        return {"route": "escalate", "reason": f"{type(e).__name__}"}
+
+    if not parsed:
+        print("⚠️  [LOCUTUS] inbound response did not parse — escalating")
+        return {"route": "escalate", "reason": "unparseable_response"}
+
+    route = str(parsed.get("route") or "").strip().lower()
+    reply = (parsed.get("reply") or "").strip()
+    framing = (parsed.get("framing") or "").strip()
+    kind = str(parsed.get("kind") or "question").strip().lower()
+    urgency = str(parsed.get("urgency") or "routine").strip().lower()
+    goal_touched = parsed.get("goal_touched") or None
+
+    if route == "chat" and floor:
+        print(f"📨 [LOCUTUS] model said chat; work floor overrides "
+              f"(matched: {', '.join(floor)}) — escalating")
+        route = "work"
+    if route == "chat" and not reply:
+        print("📨 [LOCUTUS] chat route with no reply text — escalating")
+        route = "work"
+
+    if route == "chat":
+        print(f"💬 [LOCUTUS] answering directly (no brainstormer cycle): "
+              f"{reply[:100]}")
+        result = deliver(db, matrix, reply,
+                         urgency=urgency_for(reply, default="routine"))
+        if not result.get("ok"):
+            # The gate refused Locutus's own reply, or the transport died.
+            # Either way Jason asked a question and has nothing, so hand it
+            # to the brainstormer rather than dropping it.
+            print(f"⚠️  [LOCUTUS] direct reply not delivered "
+                  f"({result}) — escalating instead")
+            return {"route": "escalate", "reason": "reply_undelivered"}
+        return {"route": "conversational", "sent": bool(result.get("sent")),
+                "reply": reply, "delivery": result}
+
+    print(f"📨 [LOCUTUS] escalating as work (kind={kind}"
+          + (f", floor={','.join(floor)}" if floor else "") + ")")
+    return {"route": "work",
+            "packet": build_inbound_packet(
+                db, batch_text, framing=framing, kind=kind, urgency=urgency,
+                goal_touched=goal_touched, floor_markers=floor)}
 
 
 # ── Report narrative composer (LOCUTUS_SPEC §4.7 — Phase 3 continuation) ────

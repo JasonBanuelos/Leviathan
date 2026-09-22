@@ -21,6 +21,17 @@ from db import MiniDatabase
 from timeutil import now_utc, to_local, age, humanize_age, humanize_duration, format_clock
 
 
+def _render_draft_head(head: str) -> str:
+    """Held-draft excerpts are stored with Locutus's item delimiter (a U+001E
+    control character), which must never be shown to a model as-is. Imported
+    lazily so context.py keeps no import-time dependency on locutus."""
+    try:
+        from locutus import render_draft
+        return render_draft(head or "")
+    except Exception:
+        return (head or "").replace("\x1e", "---")
+
+
 # =========================================================================
 # Context Manifest — tracks what's loaded and token budget
 # =========================================================================
@@ -66,6 +77,8 @@ class ContextManifest:
         "recent_messages": "Recent messages",
         "unread_messages": "New messages from Jason",
         "new_messages": "New messages from Jason",
+        "inbound_request": "Inbound request from Jason",
+        "inbound_packet": "Inbound request from Jason",
     }
 
     @staticmethod
@@ -237,6 +250,7 @@ class ContextBuilder:
         project_state_str: Optional[str] = None,
         structural_mode: bool = False,
         walltime_remaining_s: Optional[float] = None,
+        inbound_packet: Optional[dict] = None,
     ) -> ContextManifest:
         """
         Build the full context manifest for a brainstormer invocation.
@@ -253,6 +267,11 @@ class ContextBuilder:
                 run_cognitive._walltime_remaining()), surfaced in the Work
                 timing section. None when unknown (e.g. start time not yet
                 initialized). Spec §4 Layer 3.
+            inbound_packet: The Locutus §4.6 inbound packet, when this cycle
+                was escalated from a message rather than reached by the
+                scheduler. Rendered PROTECTED, above the raw messages: it
+                carries Jason's verbatim quote (the spec) plus Locutus's
+                advisory read, which the quote outranks.
 
         Returns:
             A ContextManifest with all sections loaded
@@ -466,7 +485,7 @@ class ContextBuilder:
             draft_lines = [
                 f"A held outbound draft EXISTS: {draft['chars']} chars, "
                 f"accumulating for {held_for}. The send door is {door}.",
-                f"It begins: \"{draft['head']}…\"",
+                f"It begins: \"{_render_draft_head(draft['head'])}…\"",
                 "Everything already held delivers automatically as ONE "
                 "message the moment the door opens — next morning, or "
                 "immediately if Jason sends anything. Do NOT re-send, "
@@ -509,6 +528,22 @@ class ContextBuilder:
         work_text = self._format_work_timing(root_task, jason_tz, walltime_remaining_s)
         if work_text:
             manifest.add_section("Work timing", work_text, forgettable=True)
+
+        # --- Inbound request packet (PROTECTED, LOCUTUS_SPEC §4.6) ---
+        # Sits ABOVE the raw messages on purpose: the packet names which part
+        # is the specification (the verbatim quote) and which part is a read
+        # that can be wrong (Locutus's framing). The fast path this replaces
+        # kept neither — it classified the batch to one word and dropped it.
+        if inbound_packet:
+            try:
+                from locutus import render_inbound_packet
+                packet_text = render_inbound_packet(inbound_packet)
+            except Exception as e:
+                print(f"⚠️  Inbound-packet render failed (non-fatal): {e}")
+                packet_text = ""
+            if packet_text:
+                manifest.add_section("Inbound request from Jason",
+                                     packet_text, forgettable=False)
 
         # --- Unread messages (PROTECTED) ---
         if unread_messages:

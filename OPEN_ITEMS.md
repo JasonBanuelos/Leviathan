@@ -828,6 +828,87 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-09-22 — DONE: **#49 Locutus design review — five fixes + the
+  Phase 2 inbound half.** Opened and closed this session; Jason asked
+  how the design looked, then authorised fixing everything found and
+  building the inbound voice. Full write-up in LOCUTUS_SPEC §8 (two
+  entries). The architecture reviewed WELL — the Phase 1 decision to put
+  the door at the send chokepoint instead of doing the spec's schema
+  surgery, the single living draft, the fail-closed door, the
+  gate-once-on-the-way-in invariant. Five defects, each **reproduced
+  against the real modules before being called one** (the CLAUDE.md bar:
+  four probe scripts, not a reading):
+  (1) **the door silenced Jason's own conversation** — the
+  active-conversation exemption covered the altitude and dedup gates but
+  not the door, and commit_pending(force) fires BEFORE the reply is
+  composed, so a 01:00 question got its answer at 09:00; door_open now
+  runs explicit-available > explicit-DND > active-conversation >
+  quiet-hours, so "going to bed" still beats the window saying it
+  creates; (2) **deliver destroyed the held draft on a transport
+  failure** — it cleared before sending, while commit_pending (the same
+  operation) always cleared after; (3) **one word disarmed the altitude
+  gate** — bare `\bstuck\b` gave a total bypass, so a three-marker
+  post-mortem quoting `stuck_iterations` walked through the 618486 gate;
+  obligated patterns now need first-person framing, #19's "never eat 'I
+  need Jason'" intact; (4) **DRAFT_SEP was a markdown rule** and Phase 3
+  ships reports, so a two-part report split into two items and a
+  revision stitched the new first half onto the old second half —
+  storage is now U+001E with render_draft() for presentation; (5)
+  **"always passes" was false** — `fire` had no emitter anywhere, so 🛑
+  distress passed the classifier and then waited till morning; wording
+  corrected everywhere and urgency_for() gives the lane narrow real
+  callers (🚨/emergency/irreversible; 🛑 stays routine by §8's original
+  decision). Plus §4.5's dropped `until` horizon (durations/clock
+  times/weekdays/dates, capped at 14d, loud on a parse failure — the
+  prompt had been advertising "offline until Friday" into a hold that
+  lapsed overnight), door_open's self-contradicting docstring, and
+  door_open's recency check now honouring the `now` it is handed.
+  **Phase 2's inbound half** (`locutus.inbound`) is the last unbuilt
+  piece of the original four phases and the one that makes Locutus a
+  seat rather than a filter — everything before it was subtractive,
+  which is exactly what produced finding (1). Chat is answered in the
+  same call that classifies it, no brainstormer cycle; work escalates
+  with the §4.6 packet (verbatim quote as the specification, framing as
+  advisory and explicitly losing to it) rendered as a PROTECTED context
+  section. Two mechanical floors that can only push toward escalation:
+  `awaiting_human` never routes to chat (decided with NO model call —
+  GROUNDING_AUDIT F3 is the story of a bare "yes" being eaten at the
+  front door), and a work-vocabulary floor overrides a "chat" verdict.
+  The prompt's load-bearing rule: Locutus has no working memory, so
+  anything needing task state / file contents / what a cycle concluded
+  is work, never a guess. Every fault route escalates to the old
+  `classify_and_route` path, and `LEVIATHAN_LOCUTUS_INBOUND=off`
+  restores the previous behaviour exactly — relevant to **#27**, where
+  the classifier fast path survives as the fallback lane rather than the
+  primary one. Verification: test_locutus_inbound.py 71/71 (incl. the
+  packet rendering into a REAL built ContextManifest, not a grep for the
+  call site), test_locutus_door_fixes.py 73/73, test_locutus.py 44/44
+  and test_locutus_salience.py 56/56 unchanged, test_report_digest.py
+  36/36, test_report_composer.py 38/38; **full suite 50 files, 0
+  failing, with real imports** — pydantic/nio/openai installed in this
+  sandbox, so agents.py / handler.py / run_cognitive.py were genuinely
+  imported rather than py_compile-checked. NOT verified: nothing ran
+  against the live ARC pipeline or a real model — every LLM seam is
+  exercised with a fake client, so the inbound router's *judgement*
+  (as opposed to its plumbing and its floors) is unproven until it sees
+  live traffic. Two further findings came out of replaying the fixes end
+  to end rather than from re-reading code, both pre-existing and both made
+  *reachable* by the fixes: (6) the active-conversation window was a
+  blanket altitude exemption, so an off-topic post-mortem rode a
+  benchmark conversation through the gate — and once (1) let a
+  conversation open the door, riding it meant reaching Jason rather than
+  merely being held; the bypass now needs topical overlap with what he
+  actually said; (7) a `fire` flushed the held draft with it even through
+  a SHUT door, so an emergency would have arrived with the night's routine
+  updates stapled on — the exact content the door existed to spare him.
+  **(7) changed an existing tested contract** (test_locutus.py's "fire
+  flushed draft + msg"); the assertion was rewritten, not worked around,
+  and the replacement states why in place. The per-site workaround that
+  already existed for this (make_set_availability_tool using _raw_send to
+  dodge the fire flush) is the evidence it was always wrong.
+  Accepted tradeoff on record: a due 3-day report can now
+  land at 02:00 if Jason is mid-conversation.
+
 - 2026-08-13 — DONE: **GOAL_DAG_REVIEW D2** — conclude-time delivery.
   The #8 report loss, fixed at the mechanism instead of the prompt: a
   concluded deliberation's obligation now actuates AT the terminal.

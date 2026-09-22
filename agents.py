@@ -480,6 +480,16 @@ class BrainstormerAction(BaseModel):
         "quiet hours), or 'default' to clear an override. Only call this when "
         "Jason actually signals it — never inferred silently."
     )
+    availability_until: Optional[str] = Field(
+        default=None,
+        description="Optional horizon for action='set_availability' — how "
+        "long the override lasts, in Jason's own terms: a duration ('2h', "
+        "'45m', '3d'), a clock time ('3pm', '15:30'), a weekday ('friday'), "
+        "or a date ('2026-09-30'). Omit it and the override expires at the "
+        "next 9am, which is right for 'going to bed' and wrong for 'offline "
+        "until Friday'. Horizons are capped at two weeks so a forgotten "
+        "override always self-heals."
+    )
     draft_text: Optional[str] = Field(
         default=None,
         description="Full replacement content for the held outbound draft "
@@ -1825,12 +1835,14 @@ class AgentRunner:
 
         elif action == "set_availability":
             state = (parsed.availability or "").strip()
-            print(f"      [SetAvailability] {state}")
+            until = (parsed.availability_until or "").strip() or None
+            print(f"      [SetAvailability] {state}"
+                  + (f" until={until}" if until else ""))
             if not state:
                 return ('{"error": "set_availability requires availability '
                         "('available', 'unavailable', or 'default')\"}")
             if "set_availability" in tools:
-                return tools["set_availability"](state)
+                return tools["set_availability"](state, until)
             return '{"error": "No set_availability tool available"}'
 
         elif action == "read_pending_draft":
