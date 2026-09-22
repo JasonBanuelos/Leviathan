@@ -781,6 +781,26 @@ whatever registers a swept `.staged/` file (#34) record the task that
 wrote it. Held with #34 — the fix shape depends on which option that one
 takes. *(docs/audit/PROMOTION_LEDGER_FINDINGS.md #39.)*
 
+### 51 · Agents can't reach what a person can reach on the web
+Observed 2026-09-22 in a Claude Code web session. An exact-phrase quote
+that Google puts first (a Twilight Imperium fandom page) did not appear
+in six searches through the session's search tool. WebFetch on the page
+returned `EGRESS_BLOCKED`, because the environment's network policy does
+not allow fandom.com. Reading the page from an uploaded PDF also failed at
+first: there was no `pdftotext` or `pdftoppm`, and `pypdf` crashed while
+importing the system's broken `cryptography` build. Setting
+`sys.modules['cryptography'] = None` before importing it made it work.
+Leviathan has the same gap in a different form. It has no web search,
+fetch, or browser tool among its registered tools. Workers get shell
+`execute` (env_adapter.py:373), so whatever they can reach is whatever
+the node's network allows through `curl`. Options: widen the cloud
+environment's network policy (full access or an allowlist); add
+poppler-utils and a working `pypdf` to the setup script; give Leviathan a
+headless-browser fetch tool (Playwright, which gets past sites that block
+plain HTTP) instead of raw `curl`. **Holding because the network policy
+and what Leviathan may touch on the open web are Jason's call.**
+*(2026-09-22 session, the Nekro Malleon aside.)*
+
 ### 10 · Operating Agreement doc
 Falls out of the career/life conversations; wires into Locutus + the
 done-gate + confirm triggers. *(§57 item 9.)*
