@@ -828,6 +828,58 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-09-22 — DONE: **#50 Locutus second opinion — four defects in #49,
+  fixed; #49's false claims corrected in place.** Jason asked for a second
+  opinion on the design review and everything done under #49. Each #49
+  claim was tested against the code with probe scripts, not re-read from
+  its reasoning. The review and most fixes held. Four defects did not, all
+  with one cause: every #49 test built its state by hand and called one
+  function, while each defect lives in where a call sits in the loop or
+  how two pieces interact. That is CLAUDE.md's "registration is not
+  reachability"; #49's wiring test asserted that calls existed, not
+  where they sat.
+  (1) **The F3 awaiting_human floor was dead in production**: ④ resets
+  the root to 'active' in place before ⑤ calls inbound. Now
+  `_reset_awaiting_human()` returns the pre-reset flag and the loop passes
+  it.
+  (2) **`fire` woke Jason for housekeeping**: it was inferred from
+  "irreversible"/"emergency" anywhere in the body and skipped every gate,
+  so a post-mortem went through an explicit DND at night — live even with
+  inbound off, via handler.py. The distress list had the same bare-word
+  hole ("stuck" was fixed in #49; its siblings were not). Now `fire` is an
+  explicit leading 🚨, downgraded to routine when the content reads as
+  housekeeping (a 🛑 needs_human is then held, never eaten — #19). The
+  distress patterns need a real claim and are negation-aware.
+  (3) **Availability / location / preferences stopped reaching the
+  tools**: Locutus answered them as chat with no tools, and "offline
+  until friday" got "Enjoy!" and no DND. Now two floor categories,
+  router and brainstormer prompt text, and a test that the escalation
+  target holds set_availability / set_jason_timezone in both its
+  constructor tools and its action Literal.
+  (4) **Replies could be silently held**: by dedup (via #49's topical
+  check), and by a DND Jason set before writing again. The hold notice
+  had promised "anything you send reopens the door", and nothing
+  implemented it. Now `deliver(reply_to_jason=True)`, set by the Locutus
+  chat lane and the brainstormer's conversational_reply: never
+  collapsed, and it passes a DND Jason wrote after
+  (`db.get_dnd_set_at()`). A held reply escalates. The notice now reads
+  "If you message me, I'll still answer."
+  **Corrected in place** in #49 and LOCUTUS_SPEC §8, marked [CORRECTED]:
+  the F3 floor claim; the fire description; "costs exactly what it costs
+  now"; and "can only add a lane". The last two are false because a
+  clear task with an active project now costs a Locutus call plus a cycle
+  instead of a direct task create (the §4.6 design, but a cost change).
+  Three tested contracts changed, each assertion rewritten in place with
+  its reason.
+  Verification: test_locutus_reachability.py 73/73 — an AST check of
+  statement order in main(), the real reset helper feeding the real
+  router (with a control reproducing the old bug), every probe case, and
+  an evening replayed end to end. **Every fix mutation-checked:** 9/9
+  reversions in a scratch copy caught by the matching tests. Full suite
+  51 files, 0 failing, real imports. NOT verified: live pipeline or real
+  model; `LEVIATHAN_LOCUTUS_INBOUND` still defaults ON, and the router's
+  judgement outside its floors is unproven until live traffic.
+
 - 2026-09-22 — DONE: **#49 Locutus design review — five fixes + the
   Phase 2 inbound half.** Opened and closed this session; Jason asked
   how the design looked, then authorised fixing everything found and
@@ -858,7 +910,8 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
   distress passed the classifier and then waited till morning; wording
   corrected everywhere and urgency_for() gives the lane narrow real
   callers (🚨/emergency/irreversible; 🛑 stays routine by §8's original
-  decision). Plus §4.5's dropped `until` horizon (durations/clock
+  decision) [CORRECTED in #50: keyword inference fired on post-mortems
+  and skipped every gate; now an explicit leading 🚨, checked]. Plus §4.5's dropped `until` horizon (durations/clock
   times/weekdays/dates, capped at 14d, loud on a parse failure — the
   prompt had been advertising "offline until Friday" into a hold that
   lapsed overnight), door_open's self-contradicting docstring, and
@@ -873,7 +926,8 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
   section. Two mechanical floors that can only push toward escalation:
   `awaiting_human` never routes to chat (decided with NO model call —
   GROUNDING_AUDIT F3 is the story of a bare "yes" being eaten at the
-  front door), and a work-vocabulary floor overrides a "chat" verdict.
+  front door) [CORRECTED in #50: dead in production — the loop reset the
+  status before the call; the unit test built the pre-reset state], and a work-vocabulary floor overrides a "chat" verdict.
   The prompt's load-bearing rule: Locutus has no working memory, so
   anything needing task state / file contents / what a cycle concluded
   is work, never a guess. Every fault route escalates to the old

@@ -309,6 +309,33 @@ If you need clarification, use matrix_send to ask Jason."""
     return None
 
 
+def _reset_awaiting_human(db, active_root, unread) -> bool:
+    """Flip an awaiting_human root back to 'active' when Jason writes, and
+    return whether it WAS awaiting_human.
+
+    The reset is right — Jason answering unblocks the project — but it
+    destroys the only record that the system had asked him something, and
+    it mutates ``active_root`` in place. Locutus's F3 floor ("a message to
+    an awaiting_human project is the answer to the system's question, even
+    a bare 'yes', and never gets routed to chat") read that status AFTER
+    this reset and so never fired in production; its unit test passed
+    because it built the pre-reset state by hand. Returning the flag from
+    the one place that knows it is what makes the floor reachable.
+    test_locutus_inbound.py asserts the loop binds this return value before
+    the inbound call and passes it through.
+    """
+    was = bool(active_root and unread
+               and active_root.get("status") == "awaiting_human")
+    if was:
+        try:
+            db.update_task_status(active_root["id"], "active")
+            active_root["status"] = "active"
+            print("🔄 Reset awaiting_human → active (new message)")
+        except Exception as e:
+            print(f"⚠️  DB error resetting status: {e}")
+    return was
+
+
 def safe_matrix_send(matrix, text: str):
     try:
         matrix.send_message(text)
@@ -941,14 +968,10 @@ def main():
             active_root = db.get_active_root_task()
             unread = db.get_unread_messages()
 
-            # Reset awaiting_human if Jason sent a message
-            if active_root and unread and active_root.get("status") == "awaiting_human":
-                try:
-                    db.update_task_status(active_root["id"], "active")
-                    active_root["status"] = "active"
-                    print("🔄 Reset awaiting_human → active (new message)")
-                except Exception as e:
-                    print(f"⚠️  DB error resetting status: {e}")
+            # Reset awaiting_human if Jason sent a message — and KEEP the
+            # fact that it was awaiting, because the reset destroys it and
+            # the message lane below needs it (see _reset_awaiting_human).
+            was_awaiting_human = _reset_awaiting_human(db, active_root, unread)
 
             # =============================================================
             # ⑤ ROUTE BY PRIORITY
@@ -1029,15 +1052,24 @@ def main():
                 # after throwing the message away.
                 #
                 # Every fault route returns 'escalate' and falls through to
-                # that old fast path, unchanged, so this can only add a lane:
+                # that old fast path, unchanged, and
                 # LEVIATHAN_LOCUTUS_INBOUND=off restores the previous
-                # behaviour exactly.
+                # behaviour exactly. But this is NOT only an added lane
+                # (corrected 2026-09-22): the 'work' route skips
+                # classify_and_route entirely, so a clear task request with
+                # an active project now costs a Locutus call plus a full
+                # cycle where it used to become a task directly. That is
+                # the §4.6 design, deliberately; it is also a cost change.
+                #
+                # awaiting_human is passed as the PRE-reset flag: the reset
+                # above has already rewritten active_root["status"].
                 from agents import HandlerResult as _HR
                 inbound_packet = None
                 handled = False
                 try:
                     routed = locutus.inbound(
-                        db, matrix, unread, root_task=active_root)
+                        db, matrix, unread, root_task=active_root,
+                        awaiting_human=was_awaiting_human)
                 except Exception as e:
                     print(f"⚠️  Locutus inbound raised "
                           f"({type(e).__name__}: {e}) — falling back")

@@ -486,6 +486,11 @@ Both now say precisely what the bypass does, and `urgency_for()` gives the
 fire lane real callers from one definition: 🚨, "emergency", "irreversible".
 It deliberately excludes 🛑 — "blocked, need you" stays routine per §8's
 original decision. `LOCUTUS_FIRE_ENABLED=off` disables the escalation.
+*[CORRECTED 2026-09-22 — see "Second opinion" below: keyword inference
+fired on "no emergency" and on a post-mortem noting a cap "is irreversible",
+and because `fire` skipped every gate that post-mortem reached Jason through
+an explicit DND. `fire` is now an explicit leading 🚨, checked for
+housekeeping content.]*
 
 **Also:** §4.5's `until` argument, dropped by the first implementation while
 the prompt still offered "offline until Friday" as an `unavailable` trigger —
@@ -561,13 +566,22 @@ then **threw the message away**.
 is not a clean CLEAR_TASK/COMPLEX already costs a full cycle. So anything
 this router escalates costs exactly what it costs now, and anything it
 answers itself is pure saving — a false "this is work" is free while a false
-"this is chat" loses a request. Two mechanical floors exploit that asymmetry,
+"this is chat" loses a request. *[CORRECTED 2026-09-22 — see "Second opinion" below: the cost claim is
+false for one class. A clear task request with an active project used to
+become a task directly — classifier call, no cycle — and now costs a Locutus
+call plus a full cycle. The floor's asymmetry argument still holds for the
+chat/ambiguous messages it trades in.]* Two mechanical floors exploit that asymmetry,
 both able to push only *toward* escalation:
 - **`awaiting_human` never routes to chat**, decided before any model call.
   The project is awaiting_human because the system asked Jason a question and
   stopped; whatever he says next is the answer, *including a bare "yes"*.
   GROUNDING_AUDIT F3 is the story of exactly that approval being eaten at the
   front door, and no classifier gets a vote on it.
+  *[CORRECTED 2026-09-22 — see "Second opinion" below: as shipped this
+  NEVER FIRED in production. The main loop resets an awaiting_human root to
+  'active', mutating the dict in place, before it calls `inbound`, so the
+  check always read 'active'. The unit test passed because it built the
+  pre-reset state by hand. Fixed by passing the pre-reset flag.]*
 - **`_WORK_FLOOR_PATTERNS`** overrides a "chat" verdict on approval/decision,
   direction-change, request-framing, build-imperative and correction
   vocabulary.
@@ -582,13 +596,16 @@ guess at status to keep a conversation going.
 batch, a reply the altitude gate refuses, `LEVIATHAN_LOCUTUS_INBOUND=off` —
 all return `route='escalate'` and fall through to `classify_and_route`
 unchanged. The fallback is the behaviour this replaces, so the new lane can
-only add; the kill switch restores the old path exactly. (Note for
+only add; the kill switch restores the old path exactly. *[CORRECTED 2026-09-22 — see "Second opinion" below: "can
+only add" is false: the work route never reaches `classify_and_route`, so
+the fast path's direct task creation is gone while inbound is on. The kill
+switch claim is true.]* (Note for
 OPEN_ITEMS #27's scale-fragile tagging: the classifier fast path survives as
 that fallback, not as the primary lane.)
 
 **Verification.** `test_locutus_inbound.py` 71/71 (both lanes, the packet's
 quote-beats-framing precedence, the `awaiting_human` floor deciding *without*
-a model call, each work-floor category, every fault path, tolerant JSON
+a model call *[CORRECTED 2026-09-22 — see "Second opinion" below: in the test; unreachable in the loop]*, each work-floor category, every fault path, tolerant JSON
 parsing, draft-flush-on-inbound, and the packet rendering into a **real
 built `ContextManifest`** rather than a grep for the call site).
 `test_locutus_door_fixes.py` 73/73 (all seven findings above, each written
@@ -603,5 +620,119 @@ the Phase 1 entry.
 
 **Still deferred:** Phase 4 (people-model depth + confidence-sense); the
 report auto-cadence flip (Jason's format sign-off); a PDF variant.
+
+### Second opinion — four defects in the #49 work, fixed ✅ (2026-09-22, branch `claude/locutus-design-feedback-ppogeu`; OPEN_ITEMS #50)
+
+A second pass over the work above, run by testing each of its claims
+against the code (probe scripts through the real modules) rather than
+re-reading the reasoning behind it. The first review's findings and most
+fixes held. Four defects did not, and they share one cause, which is the
+lesson of this entry: **every test in the #49 pass built its state by hand
+and called one function.** None of the four is visible that way. Each
+lives in where a call sits in the loop, or in how two pieces interact.
+That is CLAUDE.md's "registration is not reachability", and the #49 wiring
+test was exactly the thing it warns against: it asserted that calls
+existed, not where they sat.
+
+**1 · The F3 floor was dead in production.** `run_cognitive`'s ④ block
+resets an awaiting_human root to 'active', mutating `active_root` in
+place, before ⑤ calls `locutus.inbound`. So the floor, which claimed "no
+classifier gets a vote" on a message to a waiting project, read 'active'
+every time. A reply like "yes, go ahead" still escalated via vocabulary.
+A bare "yes", "sure" or "option B" went to the model, which was not even
+told the system was waiting. **Fix:** the reset moves into
+`_reset_awaiting_human()`, which returns whether the root WAS awaiting.
+The loop binds that before the reset and passes it as
+`inbound(awaiting_human=...)`.
+
+**2 · `fire` could wake Jason for housekeeping.** `urgency_for` inferred
+`fire` from "emergency" / "irreversible" anywhere in the body, and `fire`
+skipped the altitude gate, dedup and the door together. Probed: "no
+emergency, just an update", "I won't do anything irreversible", and a
+post-mortem noting a cap "is irreversible once hit" all fired, and the
+post-mortem reached Jason through an explicit DND at night. That is worse
+than the one-word hole (finding 3 above) it was added next to, and it was
+live even with the inbound voice switched off, since `handler.py` routes
+through it. The distress list had the same bare-word hole: "stuck" had been
+fixed, "irreversible" and "emergency" had not. The rule was applied to one
+word instead of to the list. **Fix:** `fire` is an explicit choice — the
+message must LEAD with 🚨 (after an optional 🛑 prefix), and nothing in the
+body counts. A 🚨 whose content carries ≥2 housekeeping markers is
+**downgraded** to routine, loses its 🚨, and is judged like anything else.
+A 🛑 needs_human message is therefore held rather than refused, so #19's
+"never eat 'I need Jason'" stands. "Irreversible" / "emergency" distress
+patterns now need an actual claim ("I'm about to…", "this is an
+emergency"), and word patterns skip a negation in or just before the match.
+
+**3 · Availability, location and preferences stopped reaching the tools.**
+Before the inbound voice, "going to bed" / "offline until Friday" /
+"I'm in Tokyo" went to the brainstormer, which holds `set_availability`
+and `set_jason_timezone`. After it, Locutus answered chat itself with no
+tools and no prompt mention of either, and no floor pattern covered them.
+Probed with a fake model saying chat: "offline until friday" got "Enjoy!"
+and no DND, so the #49 `until` horizon was unreachable exactly when Jason
+used it. The tools' registration never moved; their reachability did.
+**Fix:** two floor categories, availability/location and
+preference/standing-instruction. The router prompt names these as work and
+forbids replying "noted" to something it cannot record. The brainstormer
+prompt tells it to ACT on them when they arrive. The test also asserts
+the escalation target really holds the tools: they are keys of the
+brainstormer's constructor tools and members of its action `Literal`.
+
+**4 · A reply could be silently held.** Two routes, one failure: Jason asks
+and gets nothing.
+(a) Finding 6's topical check narrowed the dedup bypass as well. An honest
+answer that repeats an earlier send was collapsed under a one-hour hold,
+and `inbound` counted ok-but-held as answered.
+(b) The DND hold notice told Jason "Anything you send reopens the door
+immediately". Nothing implemented that: a reply to a message he sent
+during DND sat behind the DND. Finding 1's precedence (DND > conversation)
+kept it that way.
+**Fix:** `deliver(reply_to_jason=True)`, set by Locutus's chat lane and by
+the brainstormer's `conversational_reply`. A reply is never collapsed by
+dedup. It also passes an explicit DND **if Jason wrote after the DND was
+set** (new `db.get_dnd_set_at()` reads system_state's existing
+`updated_at`), so the "going to bed" message that set the DND can't reopen
+it. The general stream still respects the DND, and a reply never drags the
+held draft through a door that isn't open. `inbound` treats a held reply
+as undelivered and escalates. The notice now says what the code does:
+"If you message me, I'll still answer." Known edge: timestamps have
+one-second resolution, so a message in the same second the DND was written
+counts as before it. That errs toward holding.
+
+**Also corrected in place** (marked above): the claim that escalation
+"costs exactly what it costs now" and that the inbound lane "can only add".
+A clear task request with an active project used to become a task
+directly, with no cycle. It now costs a Locutus call plus a full cycle. That
+is the §4.6 design, and a real cost and behaviour change.
+
+**Contracts changed, assertions rewritten in place with the reason:**
+`test_locutus.py` (the hold-notice wording), `test_locutus_salience.py`
+("fire bypasses the gate" → a 🚨 post-mortem is downgraded then refused; a
+genuine fire still bypasses), `test_locutus_door_fixes.py` ("irreversible
+fires" → body words never fire; a leading 🚨 does).
+
+**Verification.** New `test_locutus_reachability.py`, 73/73. It checks
+position and composition, not presence:
+- an AST check that `main()` binds `was_awaiting_human` from the helper
+  exactly once, BEFORE the one `locutus.inbound` call that receives it,
+  with no inline status writes left in the loop body;
+- the real reset helper on a real DB feeding the real router, plus a
+  control showing the pre-fix call letting the model eat a bare "yes";
+- every probe case above;
+- an evening replayed through the real modules.
+
+**Each fix was mutation-checked:** reverting it in a scratch copy of the
+repo (nine mutations, one or more per fix) made the matching tests fail,
+nine of nine. Unchanged and green: `test_locutus.py` 45/45,
+`test_locutus_salience.py` 58/58, `test_locutus_door_fixes.py` 74/74,
+`test_locutus_inbound.py` 71/71, `test_report_digest.py` 36/36,
+`test_report_composer.py` 38/38. Full suite 51 files, 0 failing, with real
+imports.
+
+**Still NOT verified:** nothing has run against the live ARC pipeline or a
+real model. The floors and the plumbing are now tested where they sit. The
+router's judgement on messages the floors don't cover is not, and it won't
+be until live traffic. `LEVIATHAN_LOCUTUS_INBOUND` still defaults ON.
 
 *(Phase 4 people-model + confidence — lands here as it ships.)*

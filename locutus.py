@@ -131,7 +131,7 @@ def salience_gate_mode() -> str:
 #
 # NOTE what this bypass does and does not do: it exempts the text from the
 # ALTITUDE classifier, not from the send door. An obligated message still
-# waits for the door unless it is also tagged `fire` (see _FIRE_PATTERNS /
+# waits for the door unless it is also tagged `fire` (see FIRE_MARKER /
 # urgency_for). Saying "always passes" without that qualifier is how the
 # docs came to promise a delivery guarantee the code never made.
 #
@@ -145,29 +145,77 @@ def salience_gate_mode() -> str:
 # trip. A model that writes "I'm stuck" purely to dodge the gate has not
 # dodged anything useful: it has told Jason it is stuck, in Jason's words,
 # which he can see and act on.
+#
+# "irreversible" and "emergency" were bare words too, with the same hole:
+# "the reactivation cap is irreversible once hit" or "no emergency, just an
+# update" disarmed the gate (found in the 2026-09-22 second-opinion pass,
+# after "stuck" had already been fixed — the rule was applied to one word
+# instead of to the list). Both now need the claim to be about something
+# actually happening: the system about to do something irreversible, or an
+# emergency being declared. Word patterns are also skipped when a negation
+# sits in or just before the match ("I'm not going to do anything
+# irreversible", "I don't need you to…"). The emoji markers are exempt from
+# that check — they are deliberate, not prose.
+_OBLIGATED_MARKERS = ("🛑", "🚨")
 _OBLIGATED_PATTERNS = [
-    r"🛑", r"🚨",
     r"\bi(?:'m| am)\s+(?:completely\s+|totally\s+|really\s+)?stuck\b",
     r"\bi(?:'ve| have)\s+(?:gotten|got)\s+stuck\b",
     r"\bi(?:'m| am)\s+blocked\b",
+    r"\b(?:i'm|i am|i'll|i will|about to|going to)\b[^.!?\n]{0,40}"
     r"\birreversible\b",
     r"\bneed (?:you|your|jason)\b",
     r"\bi(?:'ve| have)\s+gone idle\b",
     r"\bnot sure (?:i|it) (?:built|did|actually)\b",
-    r"\bemergency\b",
+    r"\b(?:this is|there's|there is|we have|i have)\s+an?\s+emergency\b",
 ]
+_NEGATION_RE = re.compile(r"\b(?:not|never|no|nothing|without)\b|n't\b")
 
-# The narrow subset that also bypasses the DOOR (urgency='fire'): things that
-# genuinely justify waking Jason at 3am. Deliberately excludes 🛑 — the
-# needs_human prefix — because "blocked, need you" is routine by design
-# (LOCUTUS_SPEC §8: it can wait until morning). What is left is the class
-# where morning is too late: an emergency, or something irreversible about to
-# happen. Set LOCUTUS_FIRE_ENABLED=off to disable the escalation entirely.
-_FIRE_PATTERNS = [
-    r"🚨",
-    r"\bemergency\b",
-    r"\birreversible\b",
-]
+
+# `fire` — bypass the DOOR as well as the gates — is an EXPLICIT choice: the
+# message must LEAD with 🚨 (after an optional needs_human 🛑 prefix).
+#
+# It used to be inferred from keywords anywhere in the text ("emergency",
+# "irreversible"). That matched "no emergency, just an update", "I won't do
+# anything irreversible without asking", and a post-mortem noting that a cap
+# "is irreversible once hit" — and because `fire` skipped every gate, that
+# post-mortem reached Jason at night through an explicit "going to bed".
+# Worse than the one-word hole it was added next to, and live even with the
+# inbound voice switched off, since handler.py routes through it.
+#
+# A leading marker is a decision the author has to make, which is the
+# property keyword inference could not have. It is still checked: deliver()
+# downgrades a 🚨 whose content reads as housekeeping (see _deliver_fire_check).
+# 🛑 alone never earns fire — "blocked, need you" is routine by design
+# (LOCUTUS_SPEC §8). LOCUTUS_FIRE_ENABLED=off disables the lane entirely.
+FIRE_MARKER = "🚨"
+_STOP_MARKER = "🛑"
+_VS16 = "\ufe0f"   # emoji variation selector some clients append
+
+
+def _after_stop_marker(text: str) -> str:
+    """``text`` with leading whitespace and one leading 🛑 (the needs_human
+    prefix) removed — where an author's own leading marker would sit."""
+    t = (text or "").lstrip()
+    if t.startswith(_STOP_MARKER):
+        t = t[len(_STOP_MARKER):].lstrip(_VS16).lstrip()
+    return t
+
+
+def leads_with_fire(text: str) -> bool:
+    return _after_stop_marker(text).startswith(FIRE_MARKER)
+
+
+def _without_fire_marker(text: str) -> str:
+    """Remove the leading 🚨 (keeping any 🛑 prefix) — for a downgraded fire,
+    which must not arrive in the morning still dressed as an emergency."""
+    t = (text or "").lstrip()
+    prefix = ""
+    if t.startswith(_STOP_MARKER):
+        prefix = _STOP_MARKER + " "
+        t = t[len(_STOP_MARKER):].lstrip(_VS16).lstrip()
+    if t.startswith(FIRE_MARKER):
+        t = t[len(FIRE_MARKER):].lstrip(_VS16).lstrip(" :—-").lstrip()
+    return prefix + t
 
 
 def fire_enabled() -> bool:
@@ -179,15 +227,12 @@ def urgency_for(text: str, default: str = "routine") -> str:
     """The urgency a caller should hand :func:`deliver` for ``text``.
 
     One definition of "this cannot wait for morning", so call sites do not
-    each grow their own. Returns 'fire' only for the narrow _FIRE_PATTERNS
-    class; everything else keeps the caller's default.
+    each grow their own: 'fire' iff the author LED with 🚨 (see FIRE_MARKER),
+    otherwise the caller's default. Never inferred from words in the body.
     """
     if not text or not fire_enabled():
         return default
-    low = text.lower()
-    if any(re.search(p, low) for p in _FIRE_PATTERNS):
-        return "fire"
-    return default
+    return "fire" if leads_with_fire(text) else default
 
 # A text is housekeeping when ≥2 DISTINCT categories match. One marker alone
 # never refuses — a real report may legitimately mention "the decomposition
@@ -221,8 +266,18 @@ _INTERNAL_ID_RE = re.compile(r"\b(?:goal|task|delib|mem)_[0-9a-f]{8}\b")
 
 
 def _is_obligated(text: str) -> bool:
+    if any(m in text for m in _OBLIGATED_MARKERS):
+        return True
     low = text.lower()
-    return any(re.search(p, low) for p in _OBLIGATED_PATTERNS)
+    for pattern in _OBLIGATED_PATTERNS:
+        for m in re.finditer(pattern, low):
+            # The match itself plus a short lead-in: "I'm not going to do
+            # anything irreversible" carries its negation inside the span,
+            # "I don't need you to" carries it just before.
+            window = low[max(0, m.start() - 15):m.end()]
+            if not _NEGATION_RE.search(window):
+                return True
+    return False
 
 
 def _housekeeping_markers(text: str) -> list:
@@ -464,6 +519,32 @@ def _active_until(stored, now) -> bool:
         return False
 
 
+def _wrote_since_dnd(db, now=None) -> bool:
+    """True when an explicit DND is active AND Jason has written since it was
+    set, recently (inside the door window).
+
+    The distinction that matters: the "going to bed" message that SETS the
+    DND predates it and must not reopen anything, but a message sent after
+    the DND means he is back at the keyboard, and the reply he is waiting
+    for must not sit behind an override he set before asking. Only replies
+    use this (see deliver's ``reply_to_jason``); the general stream keeps
+    respecting the DND until it expires or is cleared.
+    """
+    now = now or now_utc()
+    try:
+        if not _active_until(db.get_dnd_until(), now):
+            return False
+        set_at = db.get_dnd_set_at()
+        last = db.get_last_message_time("jason")
+        if not set_at or not last:
+            return False
+        if to_local(last, "UTC") <= to_local(set_at, "UTC"):
+            return False
+        return _door_active_conversation(db, now=now)
+    except Exception:
+        return False
+
+
 def door_open(db, now=None) -> bool:
     """Whether a routine message may go out right now.
 
@@ -507,7 +588,8 @@ def door_open(db, now=None) -> bool:
         return False
 
 
-def deliver(db, matrix, text: str, urgency: str = "routine") -> dict:
+def deliver(db, matrix, text: str, urgency: str = "routine",
+            reply_to_jason: bool = False) -> dict:
     """Send ``text`` now if the door is open (or ``urgency='fire'``), else stash
     it into the living draft.
 
@@ -518,10 +600,67 @@ def deliver(db, matrix, text: str, urgency: str = "routine") -> dict:
 
     Phase 2: the salience gate runs first (OPEN_ITEMS #6). ``fire`` bypasses
     the gates and the door — a genuine emergency must never be eaten or
-    merged — but it is not a licence to deliver everything else with it."""
+    merged — but it is a REQUEST, not a right: a fire whose content reads as
+    internal housekeeping is downgraded to routine before anything else runs
+    (a 🚨 on a post-mortem does not make it an emergency).
+
+    ``reply_to_jason=True`` marks ``text`` as the answer to a message Jason
+    just sent. A reply is never collapsed by dedup (holding the answer to his
+    own question because it resembles an earlier send is a black hole), and
+    it passes an explicit DND that he set BEFORE writing again — the hold
+    notice tells him "if you message me, I'll still answer", and this is the
+    code keeping that promise. It still passes the altitude gate, and it
+    never drags the held draft with it through a door that is not open.
+    """
     if not text or not text.strip():
         return {"ok": False, "error": "empty message"}
 
+    downgraded = None
+    if urgency == "fire":
+        text, urgency, downgraded = _check_fire(text)
+
+    result = _deliver(db, matrix, text, urgency, reply_to_jason)
+    if downgraded:
+        result["downgraded_from_fire"] = downgraded
+        result["fire_hint"] = (
+            "🚨 is for emergencies at Jason's altitude — something broken or "
+            "about to be irreversible, said in his terms. This read as "
+            "internal housekeeping, so it was handled as a routine message.")
+    return result
+
+
+def _check_fire(text: str):
+    """Downgrade a ``fire`` whose content is housekeeping.
+
+    Markers only, with NO obligated / active-conversation bypass — those
+    bypasses exist to decide whether something may be *refused*, and the
+    question here is narrower: has this earned the right to skip the door
+    and wake Jason? The 🚨 itself is obligated vocabulary, so consulting the
+    obligated list would let every fire vouch for itself.
+
+    A downgraded message loses its leading 🚨 (it must not arrive in the
+    morning still dressed as an emergency) and then takes the routine path
+    like anything else — where a 🛑 needs_human prefix still guarantees it
+    is held rather than refused (the #19 "never eat 'I need Jason'" rule).
+    Returns (text, urgency, downgraded_markers_or_None).
+    """
+    mode = salience_gate_mode()
+    if mode not in ("enforce", "warn"):
+        return text, "fire", None
+    markers = _housekeeping_markers(text)
+    if len(markers) < 2:
+        return text, "fire", None
+    if mode == "warn":
+        print(f"[SALIENCE:warn] would downgrade fire → routine "
+              f"(housekeeping: {', '.join(markers)}): {text[:120]}")
+        return text, "fire", None
+    print(f"⬇️  [LOCUTUS] fire downgraded to routine — the content reads as "
+          f"housekeeping ({', '.join(markers)}): {text[:120]}")
+    return _without_fire_marker(text), "routine", markers
+
+
+def _deliver(db, matrix, text: str, urgency: str,
+             reply_to_jason: bool) -> dict:
     mode = salience_gate_mode()
     gated = mode in ("enforce", "warn") and urgency != "fire"
 
@@ -542,7 +681,12 @@ def deliver(db, matrix, text: str, urgency: str = "routine") -> dict:
                   f"(matched: {matched}): {text[:120]}")
 
     door_is_open = door_open(db)
-    if urgency == "fire" or door_is_open:
+    reply_through_dnd = (reply_to_jason and not door_is_open
+                         and _wrote_since_dnd(db))
+    if reply_through_dnd:
+        print("💬 [LOCUTUS] reply passes an explicit DND — Jason wrote after "
+              "setting it, and the hold notice promised him an answer")
+    if urgency == "fire" or door_is_open or reply_through_dnd:
         # ── Dedup: a send similar to one that recently went out does not
         # re-ping Jason — it collapses into the living draft under a short
         # flush-hold, delivering later as one consolidated revision (or
@@ -550,7 +694,8 @@ def deliver(db, matrix, text: str, urgency: str = "routine") -> dict:
         # Bypassed in an active conversation for the same reason as
         # altitude: if Jason just asked, holding the answer because it
         # resembles an earlier one is a conversational black hole.
-        if gated and not _in_active_conversation(db, text):
+        if (gated and not reply_to_jason
+                and not _in_active_conversation(db, text)):
             similar = _recent_similar_sent(db, text)
             if similar:
                 if mode == "enforce":
@@ -857,8 +1002,13 @@ def make_set_availability_tool(db, matrix=None):
                 # flushes the living draft with it, and a "going quiet"
                 # notice at 2am must not dump held routine content into
                 # the quiet hours it is announcing.
+                # Wording matches the code (2026-09-22): the old text,
+                # "Anything you send reopens the door immediately", was a
+                # promise nothing implemented — a reply to a message sent
+                # during DND sat behind the DND. Replies now pass it
+                # (deliver's reply_to_jason); the general stream still waits.
                 notice = (f"⏸️ Holding routine messages until {until_local}. "
-                          "Anything you send reopens the door immediately.")
+                          "If you message me, I'll still answer.")
                 try:
                     notice_sent = _raw_send(matrix, notice)
                     if notice_sent:
@@ -1023,12 +1173,24 @@ def make_draft_tools(db):
 # the common case costs one call instead of one cycle, and work escalates
 # carrying a packet instead of a label.
 #
-# The cost argument is strictly one-directional, which is why the routing
-# floor below can afford to be paranoid: today EVERY message that is not a
-# clean CLEAR_TASK/COMPLEX already costs a full cycle. Anything this router
-# escalates costs exactly what it costs now; anything it answers itself is
-# pure saving. So a false "this is work" is free and a false "this is chat"
-# loses a request — and the floor is tuned to that asymmetry.
+# The cost picture, stated correctly (corrected 2026-09-22 — the first
+# version claimed "anything this router escalates costs exactly what it
+# costs now", which is false):
+#
+# - Chat: the old path ran a light classifier call AND a full brainstormer
+#   cycle (CASUAL fell through). The new path is one Locutus call. Saving.
+# - A message the old classifier called CASUAL or AMBIGUOUS but this router
+#   escalates: old = classifier call + cycle, new = Locutus call + cycle.
+#   Roughly the same. This is the case the floor below trades in, which is
+#   why it can afford to be paranoid — a false "this is work" here costs
+#   about what it always did, while a false "this is chat" loses a request.
+# - A clear task request WITH an active project: the old path made the task
+#   directly from the raw batch (classifier call, no cycle). The new path is
+#   a Locutus call plus a full cycle. MORE expensive — and a behaviour
+#   change, not an added lane: the work route never reaches
+#   classify_and_route at all. It is the change the spec asked for (§4.6:
+#   the brainstormer plans from Jason's verbatim quote instead of a task
+#   stamped with boilerplate success criteria), but it costs a cycle.
 
 
 def inbound_enabled() -> bool:
@@ -1059,6 +1221,31 @@ _WORK_FLOOR_PATTERNS = {
                          r"draft|design|audit|review|migrate)\b"),
     "correction": (r"\b(?:that's wrong|thats wrong|not what i|you misread|"
                    r"redo|try again|revert|undo|you broke)\b"),
+    # Statements that change the system's picture of Jason without asking
+    # for anything. Before the inbound voice these all reached the
+    # brainstormer, which holds set_availability / set_jason_timezone; once
+    # Locutus started answering chat itself — with no tools and no memory —
+    # "offline until Friday" could get "Enjoy!" and no DND at all. The
+    # registration of those tools never moved; their reachability did.
+    "availability/location": (
+        r"\b(?:going to bed|off to bed|heading to bed|bedtime|good ?night|"
+        r"going to sleep|gonna sleep|sleeping|napping|offline|afk|brb|"
+        r"away (?:until|till|for|from)|out of (?:office|town)|ooo|"
+        r"in (?:a |the )?meetings?|heads? down|busy (?:until|till|all)|"
+        r"travel(?:l?ing)|flying|on a (?:plane|flight)|just landed|"
+        r"vacation|holiday|i'm back|im back|back online|up late|"
+        r"keep talking|still up|still awake|do not disturb|dnd|"
+        r"time ?zone|moved to|moving to|"
+        r"i(?:'m| am) (?:in|at|visiting) \w+|"
+        r"(?:until|till|til) (?:tomorrow|tonight|mon|tue|wed|thu|fri|sat|sun)"
+        r"\w*|(?:un)?available)\b|^\s*(?:good\s*)?night\b"),
+    "preference/standing instruction": (
+        r"\b(?:i prefer|i'd prefer|i would prefer|i'd rather|i would rather|"
+        r"from now on|going forward|in (?:the )?future|"
+        r"remember (?:that|to|this)|keep in mind|note that|make a note|"
+        r"for the record|fyi|btw|by the way|don't ever|never again|"
+        r"always (?:use|ask|send|check|run)|"
+        r"my (?:preference|timezone|schedule|email|name))\b"),
 }
 
 
@@ -1079,6 +1266,14 @@ _INBOUND_SYSTEM = (
     "requirement, a decision — or ANY question whose honest answer needs "
     "something not in your context (task state, file contents, what a cycle "
     "concluded, whether something shipped, why something failed).\n"
+    "\n"
+    "Also 'work': any statement that changes the system's picture of Jason, "
+    "even when he asks for nothing — his availability ('going to bed', 'in "
+    "meetings till 3', 'offline until Friday', 'up late'), where he is or "
+    "his timezone, and preferences or standing instructions ('I prefer X', "
+    "'from now on…'). You have no tools and no memory: the system acts on "
+    "these only if they reach it. Never reply 'noted' or 'got it' to "
+    "something you cannot record.\n"
     "\n"
     "2. If and only if it is chat, WRITE the reply.\n"
     "\n"
@@ -1223,8 +1418,19 @@ def _inbound_context(db, root_task) -> str:
     return "\n\n".join(parts)
 
 
-def inbound(db, matrix, unread_messages, root_task=None, client=None) -> dict:
+def inbound(db, matrix, unread_messages, root_task=None, client=None,
+            awaiting_human: bool = False) -> dict:
     """Route (and when it is chat, answer) a batch of Jason's messages.
+
+    ``awaiting_human`` must be the project's status as it was BEFORE the
+    main loop's reset. The loop flips an awaiting_human root to 'active' the
+    moment a message arrives, and mutates ``root_task`` in place — so by the
+    time this function runs, ``root_task['status']`` can no longer say
+    whether the system was waiting on Jason. The first version read only
+    the status, which made the F3 floor below dead code in production while
+    its unit test (which built the pre-reset state by hand) passed. The
+    caller captures the flag before resetting; see
+    run_cognitive._reset_awaiting_human.
 
     Returns one of:
       {"route": "conversational", "sent": bool, "reply": str, "delivery": {...}}
@@ -1262,7 +1468,8 @@ def inbound(db, matrix, unread_messages, root_task=None, client=None) -> dict:
     # stopped. Whatever he says next is the answer to it, even "yes" — and
     # GROUNDING_AUDIT F3 is precisely the story of that approval being eaten
     # at the front door. No classifier gets a vote here.
-    if root_task and root_task.get("status") == "awaiting_human":
+    if awaiting_human or (root_task
+                          and root_task.get("status") == "awaiting_human"):
         print("📨 [LOCUTUS] escalating: project is awaiting_human, so this "
               "message is an answer to the system's own question")
         return {"route": "work",
@@ -1321,12 +1528,17 @@ def inbound(db, matrix, unread_messages, root_task=None, client=None) -> dict:
     if route == "chat":
         print(f"💬 [LOCUTUS] answering directly (no brainstormer cycle): "
               f"{reply[:100]}")
+        # A reply to the message he just sent: dedup must not hold it, and
+        # a DND he set before writing must not either (see deliver()).
         result = deliver(db, matrix, reply,
-                         urgency=urgency_for(reply, default="routine"))
-        if not result.get("ok"):
-            # The gate refused Locutus's own reply, or the transport died.
-            # Either way Jason asked a question and has nothing, so hand it
-            # to the brainstormer rather than dropping it.
+                         urgency=urgency_for(reply, default="routine"),
+                         reply_to_jason=True)
+        if not result.get("ok") or not result.get("sent"):
+            # The gate refused Locutus's own reply, the transport died, or
+            # the reply was held — Jason asked and has nothing now, so hand
+            # it to the brainstormer rather than report it answered. ("held"
+            # used to count as handled: ok=True, sent=False, and Jason got
+            # silence for the length of a dedup hold.)
             print(f"⚠️  [LOCUTUS] direct reply not delivered "
                   f"({result}) — escalating instead")
             return {"route": "escalate", "reason": "reply_undelivered"}

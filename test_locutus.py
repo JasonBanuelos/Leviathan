@@ -176,7 +176,15 @@ def test_unavailable_hold_notice():
         check("unavailable → ok", r.get("ok") and r.get("state") == "unavailable")
         check("notice sent", r.get("notice_sent") is True and len(mx.sent) == 1)
         check("notice says holding", "Holding routine messages" in mx.sent[0])
-        check("notice names the reopen lever", "reopens the door" in mx.sent[0])
+        # Wording changed 2026-09-22. The notice used to say "Anything you
+        # send reopens the door immediately" — a promise nothing implemented:
+        # a reply to a message sent during DND sat behind the DND. Replies
+        # now pass a DND Jason set before writing (deliver's reply_to_jason),
+        # and the notice says exactly that much.
+        check("notice tells him he can still get answers",
+              "I'll still answer" in mx.sent[0])
+        check("notice no longer promises a general reopen",
+              "reopens the door" not in mx.sent[0])
         check("held draft NOT flushed by the notice",
               db.get_pending_draft() == "held routine content")
         check("notice recorded in messages",

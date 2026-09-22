@@ -324,7 +324,8 @@ def _is_duplicate_message(db: MiniDatabase, new_content: str) -> bool:
     return False
 
 
-def _send_system_notification(matrix, db: MiniDatabase, msg: str) -> bool:
+def _send_system_notification(matrix, db: MiniDatabase, msg: str,
+                              reply_to_jason: bool = False) -> bool:
     """
     Send a system notification with duplicate detection.
     
@@ -340,10 +341,14 @@ def _send_system_notification(matrix, db: MiniDatabase, msg: str) -> bool:
     # hours end. deliver() owns the save_message on actual send. A held message
     # still counts as handled (True) — it is not a duplicate to re-emit.
     # urgency_for() decides routine vs fire from one definition rather than
-    # this call site growing its own; almost everything here is routine.
+    # this call site growing its own: fire only when the text LEADS with 🚨,
+    # never inferred from words in the body. ``reply_to_jason`` marks an
+    # answer to a message he just sent (dedup never holds it; a DND he set
+    # before writing does not either) — see locutus.deliver.
     import locutus
     result = locutus.deliver(db, matrix, msg,
-                             urgency=locutus.urgency_for(msg))
+                             urgency=locutus.urgency_for(msg),
+                             reply_to_jason=reply_to_jason)
     return bool(result.get("ok"))
 
 
@@ -414,7 +419,8 @@ def _handle_idle_ack(output, db, matrix, worker_runner, reviewer_runner, loader,
     """Handle idle acknowledgment - no action needed."""
     if output.conversational_reply:
         # Use deduplication for conversational replies too
-        if _send_system_notification(matrix, db, output.conversational_reply):
+        if _send_system_notification(matrix, db, output.conversational_reply,
+                                     reply_to_jason=True):
             return HandlerResult.SENT_MESSAGE
     return HandlerResult.NO_ACTION
 
@@ -442,12 +448,13 @@ def _handle_needs_human(output, db, matrix, worker_runner, reviewer_runner, load
     # not fire — it can wait until morning rather than waking Jason (LOCUTUS_SPEC
     # §3), and the 🛑 prefix deliberately does NOT earn fire urgency.
     #
-    # But `fire` had no emitter anywhere in the system, which made the
-    # documented promise that distress "always passes" false in the way that
-    # matters: it passed the altitude classifier and then waited thirteen
-    # hours behind the door. urgency_for() escalates the narrow class where
-    # morning is genuinely too late — an emergency, or something irreversible
-    # about to happen — and leaves ordinary "blocked, need you" routine.
+    # `fire` had no emitter anywhere, so distress passed the classifier and
+    # then waited thirteen hours behind the door. urgency_for() now gives it
+    # one — but only when message_to_jason LEADS with 🚨, an explicit choice
+    # (corrected 2026-09-22: it was first inferred from "emergency" /
+    # "irreversible" anywhere in the text, which fired on "no emergency" and
+    # on post-mortems). Ordinary "blocked, need you" stays routine, and a
+    # 🚨 on housekeeping content is downgraded inside deliver().
     import locutus
     locutus.deliver(db, matrix, msg, urgency=locutus.urgency_for(msg))
 

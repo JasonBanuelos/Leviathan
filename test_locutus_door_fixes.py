@@ -253,8 +253,14 @@ def test_urgency_for():
           locutus.urgency_for("The audit finished with 18 findings.") == "routine")
     check("emergency fires",
           locutus.urgency_for("🚨 emergency: the production DB is filling up.") == "fire")
-    check("irreversible fires",
+    # Contract changed 2026-09-22: fire was inferred from "emergency" /
+    # "irreversible" anywhere in the body, which fired on "no emergency" and
+    # on post-mortems. It is now an explicit leading 🚨, nothing else.
+    check("body words alone never fire",
           locutus.urgency_for("About to do something irreversible — "
+                              "dropping the archive table.") == "routine")
+    check("the same message, led with 🚨, fires",
+          locutus.urgency_for("🚨 About to do something irreversible — "
                               "dropping the archive table.") == "fire")
     old = os.environ.get("LOCUTUS_FIRE_ENABLED")
     os.environ["LOCUTUS_FIRE_ENABLED"] = "off"

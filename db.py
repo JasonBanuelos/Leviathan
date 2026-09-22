@@ -3012,6 +3012,23 @@ class MiniDatabase:
     def get_dnd_until(self):
         return self._get_system_state("locutus_dnd_until")
 
+    def get_dnd_set_at(self):
+        """UTC timestamp when the current DND override was written, or None.
+
+        Locutus needs it to tell "Jason wrote BEFORE going dark" (the "going
+        to bed" message that set the DND — must not reopen the door) from
+        "Jason wrote AFTER going dark" (he is back, and a reply to him must
+        not sit behind the override he set earlier). system_state already
+        stamps updated_at on every write; this reads it for the DND key.
+        """
+        with self._get_connection() as conn:
+            cur = conn.execute(
+                "SELECT updated_at FROM system_state WHERE key = ?",
+                ("locutus_dnd_until",),
+            )
+            row = cur.fetchone()
+        return row["updated_at"] if row else None
+
     def set_available_until(self, ts) -> None:
         """Force the door open (override quiet hours) until ``ts``. Clears any
         opposing DND so the two never both apply."""

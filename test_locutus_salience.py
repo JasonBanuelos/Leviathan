@@ -136,9 +136,27 @@ def test_altitude_gate_enforce():
             check("obligated signal passes despite markers",
                   r.get("sent") is True)
 
+            # Contract changed 2026-09-22: this asserted that ANY fire
+            # bypassed the gate — including this post-mortem. Combined with
+            # fire being inferred from words like "irreversible", that let
+            # housekeeping reach Jason through an explicit DND at night.
+            # Fire is now a request: a 🚨 on housekeeping content is
+            # downgraded to routine, loses its marker, and is then judged
+            # like anything else — here, refused.
             mx.sent.clear()
-            r = locutus.deliver(db, mx, HOUSEKEEPING, urgency="fire")
-            check("fire bypasses the gate", r.get("sent") is True)
+            r = locutus.deliver(db, mx, "🚨 " + HOUSEKEEPING, urgency="fire")
+            check("fire on housekeeping is downgraded",
+                  bool(r.get("downgraded_from_fire")))
+            check("...and then refused like any post-mortem",
+                  r.get("refused") == "housekeeping_altitude"
+                  and mx.sent == [])
+
+            mx.sent.clear()
+            real = ("🚨 The data volume is at 99% and writes will start "
+                    "failing within the hour.")
+            r = locutus.deliver(db, mx, real, urgency="fire")
+            check("a genuine fire still bypasses the gate",
+                  r.get("sent") is True and mx.sent == [real])
 
             # Active conversation: Jason just messaged → his own answers
             # must not be gated away from him.
