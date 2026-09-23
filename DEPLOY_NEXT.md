@@ -676,6 +676,7 @@ restart. Don't hand-hotfix the live checkout — fix on a branch, redeploy.
 | every API call fails / wrong model id | fix the `MINI_VT_MODEL*` pin; `LEVIATHAN_MODEL_FAMILY` |
 | decompositions bounce pathologically | `LEVIATHAN_F4_CONTEXT_GATE=warn` |
 | a legit report gets eaten | `LEVIATHAN_SALIENCE_GATE=warn` |
+| sends refused as `project_shorthand` that read fine | `LEVIATHAN_SHORTHAND_GATE=warn` (OPEN_ITEMS #52; defaults to the salience mode) |
 | spurious sends when a deliberation concludes | `LEVIATHAN_CONCLUDE_DELIVERY=off` |
 | every review refused for no probe | reviewer bash tool is broken — capture the log |
 | done-refusals pile up, no deliberation opens | bug — capture the log before `LEVIATHAN_DONE_GATE=off` |

@@ -169,6 +169,155 @@ def test_altitude_gate_enforce():
         os.remove(path)
 
 
+# Content Jason may need, written in references he would have to look up.
+# No housekeeping vocabulary, so only the shorthand check can refuse it.
+SHORTHAND = ("Update: #34 is fixed, the fix follows §58, and step ④ now "
+             "runs before the inbound check so F3 holds in production.")
+TWO_REFS = ("Update: #34 is fixed, following the design in §58 — the "
+            "watchdog now refuses to promote a file nobody registered.")
+
+
+def test_shorthand_refs():
+    print("shorthand references (mechanical, plain-language check):")
+    check("finds §, #, circled step, F-label",
+          locutus._shorthand_refs(SHORTHAND) == ["#34", "§58", "④", "F3"])
+    check("'§ 4' and '§4' are one reference",
+          locutus._shorthand_refs("see § 4 and §4") == ["§4"])
+    check("not C#, an HTML entity or a URL fragment",
+          locutus._shorthand_refs("C# code, &#39;q&#39;, http://x/p#12, "
+                                  "page#3") == [])
+    check("a log tag is not a finding label",
+          locutus._shorthand_refs("[F4_GATE:warn] F4_GATE fired") == [])
+    check("shorthand is not a housekeeping marker (no fire downgrade)",
+          locutus._housekeeping_markers(SHORTHAND) == [])
+
+
+def test_shorthand_gate():
+    print("deliver() shorthand gate — enforce:")
+    db, path = make_db()
+    mx = MockMatrix()
+    try:
+        db.set_available_until(FAR_FUTURE)
+        with gate_mode("enforce"):
+            r = locutus.deliver(db, mx, SHORTHAND, urgency="routine")
+            check("3+ unexplained references refused",
+                  r.get("refused") == "project_shorthand")
+            check("the references are named",
+                  r.get("matched") == ["#34", "§58", "④", "F3"])
+            check("hint asks for a rewrite, not silence",
+                  "ordinary words" in (r.get("hint") or ""))
+            check("nothing sent", mx.sent == [])
+
+            r = locutus.deliver(db, mx, TWO_REFS, urgency="routine")
+            check("two references pass", r.get("sent") is True)
+
+            mx.sent.clear()
+            r = locutus.deliver(db, mx, SHORTHAND, urgency="routine",
+                                reply_to_jason=True)
+            check("a reply to Jason is never refused for wording",
+                  r.get("sent") is True)
+
+            # Sent or collapsed by dedup (it resembles the reply above) —
+            # either way, not refused.
+            r = locutus.deliver(db, mx, "🛑 I'm blocked: " + SHORTHAND,
+                                urgency="routine")
+            check("distress is never refused for wording",
+                  r.get("ok") is True and not r.get("refused"))
+
+            mx.sent.clear()
+            r = locutus.deliver(db, mx, "🚨 " + SHORTHAND, urgency="fire")
+            check("a fire is neither refused nor downgraded for wording",
+                  r.get("sent") is True
+                  and not r.get("downgraded_from_fire"))
+            # Same, for a caller passing urgency='fire' without the marker —
+            # the 🚨 alone would already exempt it as distress.
+            r = locutus.deliver(db, mx, "Now: " + SHORTHAND, urgency="fire")
+            check("...including a fire with no 🚨 in the text",
+                  r.get("sent") is True)
+
+            r = locutus.deliver(db, mx, HOUSEKEEPING + " See #1, #2, §3.",
+                                urgency="routine")
+            check("housekeeping wins when both apply",
+                  r.get("refused") == "housekeeping_altitude")
+    finally:
+        os.remove(path)
+
+    # Fresh db: nothing sent yet, so dedup can't be what lets a send through.
+    db, path = make_db()
+    mx = MockMatrix()
+    try:
+        db.set_available_until(FAR_FUTURE)
+        with gate_mode("enforce"):
+            # An active, on-topic conversation relaxes the altitude gate,
+            # not this one: it is where Jason reads these messages most.
+            db.save_message("jason", "any update on the inbound check fix "
+                                     "in production?")
+            check("precondition: an active, on-topic conversation",
+                  locutus._in_active_conversation(db, SHORTHAND))
+            r = locutus.deliver(db, mx, SHORTHAND, urgency="routine")
+            check("no conversation exemption",
+                  r.get("refused") == "project_shorthand" and mx.sent == [])
+
+            # ...but his own vocabulary is fair to answer in.
+            db.save_message("jason", "is #34 done? and what about F3?")
+            r = locutus.deliver(db, mx, SHORTHAND, urgency="routine")
+            check("references Jason used don't count",
+                  r.get("sent") is True and mx.sent == [SHORTHAND])
+    finally:
+        os.remove(path)
+
+    db, path = make_db()
+    mx = MockMatrix()
+    try:
+        db.set_dnd_until(FAR_FUTURE)  # door shut
+        with gate_mode("enforce"):
+            r = locutus.deliver(db, mx, SHORTHAND, urgency="routine")
+            check("door shut: refused before the stash",
+                  r.get("refused") == "project_shorthand"
+                  and db.get_pending_draft() is None)
+
+            tools = locutus.make_draft_tools(db)
+            db.append_pending_draft(REPORT_B)
+            r = json.loads(tools["rewrite_pending_draft"](SHORTHAND))
+            check("draft rewrite refused",
+                  r.get("refused") == "project_shorthand")
+            check("draft unchanged after refusal",
+                  db.get_pending_draft() == REPORT_B)
+    finally:
+        os.remove(path)
+
+    for mode in ("warn", "off"):
+        db, path = make_db()
+        mx = MockMatrix()
+        try:
+            db.set_available_until(FAR_FUTURE)
+            with gate_mode(mode):
+                r = locutus.deliver(db, mx, SHORTHAND, urgency="routine")
+                check(f"{mode}: shorthand still sends", r.get("sent") is True)
+        finally:
+            os.remove(path)
+
+    # Its own knob: shorthand can sit in warn while altitude enforces.
+    db, path = make_db()
+    mx = MockMatrix()
+    old = os.environ.get("LEVIATHAN_SHORTHAND_GATE")
+    os.environ["LEVIATHAN_SHORTHAND_GATE"] = "warn"
+    try:
+        db.set_available_until(FAR_FUTURE)
+        with gate_mode("enforce"):
+            r = locutus.deliver(db, mx, SHORTHAND, urgency="routine")
+            check("shorthand knob warn: sends", r.get("sent") is True)
+            r = locutus.deliver(db, mx, HOUSEKEEPING, urgency="routine")
+            check("...while the altitude gate still enforces",
+                  r.get("refused") == "housekeeping_altitude")
+    finally:
+        if old is None:
+            del os.environ["LEVIATHAN_SHORTHAND_GATE"]
+        else:
+            os.environ["LEVIATHAN_SHORTHAND_GATE"] = old
+        os.remove(path)
+
+
 def test_altitude_gate_warn_off():
     print("deliver() altitude gate — warn / off:")
     for mode in ("warn", "off"):
@@ -375,6 +524,8 @@ def test_context_hold_surface():
 if __name__ == "__main__":
     test_altitude_classifier()
     test_altitude_gate_enforce()
+    test_shorthand_refs()
+    test_shorthand_gate()
     test_altitude_gate_warn_off()
     test_dedup_collapse()
     test_dedup_warn_and_conversation()

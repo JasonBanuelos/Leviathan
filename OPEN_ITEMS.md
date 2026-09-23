@@ -74,6 +74,17 @@ depending on whether someone thinks to grep.
 
 ## Next (post-deploy, roughly in order)
 
+### 53 · Code-written notifications name things by raw id
+`handler.py` builds some messages to Jason itself, and they name things by
+id: "🎯 Created goal: {goal_id}" (:805), "✅ Marked goal as done: {goal_id}"
+(:852), "🆕 Created new project: {project_id}" (:679), and "📋 Created N
+subtasks: {ids}" (:601). The shorthand check (#52) can't fix these,
+because the text is written in code and nothing can rewrite it. They need
+the goal or project's description in place of the id, and a decision on
+whether a subtask list should reach Jason at all. (The altitude gate
+already refuses it at three or more subtasks and lets one or two through.)
+*(2026-09-23 session, found while scoping #52.)*
+
 ### 41 · Memory supersession has no reversal verb
 `create_memory_entry` flips the superseded entry to `status='superseded'`;
 nothing anywhere restores one, and no comment says the one-way-ness is
@@ -848,6 +859,21 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-09-23 — DONE: **#52 Plain language for Locutus — the shorthand
+  check.** Jason: jargon is fine between the system's agents but obscures
+  Locutus's messages to him. The altitude gate refused only on
+  housekeeping vocabulary, so a message built from §/#/④/F3 references got
+  through. Now a send leaning on three or more references Jason hasn't used
+  himself is refused with a rewrite hint, in `deliver()` and the draft
+  rewrite. That includes an active conversation, but not replies to him or
+  distress, which have no retry path. The conclusion-delivery hint follows
+  the refusal reason. The brainstormer, router and composer prompts carry a
+  plain-language rule with no conversation exemption. Tests 83/83 and
+  51/51, nine of nine mutations caught, full suite green. The threshold
+  is unmeasured (no live messages to check against), so deploy with
+  `LEVIATHAN_SHORTHAND_GATE=warn` first; it defaults to the salience mode.
+  LOCUTUS_SPEC §8 has the entry. Follow-up: #53.
+  *(2026-09-23 session.)*
 - 2026-09-22 — DONE: **#50 Locutus second opinion — four defects in #49,
   fixed; #49's false claims corrected in place.** Jason asked for a second
   opinion on the design review and everything done under #49. Each #49

@@ -735,4 +735,76 @@ real model. The floors and the plumbing are now tested where they sit. The
 router's judgement on messages the floors don't cover is not, and it won't
 be until live traffic. `LEVIATHAN_LOCUTUS_INBOUND` still defaults ON.
 
+### Plain language — the shorthand check ✅ (2026-09-23, branch `claude/bioforms-organic-substances-9kga69`; OPEN_ITEMS #52)
+
+Jason: internal vocabulary is fine between the system's own agents, but
+when Locutus talks to him it "can get obfuscating". The altitude gate
+didn't cover this. It refuses on *housekeeping* vocabulary (post-mortems,
+reactivations, drift flags) and needs two categories to co-occur. A
+message built from references into the repo's own documents (§58, #19, ④,
+F3) matched none of them, so it went out whatever it said.
+
+**What landed:**
+- **`locutus.py`**: `_SHORTHAND_RE` / `_shorthand_refs` / `_shorthand_verdict`.
+  A message with three or more distinct references Jason has not used in
+  his last ten messages is refused as `project_shorthand` with a
+  plain-language hint, in `deliver()` and in `rewrite_pending_draft`. Its
+  own knob, `LEVIATHAN_SHORTHAND_GATE` (enforce|warn|off), defaults to the
+  salience gate's mode. It runs after the altitude check, so housekeeping
+  still wins when both apply.
+- **`run_cognitive.py`**: `_deliver_conclusion` passes the refusal reason
+  on, and `conclude_deliberation` answers a shorthand refusal with "write
+  him a short summary in ordinary words" instead of the housekeeping hint's
+  "it correctly stays internal".
+- **Prompts**: `brainstormer.yaml` gains the SHORTHAND gate bullet and a
+  "HOW to say it" rule for everything addressed to Jason, with no
+  conversation exemption. The inbound router's style line and the report
+  composer's system prompt each get one clause on references he would have
+  to look up.
+
+**Design notes / accepted tradeoffs:**
+- **Separate from the housekeeping markers on purpose.** Housekeeping is
+  about what a message says (noise, which should never send). Shorthand is
+  about how it says it (content he may need, in words he can't read). So
+  shorthand never downgrades a 🚨, never makes the report composer discard
+  its narrative, and its hint asks for a rewrite, not silence.
+- **It refuses on its own, at three references.** The two-category rule
+  exists so one mechanics word in a real report doesn't sink it. Here the
+  count does that job: one or two references can be glossed in passing.
+- **Exempt: replies to Jason (`reply_to_jason=True`) and distress.** A
+  decide-phase `conversational_reply` has no retry, so refusing it would
+  leave his question unanswered, which is #50's finding 4. Those rely on the
+  prompt rule alone. A refused inbound chat reply was already escalated to
+  the brainstormer.
+- **Not exempt: an active conversation.** That is where he reads these
+  messages most. The brainstormer's `matrix_send` there sees the refusal
+  as its tool result and can rewrite in the same cycle. References he used
+  himself are subtracted first ("is #34 done?" may be answered with #34).
+- **False positive accepted:** a ranked list written "#1, #2, #3" is
+  refused and has to be rewritten as "1., 2., 3.". That costs one step.
+- **Not covered:** code-composed notifications that name things by raw id
+  ("🎯 Created goal: goal_…"). No regex fixes those; they need a name
+  lookup. Filed as OPEN_ITEMS #53.
+
+**Verification.** `test_locutus_salience.py` 83/83 (58 before, plus 25
+new), `test_conclude_delivery.py` 51/51 (46 plus 5). The real
+`_matrix_send_tool` was probed with a shorthand message: refused, with the
+hint in its tool result. `handler._send_system_notification(...,
+reply_to_jason=True)` was probed with the same text: sent. **Mutation
+check:** nine mutations in a scratch copy (the check removed from
+`deliver`, from the draft rewrite, each exemption removed, Jason's
+vocabulary not subtracted, the conclusion reason dropped, shorthand fed to
+the fire downgrade, the fire skip removed, the knob ignored). A test failed
+for each, nine of nine. The first pass missed the fire skip: the test's 🚨
+already exempted the message as distress, so a case with `urgency='fire'`
+and no 🚨 was added. Full suite: 51 files, 0 failing, with real imports.
+
+**Still NOT verified:** nothing has run against the live pipeline or a real
+model. I found no real outbound messages to check the pattern against
+(there is no database in the checkout, and the logs hold no sends). So the
+three-reference threshold is a judgement, not a measurement. Deploy with
+`LEVIATHAN_SHORTHAND_GATE=warn` and read the `[SALIENCE:warn] would refuse
+shorthand` lines before letting it enforce. The altitude gate is
+unaffected by that setting.
+
 *(Phase 4 people-model + confidence — lands here as it ships.)*

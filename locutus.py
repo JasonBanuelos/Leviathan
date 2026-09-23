@@ -22,6 +22,13 @@ defaulting to the ``LEVIATHAN_DONE_GATE`` ramp):
   only ``fire`` bypasses the door as well (:func:`urgency_for` decides which
   texts earn it — an emergency or something irreversible, never the ordinary
   "blocked, need you", which is routine by design).
+  A second check sits at the same chokepoint: **shorthand**, under its own
+  knob ``LEVIATHAN_SHORTHAND_GATE`` (defaults to the salience mode). A
+  message leaning on three or more internal references (§57, #19, ④, F3)
+  that Jason has not used himself is refused with a plain-language hint. It asks for a
+  rewrite, not silence, so it never touches ``fire`` or distress, and it
+  skips replies to Jason, which have no retry. It does apply in an active
+  conversation, because that is where he reads these messages.
 - **Dedup** — a send similar to one that recently went out collapses into the
   living draft *even with the door open*, under a short flush-hold, so Jason
   gets one consolidated revision instead of a drip of near-duplicates (the
@@ -112,6 +119,15 @@ def salience_gate_mode() -> str:
         "LEVIATHAN_SALIENCE_GATE",
         os.environ.get("LEVIATHAN_DONE_GATE", "enforce"),
     ).strip().lower()
+
+
+def shorthand_gate_mode() -> str:
+    """Shorthand check knob (enforce|warn|off). Defaults to the salience
+    gate's mode. Its own knob because its threshold is a judgement, not a
+    measurement: LEVIATHAN_SHORTHAND_GATE=warn logs what it would refuse
+    while the altitude gate keeps enforcing."""
+    return os.environ.get(
+        "LEVIATHAN_SHORTHAND_GATE", salience_gate_mode()).strip().lower()
 
 
 # ── Altitude classification (§57 contract, salience-as-code) ────────────────
@@ -264,6 +280,25 @@ _LOG_TAG_RE = re.compile(r"\[[A-Z0-9_]{3,}(?::[a-z]+)?\]")
 # count even that one.
 _INTERNAL_ID_RE = re.compile(r"\b(?:goal|task|delib|mem)_[0-9a-f]{8}\b")
 
+# Project shorthand: pointers into the repo's own documents. Briefing and
+# spec sections (§57), work-queue items (#19), numbered loop steps (④),
+# audit findings (F3). Each is exact to whoever wrote it and opaque to Jason
+# reading a message on his phone, because decoding one means opening a
+# file. Kept apart from the housekeeping categories on purpose.
+# Housekeeping is about WHAT a message says (noise that should never
+# send); shorthand is about HOW it says it (content Jason may need, in words
+# he can't read). So shorthand never downgrades a 🚨, never discards a
+# composed report, and its refusal asks for a rewrite rather than silence.
+_SHORTHAND_RE = re.compile(
+    r"§\s?\d+[a-z]?"                    # §57, § 4, §1g
+    r"|(?<![\w&/])#\d+\b"               # #19; not C#, &#39; or a URL fragment
+    r"|[\u2460-\u2473\u2776-\u2793]"    # ①–⑳, ❶–➓
+    r"|\bF\d{1,2}\b"                    # F3, F10 (F4_GATE is a log tag)
+)
+# One or two references can be glossed in passing ("#29, the first
+# self-modification milestone"). A message leaning on three is shorthand.
+_SHORTHAND_REFUSE_AT = 3
+
 
 def _is_obligated(text: str) -> bool:
     if any(m in text for m in _OBLIGATED_MARKERS):
@@ -291,6 +326,46 @@ def _housekeeping_markers(text: str) -> list:
     if len(set(_INTERNAL_ID_RE.findall(text))) >= 3:
         matched.append("internal ids (3+ distinct)")
     return matched
+
+
+def _shorthand_refs(text: str) -> list:
+    """Distinct project-shorthand references in ``text``, in order."""
+    refs = []
+    for m in _SHORTHAND_RE.finditer(text or ""):
+        ref = re.sub(r"\s+", "", m.group())
+        if ref not in refs:
+            refs.append(ref)
+    return refs
+
+
+def _shorthand_verdict(db, text: str, reply_to_jason: bool = False) -> list:
+    """The shorthand references that make ``text`` refusable, or [].
+
+    References Jason used himself in recent messages don't count: he asks
+    "is #34 done?", and the answer may say #34. What is left is refused at
+    ``_SHORTHAND_REFUSE_AT`` distinct references.
+
+    Exempt: first-person distress (never eaten, #19) and replies to a
+    message Jason just sent. A decide-phase reply has no retry, so refusing
+    it would leave his question unanswered (the #50 finding-4 shape). Those
+    rely on the prompt rule alone. NOT exempt: an active conversation. That
+    is where Jason reads these messages most, and the brainstormer's
+    matrix_send there sees the refusal and can rewrite in the same cycle.
+    """
+    if reply_to_jason or _is_obligated(text):
+        return []
+    refs = _shorthand_refs(text)
+    if len(refs) < _SHORTHAND_REFUSE_AT:
+        return []
+    his = set()
+    try:
+        for msg in db.get_recent_messages(limit=10):
+            if msg.get("sender") == "jason":
+                his.update(_shorthand_refs(msg.get("content") or ""))
+    except Exception:
+        pass
+    refs = [r for r in refs if r not in his]
+    return refs if len(refs) >= _SHORTHAND_REFUSE_AT else []
 
 
 def _last_jason_age_s(db, now=None):
@@ -416,6 +491,16 @@ _ALTITUDE_HINT = (
     "is not the same as sending: it still waits for the send door unless it "
     "is genuinely urgent (an emergency, or something irreversible), which "
     "routes immediately."
+)
+
+_SHORTHAND_HINT = (
+    "Plain language: this leans on internal references Jason would have to "
+    "look up — spec or briefing sections (§57), work-queue items (#19), "
+    "numbered steps (④), audit findings (F3). The content may be exactly "
+    "what he needs; the wording is the problem. Say what each one IS in "
+    "ordinary words (what changed, what it means for him, what you need "
+    "from him, if anything) and send that. A reference he used himself is "
+    "fine to repeat. Nothing was sent or queued."
 )
 
 
@@ -679,6 +764,21 @@ def _deliver(db, matrix, text: str, urgency: str,
                         "hint": _ALTITUDE_HINT}
             print(f"[SALIENCE:warn] would refuse housekeeping send "
                   f"(matched: {matched}): {text[:120]}")
+
+    # ── Shorthand: content Jason may need, in words he can't read.
+    # Refused for a rewrite, not for silence (see _SHORTHAND_RE).
+    sh_mode = shorthand_gate_mode()
+    if sh_mode in ("enforce", "warn") and urgency != "fire":
+        refs = _shorthand_verdict(db, text, reply_to_jason)
+        if refs:
+            if sh_mode == "enforce":
+                print(f"⛔ [SALIENCE] refused shorthand send "
+                      f"({', '.join(refs)}): {text[:120]}")
+                return {"ok": False, "sent": False, "held": False,
+                        "refused": "project_shorthand", "matched": refs,
+                        "hint": _SHORTHAND_HINT}
+            print(f"[SALIENCE:warn] would refuse shorthand send "
+                  f"({', '.join(refs)}): {text[:120]}")
 
     door_is_open = door_open(db)
     reply_through_dnd = (reply_to_jason and not door_is_open
@@ -1137,6 +1237,21 @@ def make_draft_tools(db):
                     })
                 print(f"[SALIENCE:warn] housekeeping draft rewrite "
                       f"(matched: {matched})")
+        sh_mode = shorthand_gate_mode()
+        if sh_mode in ("enforce", "warn"):
+            refs = _shorthand_verdict(db, new_text)
+            if refs:
+                if sh_mode == "enforce":
+                    print(f"⛔ [SALIENCE] refused shorthand draft rewrite "
+                          f"({', '.join(refs)})")
+                    return json.dumps({
+                        "ok": False, "refused": "project_shorthand",
+                        "matched": refs,
+                        "note": "The held draft is unchanged.",
+                        "hint": _SHORTHAND_HINT,
+                    })
+                print(f"[SALIENCE:warn] shorthand draft rewrite "
+                      f"({', '.join(refs)})")
         db.rewrite_pending_draft(new_text)
         do = door_open(db)
         hold_active = False
@@ -1286,7 +1401,9 @@ _INBOUND_SYSTEM = (
     "Style for replies: Jason's altitude — outcomes and decisions, never "
     "internal mechanics (reactivations, drift flags, decomposition, status "
     "chatter, log tags). Brief and plain; he is one person reading a "
-    "message, not an audience. Autonomous with a veto: 'proceeding with X "
+    "message, not an audience. No references he would have to look up — "
+    "section or item numbers (§57, #19), ids, code or tool names — unless "
+    "he used them first. Autonomous with a veto: 'proceeding with X "
     "unless you object', never 'what should I do?'.\n"
     "\n"
     "Respond with ONE JSON object and nothing else:\n"
@@ -1566,7 +1683,9 @@ _REPORT_COMPOSER_SYSTEM = (
     "writing the opening summary of a periodic progress report to him. Plain "
     "prose at supervisor altitude: outcomes, decisions made, and anything he "
     "should weigh in on — never internal mechanics (reactivations, drift "
-    "flags, decomposition or status chatter). Ground every claim in the "
+    "flags, decomposition or status chatter), and no references he would "
+    "have to look up (section or item numbers like §57 or #19, ids, code "
+    "names). Name things by what they are. Ground every claim in the "
     "digest you are given; invent nothing it does not contain. Output the "
     "summary text only: no markdown headers, no code fences, no JSON, no "
     "preamble."

@@ -3255,8 +3255,10 @@ def _deliver_conclusion(db, matrix, title: str, report: str) -> dict:
 
     if result.get("refused"):
         print(f"⛔ [CONCLUDE_DELIVERY] summary refused by the salience gate "
-              f"(matched: {', '.join(result.get('matched') or [])})")
+              f"({result.get('refused')}; matched: "
+              f"{', '.join(result.get('matched') or [])})")
         return {"attempted": True, "outcome": "refused",
+                "reason": result.get("refused"),
                 "matched": result.get("matched") or []}
     if result.get("sent"):
         print("📤 [CONCLUDE_DELIVERY] summary delivered to Jason.")
@@ -3597,6 +3599,24 @@ def _make_deliberation_tools(db, brainstormer, matrix=None) -> dict:
                          "matrix_send another copy. Use "
                          "read_pending_draft / rewrite_pending_draft if it "
                          "needs refining before it goes."),
+            }
+            return json.dumps(_with_reclass(out, reclass_result))
+        if (delivery is not None and delivery.get("outcome") == "refused"
+                and delivery.get("reason") == "project_shorthand"):
+            # Not noise: a conclusion Jason may need, written in references
+            # he would have to look up. It needs a rewrite, not silence.
+            out = {
+                "ok": True, "deliberation_id": deliberation_id,
+                "status": "concluded", "report_chars": len(report),
+                "delivered": delivery,
+                "hint": ("The conclusion was NOT delivered: its summary leans "
+                         "on internal references Jason would have to look up "
+                         "(" + ", ".join(delivery.get("matched") or [])
+                         + "). If it is something he needs, write him a short "
+                         "summary in ordinary words — the recommendation, "
+                         "what it means for him, any question only he can "
+                         "answer — and matrix_send that. The full report "
+                         "stays readable via database_query."),
             }
             return json.dumps(_with_reclass(out, reclass_result))
         if delivery is not None and delivery.get("outcome") == "refused":
