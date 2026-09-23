@@ -74,6 +74,25 @@ depending on whether someone thinks to grep.
 
 ## Next (post-deploy, roughly in order)
 
+### 52 · Worker notes: first live read
+#51 shipped the lateral worker channel tested only against a scripted
+model. Four premises, each falsifiable from the DB after one day of
+workers (`python3`, not `sqlite3` — ARC nodes lack the CLI):
+(a) **workers post at all** — `SELECT COUNT(*) FROM worker_notes`; zero
+after ~10 worker runs means the prompt section is not landing, not that
+there was nothing to say;
+(b) **the evidence check bites** — `SELECT evidence_status, COUNT(*) …
+GROUP BY 1`; all-`verified` would suggest the substring match is too
+loose (the basename match in `verify_evidence` is the first suspect),
+all-`inferred` that workers are dodging citations;
+(c) **the fields parse** on GLM/DeepSeek — `grep '\[WorkerNote\]'` vs.
+`post_note` errors in the log;
+(d) **notes are read** — a later worker's trajectory citing or
+re-checking a sibling's note. The one that matters; (a)–(c) are plumbing.
+Kill switch: `LEVIATHAN_WORKER_NOTES=off`. Deferred until (a)–(d) have
+data: the reviewer seeing a task's own notes, and consolidation reading
+notes as chronicle input. *(#51.)*
+
 ### 41 · Memory supersession has no reversal verb
 `create_memory_entry` flips the superseded entry to `status='superseded'`;
 nothing anywhere restores one, and no comment says the one-way-ness is
@@ -828,6 +847,34 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-09-23 — DONE: **#51 Worker notes — a lateral channel between
+  workers, carrying its evidence.** Jason hoped the memory system let
+  workers "talk" to each other. Checked, it cannot: workers have no
+  `recall` action (WorkerAction was run_bash/finish/stuck), their prompt
+  carries no retrieved memories, they never write memories (only
+  consolidation, seeds and git_ingest call `create_memory_entry`), and
+  they run one at a time. Worker A reached worker B only through the
+  chronicle → consolidator rewrite → FTS match → brainstormer paste,
+  losing *how A knew* on the way. `worker.yaml`'s header claimed memory
+  injection; that was stale and is corrected.
+  Shipped: `worker_notes.py` + a `worker_notes` table; a `post_note`
+  worker action (finding / warning / need); notes rendered raw into the
+  next worker's prompt on the same goal (goal-less → same parent task)
+  and into the brainstormer's context, since only it can act on a `need`.
+  Every note cites read_file / ran_command / queried_db / inferred, and
+  the citation is checked mechanically against the commands the author
+  actually ran this run (with returncodes); a miss is stored and shown
+  UNVERIFIED, not dropped, and the author is told at post time.
+  Decided: a separate table, not a memory category — memory is
+  consolidated and relevance-pulled, this needs raw and scoped. Rejected
+  Literal-typed note fields: a bad value would cost a parse-retry
+  round-trip instead of one readable error step.
+  Verified: `test_worker_notes.py` (63 checks) drives a real AgentRunner
+  over the real worker.yaml with a scripted model, and both worker call
+  sites + the brainstormer context through their real entry points;
+  unwiring each of the three sites was confirmed to fail the suite. Full
+  offline suite green (52 files). Never run against a live model — see
+  #52.
 - 2026-09-22 — DONE: **#50 Locutus second opinion — four defects in #49,
   fixed; #49's false claims corrected in place.** Jason asked for a second
   opinion on the design review and everything done under #49. Each #49

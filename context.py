@@ -562,6 +562,20 @@ class ContextBuilder:
             retrieved_text = self._format_memory_entries(retrieved, show_ids=True)
             manifest.add_section("Retrieved memories", retrieved_text, forgettable=True)
 
+        # --- Worker notes on this goal (worker_notes.py) ---
+        # Raw, unconsolidated notes workers left for each other. Here
+        # because a `need` note has no other reader able to act on it.
+        # Goal-less projects scope by the root task, which misses notes
+        # from deeper decomposition levels — acceptable while goal-less
+        # tasks stay rare.
+        if root_task:
+            from worker_notes import render_notes
+            notes_text = render_notes(
+                self.db, goal_id=goal_id, parent_task_id=root_task.get("id"),
+                limit=8, audience="brainstormer")
+            if notes_text:
+                manifest.add_section("Worker notes", notes_text, forgettable=True)
+
         # --- Other active/paused projects ---
         exclude_id = root_task["id"] if root_task else None
         other_projects = self.db.get_other_projects_summary(exclude_root_id=exclude_id)

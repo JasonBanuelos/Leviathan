@@ -420,12 +420,25 @@ def _execute_existing_task(task, db, matrix, loader, worker_runner, reviewer_run
         except Exception:
             pass
 
+    # Worker notes (worker_notes.py): read the scope's notes into the
+    # prompt, and hand the run a poster scoped to this task. Mirrored in
+    # handler.execute_and_review — both worker paths must carry both, or
+    # the channel is registered but unreachable from one of them.
+    from worker_notes import make_note_poster, render_notes
+    notes_text = render_notes(
+        db, goal_id=task.get("goal_id"), parent_task_id=task.get("parent_id"),
+        exclude_task_id=task_id)
+    note_poster = make_note_poster(
+        db, task_id=task_id, goal_id=task.get("goal_id"),
+        parent_task_id=task.get("parent_id"))
+
     # Assemble worker prompt
     worker_user_content = loader.assemble_worker_prompt(
         task_goal=task.get("goal", ""),
         task_context=task.get("worker_prompt", "") or task.get("context_blob", ""),
         success_criteria=task.get("success_criteria", ""),
         previous_verdict=previous_verdict,
+        worker_notes=notes_text,
     )
 
     # Run worker
@@ -434,6 +447,7 @@ def _execute_existing_task(task, db, matrix, loader, worker_runner, reviewer_run
         worker_output, worker_trajectory = worker_runner.run_agentic(
             user_content=worker_user_content,
             response_format=WorkerAction,
+            note_poster=note_poster,
         )
     except Exception as e:
         print(f"⚠️  Worker failed: {e}")

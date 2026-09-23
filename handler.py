@@ -1070,20 +1070,32 @@ def execute_and_review(
     if retry_chain:
         previous_verdict = retry_chain[-1].get("reviewer_verdict")
     
+    # Worker notes (worker_notes.py) — mirrors run_cognitive's
+    # _execute_existing_task; both worker paths must carry both halves.
+    from worker_notes import make_note_poster, render_notes
+    notes_text = render_notes(
+        db, goal_id=active_root.get("goal_id"),
+        parent_task_id=active_root["id"], exclude_task_id=task_id)
+    note_poster = make_note_poster(
+        db, task_id=task_id, goal_id=active_root.get("goal_id"),
+        parent_task_id=active_root["id"])
+
     # Assemble worker prompt
     worker_user_content = loader.assemble_worker_prompt(
         task_goal=output.task_goal,
         task_context=output.worker_prompt or "",
         success_criteria=output.success_criteria or "",
         previous_verdict=previous_verdict,
+        worker_notes=notes_text,
     )
-    
+
     # Run worker
     print(f"🤖 Running worker for task {task_id}...")
     try:
         worker_output, worker_trajectory = worker_runner.run_agentic(
             user_content=worker_user_content,
             response_format=WorkerAction,
+            note_poster=note_poster,
         )
     except Exception as e:
         print(f"⚠️  Worker failed: {e}")

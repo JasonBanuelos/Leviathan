@@ -513,6 +513,37 @@ class MiniDatabase:
         CREATE INDEX IF NOT EXISTS idx_failures_task ON failures(task_id);
 
         -- =================================================================
+        -- WORKER NOTES (worker_notes.py)
+        -- =================================================================
+        -- The lateral channel between workers: short typed notes scoped to
+        -- a goal (or, for goal-less tasks, a parent task), read raw by the
+        -- next worker on that scope and by the brainstormer. Append-only.
+        -- evidence_status is computed mechanically at post time against
+        -- the commands the author actually ran — never the model's word.
+        -- CREATE TABLE IF NOT EXISTS doubles as the migration path.
+        CREATE TABLE IF NOT EXISTS worker_notes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id TEXT NOT NULL REFERENCES tasks(id),
+            goal_id TEXT,
+            parent_task_id TEXT,
+            note_kind TEXT CHECK(note_kind IN
+                ('finding', 'warning', 'need')) NOT NULL,
+            content TEXT NOT NULL,
+            evidence_kind TEXT CHECK(evidence_kind IN
+                ('read_file', 'ran_command', 'queried_db', 'inferred'))
+                NOT NULL,
+            evidence_ref TEXT,
+            evidence_status TEXT CHECK(evidence_status IN
+                ('verified', 'unverified', 'inferred')) NOT NULL,
+            evidence_detail TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_worker_notes_goal
+            ON worker_notes(goal_id, id);
+        CREATE INDEX IF NOT EXISTS idx_worker_notes_parent
+            ON worker_notes(parent_task_id, id);
+
+        -- =================================================================
         -- MESSAGES (existing, unchanged)
         -- =================================================================
         CREATE TABLE IF NOT EXISTS messages (
@@ -1174,6 +1205,84 @@ class MiniDatabase:
                 conn.commit()
         except Exception as e:
             print(f"⚠️ record_failure failed: {e}")
+
+    # ------------------------------------------------------------------
+    # Worker notes (worker_notes.py)
+    # ------------------------------------------------------------------
+
+    def add_worker_note(
+        self,
+        task_id: str,
+        goal_id: Optional[str],
+        parent_task_id: Optional[str],
+        note_kind: str,
+        content: str,
+        evidence_kind: str,
+        evidence_ref: Optional[str],
+        evidence_status: str,
+        evidence_detail: Optional[str] = None,
+    ) -> int:
+        """Insert one worker note; returns its id. Raises on a bad row —
+        the caller (worker_notes.make_note_poster) turns that into an
+        observation for the worker rather than letting it propagate."""
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO worker_notes
+                    (task_id, goal_id, parent_task_id, note_kind, content,
+                     evidence_kind, evidence_ref, evidence_status,
+                     evidence_detail)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (task_id, goal_id, parent_task_id, note_kind, content,
+                 evidence_kind, evidence_ref, evidence_status,
+                 evidence_detail),
+            )
+            conn.commit()
+            return cursor.lastrowid
+
+    def get_worker_notes(
+        self,
+        goal_id: Optional[str] = None,
+        parent_task_id: Optional[str] = None,
+        exclude_task_id: Optional[str] = None,
+        limit: int = 10,
+    ) -> list[dict]:
+        """The most recent notes on one scope, oldest first, each with its
+        author task's current status as ``author_status``.
+
+        Scope is the goal when there is one; otherwise goal-less notes
+        under the same parent task. Neither given → []. The author status
+        is read at render time on purpose: a note from a task that later
+        failed review is still shown, but the reader can see that.
+        """
+        limit = max(1, min(int(limit), 50))
+        if goal_id:
+            where, arg = "n.goal_id = ?", goal_id
+        elif parent_task_id:
+            where, arg = "n.goal_id IS NULL AND n.parent_task_id = ?", \
+                parent_task_id
+        else:
+            return []
+        params: list = [arg]
+        if exclude_task_id:
+            where += " AND n.task_id != ?"
+            params.append(exclude_task_id)
+        params.append(limit)
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                f"""
+                SELECT * FROM (
+                    SELECT n.*, t.status AS author_status
+                    FROM worker_notes n
+                    LEFT JOIN tasks t ON t.id = n.task_id
+                    WHERE {where}
+                    ORDER BY n.id DESC LIMIT ?
+                ) ORDER BY id ASC
+                """,
+                params,
+            )
+            return [dict(row) for row in cursor.fetchall()]
 
     def query_failures(self, failure_kind=None, task_id=None, limit=10) -> list[dict]:
         """Return recent failures, newest first, optionally filtered.

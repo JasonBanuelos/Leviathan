@@ -102,9 +102,14 @@ class PromptLoader:
         previous_verdict: Optional[str] = None,
         attempt_number: int = 1,
         trajectory_log: Optional[list[dict]] = None,
+        worker_notes: Optional[str] = None,
     ) -> str:
         """
         Assemble a complete worker user-message from components.
+
+        worker_notes: pre-rendered notes other workers left on this goal
+        (worker_notes.render_notes). Placed after Context so the worker reads
+        its assignment first and the notes as leads on it.
 
         The system prompt comes from the YAML file.
         This method builds the user-turn content that the worker receives.
@@ -120,6 +125,9 @@ class PromptLoader:
 
         if task_context and task_context.strip():
             parts.append(f"## Context\n\n{task_context}")
+
+        if worker_notes and worker_notes.strip():
+            parts.append(f"## Notes From Other Workers\n\n{worker_notes}")
 
         parts.append(f"## Success Criteria\n\n{success_criteria}")
 
@@ -151,6 +159,8 @@ class PromptLoader:
             }
             if previous_verdict:
                 context_sections["previous_attempt"] = {"content_preview": previous_verdict[:200], "tokens": len(previous_verdict) // 4}
+            if worker_notes:
+                context_sections["worker_notes"] = {"content_preview": worker_notes[:200], "tokens": len(worker_notes) // 4}
             self.db.log_agent_context(
                 agent_type="worker",
                 task_id=None,

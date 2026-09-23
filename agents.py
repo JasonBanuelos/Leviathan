@@ -21,6 +21,7 @@ from openai import OpenAI
 
 from prompt_loader import PromptLoader
 from rate_limiter import get_rate_limiter
+from worker_notes import observation_returncode
 
 
 # =====================================================================
@@ -846,12 +847,38 @@ class BrainstormerOutput(BaseModel):
 
 
 class WorkerAction(BaseModel):
-    """One step of the worker's execution loop. Unchanged from v2.0."""
+    """One step of the worker's execution loop.
+
+    post_note added 2026-09-23 (worker_notes.py). The note fields are plain
+    strings validated by the poster rather than Literals: a bad kind then
+    costs one step with a readable error observation instead of a
+    parse-failure retry round-trip.
+    """
     thought_process: str = Field(description="Step-by-step logic. What are you doing and why?")
-    action: Literal["run_bash", "finish", "stuck"] = Field(description="The action to take this step.")
+    action: Literal["run_bash", "post_note", "finish", "stuck"] = Field(description="The action to take this step.")
     bash_command: Optional[str] = Field(
         default=None,
         description="The command to run, if action is 'run_bash'."
+    )
+    note_kind: Optional[str] = Field(
+        default=None,
+        description="If action is 'post_note': 'finding', 'warning', or 'need'."
+    )
+    note_content: Optional[str] = Field(
+        default=None,
+        description="If action is 'post_note': the note for later workers on "
+                    "this goal (<=800 chars)."
+    )
+    evidence_kind: Optional[str] = Field(
+        default=None,
+        description="If action is 'post_note': what the note rests on — "
+                    "'read_file', 'ran_command', 'queried_db', or 'inferred'."
+    )
+    evidence_ref: Optional[str] = Field(
+        default=None,
+        description="If action is 'post_note': the file path, command, or "
+                    "query you ran this run that establishes the note. "
+                    "Checked against your actual commands."
     )
     deliverables: Optional[str] = Field(
         default=None,
@@ -2270,6 +2297,7 @@ class AgentRunner:
         user_content: str,
         response_format: type[BaseModel],
         tool_dispatch: Optional[dict[str, str]] = None,
+        note_poster: Optional[Callable] = None,
     ) -> tuple[BaseModel, str]:
         """
         Multi-step agentic loop. Used by worker.
@@ -2277,6 +2305,13 @@ class AgentRunner:
         The agent produces structured JSON at each step. If the JSON includes
         a tool action (e.g., action='run_bash'), the corresponding tool is called
         and the observation is fed back as a user message.
+
+        note_poster (worker_notes.make_note_poster) handles action='post_note'.
+        It is per-run rather than a registered tool because a note is scoped
+        to the task being run, and this runner is built once at boot. It
+        receives every command executed so far with its returncode, which is
+        what the note's evidence is checked against. None → post_note is
+        answered "not available" and the run continues.
         """
         if tool_dispatch is None:
             tool_dispatch = {"run_bash": "bash"}
@@ -2288,6 +2323,9 @@ class AgentRunner:
         ]
 
         trajectory = ""
+        # Commands actually run this invocation, with returncodes — the
+        # ground truth a posted note's evidence is checked against.
+        executed: list[dict] = []
         # Reset per-run reasoning history. Each step's reasoning gets
         # appended after the API call. Caller can read
         # self.reasoning_history after the run completes.
@@ -2332,19 +2370,43 @@ class AgentRunner:
                 action_name = parsed.action
                 tool_key = tool_dispatch.get(action_name)
 
-                if tool_key and tool_key in self.tools:
+                if action_name == "post_note":
+                    if note_poster is not None:
+                        observation = note_poster(parsed, list(executed))
+                    else:
+                        observation = json.dumps({
+                            "error": "post_note is not available in this run."})
+                    trajectory += (
+                        f"\nNote ({getattr(parsed, 'note_kind', None)}, "
+                        f"{getattr(parsed, 'evidence_kind', None)} "
+                        f"{getattr(parsed, 'evidence_ref', None)!r}): "
+                        f"{(getattr(parsed, 'note_content', None) or '')[:300]}"
+                        f"\nObservation:\n{observation}"
+                    )
+                    messages.append({
+                        "role": "user",
+                        "content": f"Observation:\n{observation}\n\nWhat is your next action?"
+                    })
+                elif tool_key and tool_key in self.tools:
                     command = getattr(parsed, 'bash_command', None) or ""
                     print(f"      [Executing]: {command[:120]}")
                     observation = self.tools[tool_key](command)
+                    executed.append({
+                        "command": command,
+                        "returncode": observation_returncode(observation),
+                    })
                     trajectory += f"\nCommand: {command}\nObservation:\n{observation}"
                     messages.append({
                         "role": "user",
                         "content": f"Observation:\n{observation}\n\nWhat is your next action?"
                     })
                 else:
+                    valid = list(tool_dispatch.keys()) + ['finish', 'stuck']
+                    if note_poster is not None:
+                        valid.append('post_note')
                     messages.append({
                         "role": "user",
-                        "content": f"Unknown action '{action_name}'. Use one of: {list(tool_dispatch.keys()) + ['finish', 'stuck']}"
+                        "content": f"Unknown action '{action_name}'. Use one of: {valid}"
                     })
 
             elif hasattr(parsed, 'mode'):
