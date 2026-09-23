@@ -4,10 +4,12 @@ Rate-aware scheduler — Stage 1 sub-stage 1d.
 ⚠️ **Status 2026-08-21: burst/hourly pacing is DISARMED by default.** ARC's
 published limits changed — the per-minute and hourly request ceilings this
 module was built to pace against no longer appear in the docs. The only
-documented limits are 10 concurrent requests (rejected, not queued, when
-exceeded) and 8,000 tokens per non-streaming request. So `request_slot()`'s
-concurrency semaphore is now the load-bearing half and the pacer is inert
-unless `LEVIATHAN_BURST_LIMIT` / `_HOURLY_LIMIT` are set positive. The pacer
+documented limits are concurrency (rejected, not queued, when exceeded) and
+8,000 tokens per non-streaming request. So `request_slot()`'s concurrency
+semaphores are now the load-bearing half and the pacer is inert
+unless `LEVIATHAN_BURST_LIMIT` / `_HOURLY_LIMIT` are set positive.
+**2026-09-23: concurrency is now PER MODEL** — see the ARC_* tables below;
+callers pass `model=` to request_slot(). The pacer
 is kept rather than deleted because a removed limit can be reinstated, and
 re-deriving a correct sliding-window pacer under deadline is expensive. The
 history below explains why it was built and stays accurate for that era.
@@ -47,6 +49,55 @@ from collections import deque
 from contextlib import contextmanager
 
 
+# ── ARC per-model concurrency (docs read 2026-09-23) ─────────────────────
+# ARC moved from one per-user ceiling (10) to per-model limits: "Maximum
+# concurrent requests: Per model. Concurrency varies per model. Additional
+# requests are rejected…". The model table gives a number only on the FIRST
+# row of each family — gpt-oss-120b 10, GLM-5.3 4, DeepSeek-V4.1-Flash 10 —
+# and leaves the variant rows beneath it blank.
+#
+# That blank is ambiguous, and the evidence to hand cannot settle it: the
+# PDF's text coordinates put each number on its family's first row, which a
+# top-aligned merged cell and a per-row value both produce, and
+# docs.arc.vt.edu was not reachable from the session that wrote this. Two
+# readings:
+#   (a) merged cell — the variants are reasoning_effort presets of one
+#       deployment and share the family's pool;
+#   (b) per row — a blank variant has its own smaller limit (Jason read
+#       GLM-5.3-thinking-high as 1).
+# Enforced: BOTH. Every model holds a slot in its family pool (a), and a
+# blank-row variant also holds one in its own pool of
+# LEVIATHAN_BLANK_ROW_CONCURRENCY, default 1 (b). An over-limit request is
+# REJECTED and costs a whole cycle; waiting costs only latency, so the
+# ambiguity resolves toward waiting. In practice only the three parallel
+# knowledge scouts ever overlap, so reading (b) serialises scouts and
+# nothing else. Once ARC confirms (a), set LEVIATHAN_BLANK_ROW_CONCURRENCY=0
+# to drop the variant pools. Do not "simplify" this to one pool per family
+# without that confirmation.
+#
+# agents._MODEL_FAMILIES holds the same lineup as role tiers;
+# test_rate_limiter.py asserts the two id sets are identical, so a model
+# added to one table and not the other fails the suite, not the first boot.
+ARC_FAMILY_CONCURRENCY = {
+    "gpt-oss-120b": 10,
+    "GLM-5.3": 4,
+    "DeepSeek-V4.1-Flash": 10,
+}
+# model id → (family, whether the docs row carries its own number)
+ARC_MODELS = {
+    "gpt-oss-120b": ("gpt-oss-120b", True),
+    "gpt-oss-120b-thinking-low": ("gpt-oss-120b", False),
+    "gpt-oss-120b-thinking-high": ("gpt-oss-120b", False),
+    "GLM-5.3": ("GLM-5.3", True),
+    "GLM-5.3-thinking-high": ("GLM-5.3", False),
+    "DeepSeek-V4.1-Flash": ("DeepSeek-V4.1-Flash", True),
+    "DeepSeek-V4.1-Flash-thinking-low": ("DeepSeek-V4.1-Flash", False),
+    "DeepSeek-V4.1-Flash-thinking-max": ("DeepSeek-V4.1-Flash", False),
+}
+# A model id ARC's table does not list has an unknown limit: one at a time.
+UNKNOWN_MODEL_CONCURRENCY = 1
+
+
 def _env_int(name: str, default: int) -> int:
     try:
         return int(os.environ.get(name, default))
@@ -77,6 +128,7 @@ class RateLimiter:
         hourly_limit: int | None = None,
         safety_margin: int | None = None,
         max_concurrent: int | None = None,
+        blank_row_concurrency: int | None = None,
         sleeper=time.sleep,
         clock=time.monotonic,
     ):
@@ -111,16 +163,27 @@ class RateLimiter:
             safety_margin if safety_margin is not None
             else _env_int("LEVIATHAN_RATE_SAFETY_MARGIN", 2)
         )
-        # ARC caps in-flight requests at 10 per user (docs, 2026-06). A
-        # request is in-flight for its full duration — including stream
-        # consumption — so this is a separate axis from the per-minute
-        # request-start pacing above. Enforced by request_slot().
+        # Process-wide in-flight ceiling. ARC's own limit was 10 per user
+        # (docs, 2026-06); since 2026-09 it is per model (the pools below)
+        # and no user-wide number is documented. Kept at 10 as a backstop
+        # over all models combined. A request is in-flight for its full
+        # duration — including stream consumption — so this is a separate
+        # axis from the per-minute request-start pacing above.
         self.max_concurrent = (
             max_concurrent if max_concurrent is not None
             else _env_int("LEVIATHAN_MAX_CONCURRENT", 10)
         )
         self._slots = threading.Semaphore(self.max_concurrent)
         self._in_flight = 0
+        # Per-model pools — see the ARC_* tables at the top of this module.
+        # 0 = reading (a) only: blank-row variants share their family pool.
+        self.blank_row_concurrency = (
+            blank_row_concurrency if blank_row_concurrency is not None
+            else _env_int("LEVIATHAN_BLANK_ROW_CONCURRENCY", 1)
+        )
+        self._pools: dict[str, tuple[threading.Semaphore, int]] = {}
+        self._pool_in_use: dict[str, int] = {}
+        self._warned_unknown: set[str] = set()
         self._sleep = sleeper
         self._clock = clock
         self._times: deque[float] = deque()  # monotonic ts, ascending, pruned 1h
@@ -193,29 +256,77 @@ class RateLimiter:
             self._sleep(sleep_for)
             waited += sleep_for
 
+    def pools_for(self, model: str | None) -> list[tuple[str, int]]:
+        """The (pool name, limit) pairs a request to ``model`` must hold,
+        in acquisition order. None → [] (the global ceiling only; kept for
+        label-only callers). Variant before family before global, the same
+        order for every request, so two requests can never each hold what
+        the other is waiting for."""
+        if not model:
+            return []
+        entry = ARC_MODELS.get(model)
+        if entry is None:
+            with self._lock:
+                first = model not in self._warned_unknown
+                self._warned_unknown.add(model)
+            if first:
+                print(f"⚠️  [RateLimit] model {model!r} is not in ARC's "
+                      f"concurrency table (docs read 2026-09-23) — limiting "
+                      f"it to {UNKNOWN_MODEL_CONCURRENCY} in flight")
+            return [(f"model:{model}", UNKNOWN_MODEL_CONCURRENCY)]
+        family, row_has_number = entry
+        pools = []
+        if not row_has_number and self.blank_row_concurrency > 0:
+            pools.append((f"variant:{model}", self.blank_row_concurrency))
+        pools.append((f"family:{family}", ARC_FAMILY_CONCURRENCY[family]))
+        return pools
+
+    def _pool(self, name: str, limit: int) -> threading.Semaphore:
+        with self._lock:
+            if name not in self._pools:
+                self._pools[name] = (threading.Semaphore(limit), limit)
+                self._pool_in_use[name] = 0
+            return self._pools[name][0]
+
+    def _take(self, sem: threading.Semaphore, what: str, label: str) -> None:
+        if not sem.acquire(blocking=False):
+            print(f"      [RateLimit] {label or 'call'}: {what} — "
+                  f"waiting for a slot")
+            sem.acquire()
+
     @contextmanager
-    def request_slot(self, label: str = ""):
-        """Hold an in-flight slot for the duration of one API request, with
+    def request_slot(self, label: str = "", model: str | None = None):
+        """Hold in-flight slots for the duration of one API request, with
         burst pacing on entry. Wrap the WHOLE request — for streaming calls
         that includes consuming the stream, since the request stays in-flight
         server-side until the last chunk. This is what enforces ARC's
-        max-concurrent-requests ceiling (10); acquire() alone only paces
-        request *starts*."""
-        if not self._slots.acquire(blocking=False):
-            print(
-                f"      [RateLimit] {label or 'call'}: "
-                f"{self.max_concurrent} requests in flight — waiting for a slot"
-            )
-            self._slots.acquire()
-        with self._lock:
-            self._in_flight += 1
+        per-model concurrency limits (pass ``model``) and the process-wide
+        ceiling; acquire() alone only paces request *starts*."""
+        held: list[tuple[str, threading.Semaphore]] = []
+        got_global = False
         try:
+            for name, limit in self.pools_for(model):
+                sem = self._pool(name, limit)
+                self._take(sem, f"{name} at its limit of {limit}", label)
+                held.append((name, sem))
+                with self._lock:
+                    self._pool_in_use[name] += 1
+            self._take(self._slots,
+                       f"{self.max_concurrent} requests in flight", label)
+            got_global = True
+            with self._lock:
+                self._in_flight += 1
             self.acquire(label=label)
             yield
         finally:
-            with self._lock:
-                self._in_flight -= 1
-            self._slots.release()
+            if got_global:
+                with self._lock:
+                    self._in_flight -= 1
+                self._slots.release()
+            for name, sem in reversed(held):
+                with self._lock:
+                    self._pool_in_use[name] -= 1
+                sem.release()
 
     def fanout_allowance(self, expected_calls_per_child: int, desired: int) -> int:
         """How many children (scouts/workers) may be dispatched right now
@@ -252,6 +363,11 @@ class RateLimiter:
                 "hourly_limit": self.hourly_limit,
                 "in_flight": self._in_flight,
                 "max_concurrent": self.max_concurrent,
+                "pools_in_use": {
+                    name: f"{self._pool_in_use[name]}/{limit}"
+                    for name, (_, limit) in self._pools.items()
+                    if self._pool_in_use[name]
+                },
                 "total_calls": self.total_calls,
                 "total_wait_s": round(self.total_wait, 1),
             }

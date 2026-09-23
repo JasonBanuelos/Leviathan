@@ -122,8 +122,8 @@ def test_model_resolution():
     print("model resolution (agents family/tier table):")
     # The composer shapes short prose over an already-deterministic digest,
     # so it takes the family's "light" tier rather than a literal model id —
-    # ARC retired Kimi-K2.6, and hardcoding ids here is how the last one
-    # rotted (see the family table in agents.py).
+    # ARC retired Kimi-K2.6 and then Kimi-K3/GLM-5.2, and hardcoding ids
+    # here is how they rotted (see the family table in agents.py).
     check("locutus is on the light tier",
           agents._ROLE_TIERS.get("locutus") == "light")
     fc = FakeClient(content="Prose.")
@@ -134,10 +134,10 @@ def test_model_resolution():
               fc.calls[-1]["model"] == expected)
         check("and that id is one ARC actually serves",
               expected in agents._KNOWN_MODEL_IDS)
-    with env(MINI_VT_MODEL_LOCUTUS=None, LEVIATHAN_MODEL_FAMILY="GLM-5.2"):
+    with env(MINI_VT_MODEL_LOCUTUS=None, LEVIATHAN_MODEL_FAMILY="DeepSeek-V4.1-Flash"):
         locutus.make_report_composer(client=fc)("p")
         check("follows a family switch",
-              fc.calls[-1]["model"] == "GLM-5.2-non-thinking")
+              fc.calls[-1]["model"] == "DeepSeek-V4.1-Flash-thinking-low")
     with env(MINI_VT_MODEL_LOCUTUS="Custom-Model"):
         locutus.make_report_composer(client=fc)("p")
         check("MINI_VT_MODEL_LOCUTUS env override wins",
@@ -239,7 +239,7 @@ def test_rate_limiter_slot():
 
     class FakeLimiter:
         @contextlib.contextmanager
-        def request_slot(self, label=""):
+        def request_slot(self, label="", model=None):
             recorded.append(label)
             yield
 

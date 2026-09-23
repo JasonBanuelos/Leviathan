@@ -200,9 +200,11 @@ Classification:"""
         # override via MINI_VT_MODEL_CLASSIFIER).
         # request_slot paces the call and holds an in-flight slot like every
         # other LLM call — this site previously bypassed the limiter.
-        with get_rate_limiter().request_slot(label="classifier"):
+        _classifier_model = get_model_name("classifier")
+        with get_rate_limiter().request_slot(label="classifier",
+                                             model=_classifier_model):
             response = brainstormer.client.chat.completions.create(
-                model=get_model_name("classifier"),
+                model=_classifier_model,
                 messages=[
                     {"role": "system", "content": "You are a message classifier. Respond with exactly one word."},
                     {"role": "user", "content": classification_prompt},
@@ -1797,9 +1799,11 @@ def _run_brainstormer_cycle(
             # Base model, not brainstormer.model — summarization doesn't
             # need the brainstormer's thinking-high budget. Paced + slot-held
             # like every other LLM call (previously bypassed the limiter).
-            with get_rate_limiter().request_slot(label="summarizer"):
+            _summarizer_model = get_model_name()
+            with get_rate_limiter().request_slot(label="summarizer",
+                                                 model=_summarizer_model):
                 response = brainstormer.client.chat.completions.create(
-                    model=get_model_name(),
+                    model=_summarizer_model,
                     messages=[
                         {"role": "system", "content": "You are a concise summarizer."},
                         {"role": "user", "content": prompt},
@@ -3786,8 +3790,8 @@ def _make_spawn_scouts_tool(loader, readonly_adapter, db, parent_brainstormer, h
         # Client is shared with the parent (thread-safe httpx, one connection
         # pool for the fanout). Model is NOT inherited from the parent — the
         # brainstormer defaults to thinking-high, which a 3-5 step scoped
-        # question doesn't need; scouts resolve their own role model (base
-        # K2.6 by default, override via MINI_VT_MODEL_KNOWLEDGE_SCOUT).
+        # question doesn't need; scouts resolve their own role model (the
+        # family's default tier; override via MINI_VT_MODEL_KNOWLEDGE_SCOUT).
         scout = AgentRunner(
             role="knowledge_scout",
             prompt_loader=loader,

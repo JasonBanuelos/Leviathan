@@ -12,6 +12,24 @@ runbook stays the permanent process; this file is throwaway — run it top
 to bottom, then delete or overwrite it next deploy. Every command is
 copy-pasteable; ⚠️ marks a judgment point that needs your eyes.*
 
+> **🚨 ARC LINEUP CHANGED (2026-09-23) — `deploy/qdndo1-20260821` as-is
+> fails every API call.** Its default family, **Kimi-K3, is retired**, as
+> are GLM-5.2 and DeepSeek-V4-Flash. ARC now serves gpt-oss-120b, GLM-5.3
+> and DeepSeek-V4.1-Flash, and limits concurrency **per model** (GLM-5.3: 4;
+> the rest in `rate_limiter.ARC_MODELS`). The fix is on
+> `claude/agent-neural-communication-mpwwbo` (OPEN_ITEMS #53): model table
+> with default family **GLM-5.3**, plus per-model concurrency pools. Merge
+> it before deploying. Everywhere below that says expect `Kimi-K3*`, expect
+> `GLM-5.3*` instead. Check the live `.env` for a retired pin:
+> ```bash
+> grep -nE '^(MINI_VT_MODEL|LEVIATHAN_MODEL_FAMILY)' ~/Leviathan/.env   # none may name Kimi-*, GLM-5.2, DeepSeek-V4-Flash
+> ```
+> New knobs on that branch: `LEVIATHAN_BLANK_ROW_CONCURRENCY` (default 1,
+> the conservative reading of the docs table — see #54) and
+> `LEVIATHAN_WORKER_NOTES` (default on, #51). #30's finding that
+> `json_object` mode 500s was measured on Kimi-K3 only. Unmeasured on the
+> new models, so treat it as a premise.
+
 > **🚨 BRANCH CORRECTION (2026-08-21).** This sheet previously pointed §1
 > at `claude/grounding-deploy-restart-verify-t2863a`. **That branch does
 > not contain the Kimi-K2.6 retirement fix** (`bd65593`) that the ARC

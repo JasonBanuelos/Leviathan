@@ -817,6 +817,21 @@ open list until now.)*
 ### 14 · GLM 5.2 cross-family experiments
 Most interesting as adversarial/fresh-eyes pressure, not a brainstormer
 swap. Hold until the churn fixes have soaked. *(§55.)*
+**2026-09-23:** premise changed. Kimi-K3 and GLM-5.2 are retired, and
+GLM-5.3 is now the *default* family (#53), so GLM is the home family,
+not the cross-family pressure. The cross-family candidates are now
+DeepSeek-V4.1-Flash and gpt-oss-120b.
+
+### 54 · Confirm ARC's blank-row concurrency
+ARC's docs table gives a concurrency number only on each family's first
+row (gpt-oss-120b 10, GLM-5.3 4, DeepSeek-V4.1-Flash 10). The variant
+rows are blank. Merged cell (variants share the family pool) or per-row
+(a blank variant has its own, smaller limit — Jason read 1)? The PDF
+can't tell them apart, and docs.arc.vt.edu was unreachable from the
+build sandbox. #53 enforces both, which is safe but serialises the three
+parallel scouts on a blank-row model. Resolve from the page's HTML (a
+`rowspan` on the concurrency cell = shared) or by asking ARC, then set
+`LEVIATHAN_BLANK_ROW_CONCURRENCY=0` if shared. Needs Jason. *(#53.)*
 
 ### 15 · Deferred spec parts on observed signal
 Morning-review cycle, DAG-diff report visual, consolidator distillation
@@ -847,6 +862,30 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-09-23 — DONE: **#53 ARC lineup + per-model concurrency.** ARC's
+  docs page (Jason's PDF, 2026-09-23) retires Kimi-K3, which was this
+  project's default family, along with GLM-5.2 and DeepSeek-V4-Flash. It
+  now serves gpt-oss-120b, GLM-5.3 and DeepSeek-V4.1-Flash, and limits
+  concurrency per model. The old code would have failed every call and
+  enforced one global limit of 10.
+  Shipped: `agents._MODEL_FAMILIES` rewritten from the page, default
+  family GLM-5.3 (Jason ranks it most capable). Its light tier is
+  thinking-high because ARC serves no lower GLM preset. Borrowing another
+  family's fast model was rejected: it would break the single-family
+  property #14 relies on. `rate_limiter` now takes `model=` and holds a
+  per-family pool, plus a per-variant pool for rows the docs leave blank.
+  That enforces both readings of the ambiguous table (#54). The global
+  semaphore stays as a backstop. The ordering is variant, then family,
+  then global, fixed for every request, so no two requests can deadlock.
+  Verified: 8 new tests in `test_rate_limiter.py` (19/19). They cover
+  thread-level peaks per model and per family under both readings, a
+  check that a full GLM pool does not block DeepSeek, release on
+  exception, an id-set equality check between the two tables, and an AST
+  scan requiring `model=` at every production `request_slot` call.
+  Disabling the pools, ignoring the variant cap, or unwiring the
+  `agents.py` site each fails the suite. Full offline suite green (52
+  files). Stale test/probe/comment references to retired ids updated.
+  DEPLOY_NEXT carries a blocker banner: the deploy branch pins Kimi-K3.
 - 2026-09-23 — DONE: **#51 Worker notes — a lateral channel between
   workers, carrying its evidence.** Jason hoped the memory system let
   workers "talk" to each other. Checked, it cannot: workers have no

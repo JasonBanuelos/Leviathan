@@ -182,6 +182,163 @@ def test_thread_safety_count_integrity():
     )
 
 
+# ── Per-model concurrency (ARC docs 2026-09-23) ──────────────────────────
+
+
+def _peak_concurrency(rl, models, settle=0.3):
+    """Start one thread per entry in ``models``, each holding
+    request_slot(model=m) until released. Returns (peak per model id,
+    peak per family, in-flight snapshot while parked)."""
+    from rate_limiter import ARC_MODELS
+    hold = threading.Event()
+    lock = threading.Lock()
+    active_m, active_f, peak_m, peak_f = {}, {}, {}, {}
+
+    def worker(m):
+        fam = ARC_MODELS.get(m, (m, True))[0]
+        with rl.request_slot("t", model=m):
+            with lock:
+                active_m[m] = active_m.get(m, 0) + 1
+                active_f[fam] = active_f.get(fam, 0) + 1
+                peak_m[m] = max(peak_m.get(m, 0), active_m[m])
+                peak_f[fam] = max(peak_f.get(fam, 0), active_f[fam])
+            hold.wait(3.0)
+            with lock:
+                active_m[m] -= 1
+                active_f[fam] -= 1
+
+    threads = [threading.Thread(target=worker, args=(m,)) for m in models]
+    for t in threads:
+        t.start()
+    time.sleep(settle)
+    parked = rl.snapshot()
+    hold.set()
+    for t in threads:
+        t.join()
+    return peak_m, peak_f, parked
+
+
+def test_tables_list_the_same_models():
+    """agents._MODEL_FAMILIES (role tiers) and rate_limiter.ARC_MODELS
+    (concurrency) are two copies of one docs page. A model in one and not
+    the other would either be unlimited-by-default or unreachable."""
+    import agents
+    from rate_limiter import ARC_MODELS, ARC_FAMILY_CONCURRENCY
+    assert set(ARC_MODELS) == agents._KNOWN_MODEL_IDS, (
+        f"only in rate_limiter: {set(ARC_MODELS) - agents._KNOWN_MODEL_IDS}; "
+        f"only in agents: {agents._KNOWN_MODEL_IDS - set(ARC_MODELS)}")
+    assert {f for f, _ in ARC_MODELS.values()} == set(ARC_FAMILY_CONCURRENCY)
+    assert agents.DEFAULT_MODEL_FAMILY in agents._MODEL_FAMILIES
+    for gone in ("Kimi-K3", "Kimi-K2.6", "GLM-5.2", "DeepSeek-V4-Flash"):
+        assert gone not in agents._MODEL_FAMILIES, f"{gone} is retired"
+        assert not any(i.startswith(gone) for i in agents._KNOWN_MODEL_IDS)
+
+
+def test_pools_for_readings():
+    from rate_limiter import UNKNOWN_MODEL_CONCURRENCY
+    both = RateLimiter(blank_row_concurrency=1)
+    assert both.pools_for("GLM-5.3") == [("family:GLM-5.3", 4)]
+    assert both.pools_for("GLM-5.3-thinking-high") == [
+        ("variant:GLM-5.3-thinking-high", 1), ("family:GLM-5.3", 4)]
+    assert both.pools_for("DeepSeek-V4.1-Flash-thinking-max") == [
+        ("variant:DeepSeek-V4.1-Flash-thinking-max", 1),
+        ("family:DeepSeek-V4.1-Flash", 10)]
+    shared = RateLimiter(blank_row_concurrency=0)
+    assert shared.pools_for("GLM-5.3-thinking-high") == [("family:GLM-5.3", 4)]
+    assert both.pools_for(None) == [], "label-only callers: global only"
+    assert both.pools_for("Kimi-K3") == [
+        ("model:Kimi-K3", UNKNOWN_MODEL_CONCURRENCY)], "unknown → strict"
+
+
+def test_blank_row_defaults_to_strict():
+    """The conservative reading is the default, not an opt-in."""
+    import os
+    saved = os.environ.pop("LEVIATHAN_BLANK_ROW_CONCURRENCY", None)
+    try:
+        assert RateLimiter().blank_row_concurrency == 1
+    finally:
+        if saved is not None:
+            os.environ["LEVIATHAN_BLANK_ROW_CONCURRENCY"] = saved
+
+
+def test_family_limit_enforced():
+    rl = RateLimiter(blank_row_concurrency=1)
+    peak_m, _, parked = _peak_concurrency(rl, ["GLM-5.3"] * 7)
+    assert peak_m["GLM-5.3"] == 4, f"GLM-5.3 peaked at {peak_m['GLM-5.3']}, cap 4"
+    assert parked["pools_in_use"] == {"family:GLM-5.3": "4/4"}, parked
+    assert rl.snapshot()["in_flight"] == 0 and rl.snapshot()["pools_in_use"] == {}
+    assert rl.total_calls == 7, "every request eventually ran"
+
+
+def test_blank_variant_and_family_both_enforced():
+    """Reading (b) caps thinking-high at 1; reading (a) caps the family at
+    4 across GLM-5.3 and thinking-high combined. Both must hold at once."""
+    rl = RateLimiter(blank_row_concurrency=1)
+    peak_m, peak_f, _ = _peak_concurrency(
+        rl, ["GLM-5.3-thinking-high"] * 3 + ["GLM-5.3"] * 5)
+    assert peak_m["GLM-5.3-thinking-high"] == 1, peak_m
+    assert peak_f["GLM-5.3"] <= 4, f"GLM family peaked at {peak_f['GLM-5.3']}"
+    assert rl.total_calls == 8
+
+
+def test_shared_reading_lifts_variant_cap():
+    rl = RateLimiter(blank_row_concurrency=0)
+    peak_m, _, _ = _peak_concurrency(rl, ["GLM-5.3-thinking-high"] * 6)
+    assert peak_m["GLM-5.3-thinking-high"] == 4, peak_m
+
+
+def test_full_pool_does_not_block_other_models():
+    """Per-model means per model: a saturated GLM pool must not hold up a
+    DeepSeek request (the old single semaphore could only do global)."""
+    rl = RateLimiter(blank_row_concurrency=1)
+    peak_m, _, parked = _peak_concurrency(
+        rl, ["GLM-5.3"] * 6 + ["DeepSeek-V4.1-Flash"] * 3)
+    assert peak_m["DeepSeek-V4.1-Flash"] == 3, peak_m
+    assert parked["in_flight"] == 7, f"4 GLM + 3 DeepSeek parked, got {parked}"
+
+
+def test_model_pools_release_on_exception():
+    rl = RateLimiter(blank_row_concurrency=1)
+    for _ in range(3):
+        try:
+            with rl.request_slot("x", model="GLM-5.3-thinking-high"):
+                raise ValueError("boom")
+        except ValueError:
+            pass
+    snap = rl.snapshot()
+    assert snap["in_flight"] == 0 and snap["pools_in_use"] == {}, snap
+    with rl.request_slot("y", model="GLM-5.3-thinking-high"):  # no deadlock
+        assert rl.snapshot()["pools_in_use"] == {
+            "variant:GLM-5.3-thinking-high": "1/1", "family:GLM-5.3": "1/4"}
+
+
+def test_every_call_site_passes_model():
+    """A request_slot() call without model= silently skips every per-model
+    pool — registered, not reachable. Checked over the tracked tree, not a
+    hand-kept list of call sites."""
+    import ast
+    import os
+    import subprocess
+    repo = os.path.dirname(os.path.abspath(__file__))
+    files = subprocess.run(["git", "-C", repo, "ls-files", "*.py"],
+                           capture_output=True, text=True).stdout.split()
+    sites, missing = 0, []
+    for f in files:
+        base = os.path.basename(f)
+        if base.startswith(("test_", "staged_")) or base == "rate_limiter.py":
+            continue
+        tree = ast.parse(open(os.path.join(repo, f)).read(), f)
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "request_slot"):
+                sites += 1
+                if not any(k.arg == "model" for k in node.keywords):
+                    missing.append(f"{f}:{node.lineno}")
+    assert sites >= 5, f"found only {sites} request_slot call sites — scan broken?"
+    assert not missing, f"request_slot without model=: {missing}"
+
+
 def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

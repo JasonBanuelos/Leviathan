@@ -71,7 +71,7 @@ class FakeClient:
 
 class _Limiter:
     @contextlib.contextmanager
-    def request_slot(self, label=""):
+    def request_slot(self, label="", model=None):
         yield
 
 

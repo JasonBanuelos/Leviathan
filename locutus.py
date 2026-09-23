@@ -1489,9 +1489,11 @@ def inbound(db, matrix, unread_messages, root_task=None, client=None,
         prompt = (f"Context:\n{_inbound_context(db, root_task)}\n\n"
                   f"New message(s) from Jason "
                   f"({len(contents)}, oldest first):\n\"\"\"\n{batch_text}\n\"\"\"")
-        with get_rate_limiter().request_slot(label="locutus_inbound"):
+        inbound_model = get_model_name("locutus")
+        with get_rate_limiter().request_slot(label="locutus_inbound",
+                                             model=inbound_model):
             resp = client.chat.completions.create(
-                model=get_model_name("locutus"),
+                model=inbound_model,
                 messages=[
                     {"role": "system", "content": _INBOUND_SYSTEM},
                     {"role": "user", "content": prompt},
@@ -1618,7 +1620,7 @@ def make_report_composer(client=None, model=None):
         mdl = model or get_model_name("locutus")
         # Same global limiter as every role — a report compose is one more
         # call against ARC's concurrency/burst ceiling, not a side door.
-        with get_rate_limiter().request_slot(label="locutus_report"):
+        with get_rate_limiter().request_slot(label="locutus_report", model=mdl):
             resp = state["client"].chat.completions.create(
                 model=mdl,
                 messages=[

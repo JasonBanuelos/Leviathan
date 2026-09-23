@@ -84,9 +84,15 @@ def get_api_client() -> OpenAI:
 
 
 # ARC's served model lineup (docs.arc.vt.edu/ai/011_llm_api_arc_vt_edu,
-# read 2026-08-21). **Kimi-K2.6 — what this project ran on through 2026-07 —
-# is RETIRED and no longer appears on the page at all.** Pinning it now fails
-# every call, which is why the table below replaced hardcoded K2.6 strings.
+# re-read 2026-09-23 from Jason's PDF of the page). **Kimi-K3 — this table's
+# default family until today — is RETIRED**, as are GLM-5.2 and
+# DeepSeek-V4-Flash; the page now serves only gpt-oss-120b, GLM-5.3 and
+# DeepSeek-V4.1-Flash (+ their presets). Kimi-K2.6 went the same way on
+# 2026-08-21. Pinning any retired id fails every call; that is why roles
+# resolve through this table instead of hardcoded strings.
+#
+# Per-model CONCURRENCY for the same ids lives in rate_limiter.ARC_MODELS;
+# test_rate_limiter.py asserts the two tables list identical ids.
 #
 # Roles pick a TIER within a family rather than a literal model id. That
 # makes a family switch one env var (LEVIATHAN_MODEL_FAMILY) instead of a
@@ -94,39 +100,46 @@ def get_api_client() -> OpenAI:
 # chapter-8 multi-family sweep both need.
 #
 # The suffixes are deliberately NOT derived from a base name + pattern: they
-# are not uniform across families (Kimi-K3 has no non-thinking variant;
-# DeepSeek's top tier is -thinking-max, not -high; gpt-oss's base is medium
-# effort while Kimi's and GLM's base is max). A base+suffix scheme would
-# silently synthesise model ids that ARC does not serve, so the table is
-# explicit and every id in it is copied from the docs page.
+# are not uniform across families (GLM-5.3 has only two presets — max and
+# high, no low or non-thinking; DeepSeek's top tier is -thinking-max, not
+# -high; gpt-oss's base is medium effort while GLM's base is max). A
+# base+suffix scheme would silently synthesise model ids that ARC does not
+# serve, so the table is explicit and every id in it is copied from the
+# docs page.
 #
 # Tiers: "heavy" = most deliberation (the brainstormer's decide steps and
 # structural cycles are where marginal reasoning pays), "default" = the
 # middle setting every unlisted role gets, "light" = fast routing/prose calls.
 _MODEL_FAMILIES = {
-    "Kimi-K3": {                                     # 128k context
-        "heavy": "Kimi-K3",                          # reasoning_effort: max
-        "default": "Kimi-K3-thinking-high",
-        "light": "Kimi-K3-thinking-low",
-    },
-    "GLM-5.2": {                                     # 128k context
-        "heavy": "GLM-5.2",                          # reasoning_effort: max
-        "default": "GLM-5.2-thinking-high",
-        "light": "GLM-5.2-non-thinking",
+    # GLM's light tier is thinking-high ON PURPOSE: it is the lowest preset
+    # ARC serves for GLM-5.3. Borrowing another family's fast model would
+    # make a GLM run no longer single-family, which is what #14's
+    # cross-family comparisons need to rely on. For a faster classifier, pin
+    # MINI_VT_MODEL_CLASSIFIER explicitly.
+    "GLM-5.3": {                                     # 128k context
+        "heavy": "GLM-5.3",                          # reasoning_effort: max
+        "default": "GLM-5.3-thinking-high",
+        "light": "GLM-5.3-thinking-high",
     },
     "gpt-oss-120b": {                                # 128k context
         "heavy": "gpt-oss-120b-thinking-high",
         "default": "gpt-oss-120b",                   # reasoning_effort: medium
         "light": "gpt-oss-120b-thinking-low",
     },
-    "DeepSeek-V4-Flash": {                           # 512k context
-        "heavy": "DeepSeek-V4-Flash-thinking-max",
-        "default": "DeepSeek-V4-Flash",              # reasoning_effort: high
-        "light": "DeepSeek-V4-Flash-thinking-low",
+    "DeepSeek-V4.1-Flash": {                         # 1M context
+        "heavy": "DeepSeek-V4.1-Flash-thinking-max",
+        "default": "DeepSeek-V4.1-Flash",            # reasoning_effort: high
+        "light": "DeepSeek-V4.1-Flash-thinking-low",
     },
 }
 
-DEFAULT_MODEL_FAMILY = "Kimi-K3"
+# GLM-5.3 as default: Jason ranks it the most capable model ARC serves
+# (2026-09-23), and it replaces Kimi-K3 in the same heavy=max /
+# default=thinking-high shape the project has run on. Its concurrency (4,
+# possibly 1 for thinking-high — see rate_limiter) is the tightest in the
+# lineup; DeepSeek-V4.1-Flash (10, 1M context) is the one-env-var fallback
+# if that throttles.
+DEFAULT_MODEL_FAMILY = "GLM-5.3"
 
 # ARC caps a NON-STREAMING request at 8,000 tokens (docs, 2026-08-21;
 # rationale given is timeout risk, and the documented remedy is streaming).
@@ -170,7 +183,8 @@ def _validated_pin(value: str, source: str) -> str:
     """An explicit model pin, warning loudly if ARC does not serve it."""
     if value not in _KNOWN_MODEL_IDS:
         print(f"⚠️  {source}={value!r} is not in ARC's served lineup "
-              f"(docs read 2026-08-21). Kimi-K2.6 was RETIRED — if this is a "
+              f"(docs read 2026-09-23). Kimi-K2.6, Kimi-K3, GLM-5.2 and "
+              f"DeepSeek-V4-Flash are RETIRED — if this is a "
               f"stale .env, every API call will fail. Known ids: "
               f"{', '.join(sorted(_KNOWN_MODEL_IDS))}")
     return value
@@ -2452,15 +2466,16 @@ class AgentRunner:
         # Reset per-call reasoning capture; will be populated below.
         self.last_reasoning = ""
 
-        # 1d rate-aware pacing (briefing §5.7 / audit H.5) + the ARC
-        # max-concurrent-requests ceiling (10, per the 2026-06 docs). Every
-        # role pays through one global limiter. request_slot() first takes an
-        # in-flight slot, then paces the request start against the per-minute
-        # burst ceiling (the job-537173 429 failure), and holds the slot for
-        # the request's full duration — for streaming calls that includes
-        # consuming the stream, which is why the with-block wraps the whole
-        # call. Pacing/slot waits are logged inside the limiter.
-        with get_rate_limiter().request_slot(label=self.role):
+        # 1d rate-aware pacing (briefing §5.7 / audit H.5) + ARC's per-model
+        # concurrency limits (docs, 2026-09 — they were one per-user 10
+        # before). Every role pays through one global limiter. request_slot()
+        # first takes this model's slots, then paces the request start
+        # against the per-minute burst ceiling (the job-537173 429 failure),
+        # and holds the slots for the request's full duration — for
+        # streaming calls that includes consuming the stream, which is why
+        # the with-block wraps the whole call. Waits are logged inside the
+        # limiter.
+        with get_rate_limiter().request_slot(label=self.role, model=self.model):
             if self.stream:
                 return self._call_api_streaming(messages, response_format)
             return self._call_api_nonstreaming(messages, response_format)
