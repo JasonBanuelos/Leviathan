@@ -74,17 +74,6 @@ depending on whether someone thinks to grep.
 
 ## Next (post-deploy, roughly in order)
 
-### 53 · Code-written notifications name things by raw id
-`handler.py` builds some messages to Jason itself, and they name things by
-id: "🎯 Created goal: {goal_id}" (:805), "✅ Marked goal as done: {goal_id}"
-(:852), "🆕 Created new project: {project_id}" (:679), and "📋 Created N
-subtasks: {ids}" (:601). The shorthand check (#52) can't fix these,
-because the text is written in code and nothing can rewrite it. They need
-the goal or project's description in place of the id, and a decision on
-whether a subtask list should reach Jason at all. (The altitude gate
-already refuses it at three or more subtasks and lets one or two through.)
-*(2026-09-23 session, found while scoping #52.)*
-
 ### 41 · Memory supersession has no reversal verb
 `create_memory_entry` flips the superseded entry to `status='superseded'`;
 nothing anywhere restores one, and no comment says the one-way-ness is
@@ -859,6 +848,21 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-09-23 — DONE: **#53 Code-written notices name things by what
+  they are, not by id.** Opened the same day, while scoping #52. Messages
+  written by code, dating from the first version of the system: "🎯
+  Created goal: goal_…", "✅ Marked goal as done: goal_…", "🆕 Created new
+  project: task_…", a bare "✅ Project complete!", and the boot message
+  "…confirmed in effect after restart: chg_…" (really sent; see
+  PROMOTION_LEDGER_FINDINGS Q3). Each now carries the goal or project's
+  description, or the changed file and the reason for the change. The
+  subtask-list notice is no longer sent, the same call as project switches.
+  Named notices skip the handler's text-duplicate check, which would
+  otherwise have suppressed "Goal done: X" after "New goal: X". They are
+  also marked not rewritable, so the #52 shorthand check can't drop them.
+  The altitude gate and Locutus's hold-and-merge still apply. New
+  `test_handler_notifications.py` 19/19; 10 of 10 mutations caught; full
+  suite green. *(2026-09-23 session.)*
 - 2026-09-23 — DONE: **#52 Plain language for Locutus — the shorthand
   check.** Jason: jargon is fine between the system's agents but obscures
   Locutus's messages to him. The altitude gate refused only on

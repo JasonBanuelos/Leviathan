@@ -338,21 +338,23 @@ def _shorthand_refs(text: str) -> list:
     return refs
 
 
-def _shorthand_verdict(db, text: str, reply_to_jason: bool = False) -> list:
+def _shorthand_verdict(db, text: str, rewritable: bool = True) -> list:
     """The shorthand references that make ``text`` refusable, or [].
 
     References Jason used himself in recent messages don't count: he asks
     "is #34 done?", and the answer may say #34. What is left is refused at
     ``_SHORTHAND_REFUSE_AT`` distinct references.
 
-    Exempt: first-person distress (never eaten, #19) and replies to a
-    message Jason just sent. A decide-phase reply has no retry, so refusing
-    it would leave his question unanswered (the #50 finding-4 shape). Those
-    rely on the prompt rule alone. NOT exempt: an active conversation. That
-    is where Jason reads these messages most, and the brainstormer's
-    matrix_send there sees the refusal and can rewrite in the same cycle.
+    Exempt: first-person distress (never eaten, #19) and anything nobody
+    can rewrite (``rewritable=False``). That covers replies to a message
+    Jason just sent, since a decide-phase reply has no retry and refusing it
+    would leave his question unanswered (the #50 finding-4 shape), and text
+    written by code. Those rely on the prompt rule alone. NOT exempt: an
+    active conversation. That is where Jason reads these messages most, and
+    the brainstormer's matrix_send there sees the refusal and can rewrite in
+    the same cycle.
     """
-    if reply_to_jason or _is_obligated(text):
+    if not rewritable or _is_obligated(text):
         return []
     refs = _shorthand_refs(text)
     if len(refs) < _SHORTHAND_REFUSE_AT:
@@ -674,7 +676,7 @@ def door_open(db, now=None) -> bool:
 
 
 def deliver(db, matrix, text: str, urgency: str = "routine",
-            reply_to_jason: bool = False) -> dict:
+            reply_to_jason: bool = False, rewritable: bool = True) -> dict:
     """Send ``text`` now if the door is open (or ``urgency='fire'``), else stash
     it into the living draft.
 
@@ -696,6 +698,10 @@ def deliver(db, matrix, text: str, urgency: str = "routine",
     notice tells him "if you message me, I'll still answer", and this is the
     code keeping that promise. It still passes the altitude gate, and it
     never drags the held draft with it through a door that is not open.
+
+    ``rewritable=False`` marks text written by code, such as handler.py's
+    "goal done" notice. Nobody can reword it, so the shorthand check (a
+    request to reword) skips it. It still passes the altitude gate.
     """
     if not text or not text.strip():
         return {"ok": False, "error": "empty message"}
@@ -704,7 +710,8 @@ def deliver(db, matrix, text: str, urgency: str = "routine",
     if urgency == "fire":
         text, urgency, downgraded = _check_fire(text)
 
-    result = _deliver(db, matrix, text, urgency, reply_to_jason)
+    result = _deliver(db, matrix, text, urgency, reply_to_jason,
+                      rewritable=rewritable and not reply_to_jason)
     if downgraded:
         result["downgraded_from_fire"] = downgraded
         result["fire_hint"] = (
@@ -745,7 +752,7 @@ def _check_fire(text: str):
 
 
 def _deliver(db, matrix, text: str, urgency: str,
-             reply_to_jason: bool) -> dict:
+             reply_to_jason: bool, rewritable: bool = True) -> dict:
     mode = salience_gate_mode()
     gated = mode in ("enforce", "warn") and urgency != "fire"
 
@@ -769,7 +776,7 @@ def _deliver(db, matrix, text: str, urgency: str,
     # Refused for a rewrite, not for silence (see _SHORTHAND_RE).
     sh_mode = shorthand_gate_mode()
     if sh_mode in ("enforce", "warn") and urgency != "fire":
-        refs = _shorthand_verdict(db, text, reply_to_jason)
+        refs = _shorthand_verdict(db, text, rewritable=rewritable)
         if refs:
             if sh_mode == "enforce":
                 print(f"⛔ [SALIENCE] refused shorthand send "

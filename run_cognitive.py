@@ -342,6 +342,28 @@ def safe_matrix_send(matrix, text: str):
     except Exception as e:
         print(f"⚠️  Matrix send failed: {type(e).__name__}: {e}")
 
+
+def _self_change_notice(boot_report: dict) -> Optional[str]:
+    """The boot message for self-changes a restart confirmed live, or None.
+
+    Names each change by the file it touched and why, not by its ledger
+    id. It used to read "…confirmed in effect after restart: chg_e57aeba0".
+    """
+    changes = boot_report.get("in_effect_changes") or []
+    if not changes:
+        return None
+    parts = []
+    for c in changes:
+        part = c.get("target_path") or c.get("id") or "?"
+        reason = " ".join((c.get("reason") or "").split())
+        if reason:
+            if len(reason) > 100:
+                reason = reason[:100].rsplit(" ", 1)[0] + "…"
+            part += f" ({reason})"
+        parts.append(part)
+    return ("📋 Restarted with my own code changes now live: "
+            + "; ".join(parts))
+
 def format_project_state(tasks: list[dict]) -> str:
     if not tasks:
         return "(no tasks yet)"
@@ -697,11 +719,8 @@ def main():
                 f"{len(boot_report['in_effect_confirmed'])} code change(s) confirmed in effect, "
                 f"{len(boot_report['rejected'])} orphaned staged record(s) rejected"
             )
-            if boot_report['in_effect_confirmed']:
-                _boot_msg = (
-                    "📋 Self-change ledger: code change(s) confirmed in effect "
-                    "after restart: " + ", ".join(boot_report['in_effect_confirmed'])
-                )
+            _boot_msg = _self_change_notice(boot_report)
+            if _boot_msg:
                 safe_matrix_send(matrix, _boot_msg)
                 db.save_message("system", _boot_msg)
         except Exception as _boot_err:

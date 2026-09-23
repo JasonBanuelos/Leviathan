@@ -382,10 +382,15 @@ class PromotionLedger:
         Everything else is left untouched and reported as still pending.
         Also caches a boot snapshot {target_path: live_hash} on self for use
         as loaded_hash_fn evidence via boot_snapshot_hash(). Persists the
-        sidecar. Returns {in_effect_confirmed, rejected, still_pending}.
+        sidecar. Returns {in_effect_confirmed, rejected, still_pending} as
+        lists of record ids, plus in_effect_changes: one
+        {id, target_path, reason} per confirmed change, captured here
+        because the write that confirms a record can also GC it (#36), so
+        the ids alone may not be resolvable afterwards.
         """
         snapshot: dict = {}
-        report: dict = {"in_effect_confirmed": [], "rejected": [], "still_pending": []}
+        report: dict = {"in_effect_confirmed": [], "rejected": [],
+                        "still_pending": [], "in_effect_changes": []}
 
         def _do(records: list[dict]):
             for r in records:
@@ -402,6 +407,9 @@ class PromotionLedger:
                     r["in_effect_at"] = _now_iso()
                     r["boot_confirmed"] = True
                     report["in_effect_confirmed"].append(r["id"])
+                    report["in_effect_changes"].append({
+                        "id": r["id"], "target_path": target_path,
+                        "reason": r.get("reason")})
                 elif (
                     status == STATE_PROMOTED
                     and live_hash is not None

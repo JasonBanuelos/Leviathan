@@ -784,7 +784,7 @@ F3) matched none of them, so it went out whatever it said.
   refused and has to be rewritten as "1., 2., 3.". That costs one step.
 - **Not covered:** code-composed notifications that name things by raw id
   ("🎯 Created goal: goal_…"). No regex fixes those; they need a name
-  lookup. Filed as OPEN_ITEMS #53.
+  lookup. Filed as OPEN_ITEMS #53, and fixed the same day (next entry).
 
 **Verification.** `test_locutus_salience.py` 83/83 (58 before, plus 25
 new), `test_conclude_delivery.py` 51/51 (46 plus 5). The real
@@ -806,5 +806,56 @@ three-reference threshold is a judgement, not a measurement. Deploy with
 `LEVIATHAN_SHORTHAND_GATE=warn` and read the `[SALIENCE:warn] would refuse
 shorthand` lines before letting it enforce. The altitude gate is
 unaffected by that setting.
+
+### Code-written notices named ✅ (2026-09-23, branch `claude/bioforms-organic-substances-9kga69`; OPEN_ITEMS #53)
+
+Some of what reaches Jason isn't written by a model. `handler.py` and the
+boot sequence write their own notices, and since the first version those
+named things by id.
+
+| Before | After |
+|---|---|
+| 🎯 Created goal: goal_… | 🎯 New goal: *description* |
+| ✅ Marked goal as done: goal_… | ✅ Goal done: *description* (the id only if there is no description) |
+| 🆕 Created new project: task_… | 🆕 New project: *project goal* |
+| ✅ Project complete! | ✅ Project complete: *project goal* |
+| 📋 Created 2 subtasks: task_…, task_… | not sent (logged) |
+| 📋 Self-change ledger: … confirmed in effect after restart: chg_… | 📋 Restarted with my own code changes now live: *file* (*reason*) |
+
+Names are cut to 160 characters at a word boundary.
+
+**Two gates had to learn about text nobody can rewrite:**
+- The handler's text-duplicate check exists for the model repeating
+  itself. Once notices carry names, "✅ Goal done: X" shares X with "🎯 New
+  goal: X" and was suppressed outright (verified by test).
+  `_send_system_notification(event_notice=True)` skips it. Locutus's own
+  similarity collapse still runs. It holds the done notice in the draft
+  and delivers it later rather than dropping it, and the test asserts
+  that path.
+- The shorthand check asks for a rewrite, and code can't give one. A goal
+  described with 3+ references would otherwise lose its notice.
+  `deliver(rewritable=False)` skips the check. Replies to Jason now reach
+  the same exemption through it (`rewritable and not reply_to_jason`). The
+  altitude gate still applies to named notices, so a goal about internal
+  mechanics reads as housekeeping and is refused like any other message.
+  That is the §57 contract; an id-only notice used to slip past only
+  because it said nothing.
+
+**The subtask list goes silent.** How a project was split up is
+decomposition mechanics. The gate already refused it at three or more
+subtasks, one or two leaked out as bare ids, and project switches went
+silent earlier for the same reason.
+
+**The boot notice** needed `confirm_on_boot` to report `in_effect_changes`
+({id, target_path, reason}) alongside the existing id lists. The write
+that confirms a record can also GC it (#36), so the file and reason have
+to be captured at confirm time.
+
+**Verification.** New `test_handler_notifications.py` 19/19, through the
+real handlers, the real gate and a real `PromotionLedger`.
+`test_locutus_reachability.py` 74/74: its `deliver()` spy was updated to
+the new signature and asserts a conversational reply is still passed as
+rewritable. **Mutation check:** ten mutations, ten caught. Full suite 52
+files, 0 failing.
 
 *(Phase 4 people-model + confidence — lands here as it ships.)*
