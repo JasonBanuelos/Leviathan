@@ -94,28 +94,37 @@ data: the reviewer seeing a task's own notes, and consolidation reading
 notes as chronicle input. *(#51.)*
 
 ### 55 · Swap checks on the first GLM-5.3 soak
-ENGINEERING_PRACTICE §11 sorted the code by scale posture. Its six
-friction rows (F1-F6) were sized to K2.5/K2.6, and #53 made GLM-5.3 the
-default, so the next boot is the first model swap with the checks
-written down. Read after about a day of GLM-5.3 cycles (`python3`, not
-`sqlite3`):
-(a) **F1** — worker step-limit deaths: tasks whose `result_summary`
-starts `(Worker hit step limit`, as a share of worker-run tasks;
-(b) **F3** — share of non-structural `cycle_summary` rows with
-`steps_used = 40`;
-(c) **F4** — share of `cycle_type='structural'` rows with
-`max_pct_80k >= 100`;
-(d) **F6** — p99 of `cycle_summary.wall_seconds`;
-(e) **R1** — counts of `[F4_GATE` and `[SALIENCE] refused housekeeping`
-in the log.
-Baseline: pre-swap rows in the live DB, if they exist. Check that
-before treating any number as a change, because this was not verified
-from the sandbox. F2 has no counter; adding one (messages elided per
-cycle, into `cycle_summary`) is the one code change this item may need.
-F5 needs no reading: size it from the served window before #16 is
-diagnosed. These readings confirm or correct whatever the friction rows
-were set to: per §11 (corrected), published data sets the prior and
-this item checks it on ARC. *(#27 → §11.)*
+The next boot changes two things at once: the model (#53, Kimi-K3 →
+GLM-5.3) and the friction rows #56 re-sized from published evidence
+(ENGINEERING_PRACTICE §11, "The overhaul"). This item confirms or
+corrects those numbers on ARC. Read after about a day of cycles, with
+`python3`, not `sqlite3`. `cycle_summary` now records `model` and
+`soft_cap_tokens` per row, so pre- and post-swap rows split cleanly.
+(a) **F1** — worker step-limit deaths: the share of worker-run tasks
+whose `result_summary` starts `(Worker hit step limit`. 631401 saw 45%
+at a cap of 30. The cap is 60 now.
+(b) **F3** — the share of non-structural rows with `steps_used` equal to
+the cap (60; 40 on pre-swap rows), and `grep 'Brainstormer hit step
+limit'`.
+(c) **F4** — the share of structural rows with `max_pct_80k >= 100`,
+which is now a percentage of that row's `soft_cap_tokens` (96K on
+GLM-5.3); `grep 'Structural cycle force-flush'`.
+(d) **F2** — `grep '\[HistoryPrune\]'`: how often a cycle outgrows its
+history budget, and how much it drops.
+(e) **F6** — the ⏰ skip lines, and p99 of `cycle_summary.wall_seconds`
+against the buffer they print.
+(f) **Latency, which no lab publishes** — `[API Call] streaming complete
+in Ns` against `[PromptSize] est_tokens`. Bigger prompts cost prefill
+time, and GLM-5.3's pool is 4 (#54). If calls slow badly, lower
+`LEVIATHAN_PROMPT_SOFT_CAP_TOKENS` before anything else.
+(g) **The manifest reaches the model** — a normal cycle's first
+`[PromptSize] chars` should be about the system prompt plus the whole
+manifest (tens of thousands of chars more than before), not ~60K.
+(h) **R1** — counts of `[F4_GATE` and `[SALIENCE] refused housekeeping`.
+Any row that reads badly rolls back alone. DEPLOY_NEXT's banner has the
+knob for each and a one-line full rollback. Before treating a number as
+a change, confirm the live DB holds pre-swap rows; that was not
+verifiable from the sandbox. *(#27 → §11 → #56.)*
 
 ### 41 · Memory supersession has no reversal verb
 `create_memory_entry` flips the superseded entry to `status='superseded'`;
@@ -829,16 +838,6 @@ Morning-review cycle, DAG-diff report visual, consolidator distillation
 of concluded journals (the memory-integration seam). *(DELIBERATION_SPEC
 §7 via §53 item 5.)*
 
-### 16 · Over-budget cycle starts
-(−722/−2318 tok observed 617798) — needs context-builder diagnosis
-against live manifests before changing budget math. *(§55 item 5.)*
-**2026-09-24 (#27):** the 8,000-token budget is display-only. Every
-consumer of `get_remaining_tokens` reports it and none trims on it. So
-"over budget" costs nothing mechanically; the cost is a model taught to
-`forget` context it had room for (ENGINEERING_PRACTICE §11 F5). Size the
-budget from the served model's window first, then see whether anything
-is left to diagnose.
-
 ### 18a · Rotate the Matrix bot password
 It sat hardcoded in watchdog.sh from creation until 2026-07-13 and
 remains readable in git history until rotated (Jason: "I'll probably
@@ -859,6 +858,50 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-09-24 — DONE: **#56 Friction overhaul: every model-sized number
+  now derives from the model table or from this system's own history.**
+  Jason, after #27: overhaul the friction rows, set the numbers from
+  published evidence (the labs publish continuously) and confirm after.
+  Shipped: `agents._FAMILY_CONTEXT_TOKENS` (served windows from the ARC
+  PDF). From it: prompt soft cap = min(0.75 × window, 256K), 96K on
+  GLM-5.3 where it was 80K; displayed context budget a quarter of that
+  (24K, was 8K); brainstormer history kept up to the soft cap (was the
+  last 10 messages); worker history pruned to the soft cap (was never
+  pruned). Step caps 60/60 (were 40/30) as runaway bounds. The
+  brainstormer paces its own phases, with one converge notice and the
+  final-step notice, where it used to get END OF PHASE at 5/28/35. Its
+  decomposition budget test reads the worker's real cap through prompt
+  tokens. The walltime buffer is measured from `cycle_summary`.
+  `cycle_summary` gained `model` and `soft_cap_tokens`. A
+  `[HistoryPrune]` log line was added.
+  Found: the old pruner cut `messages[1]` — the whole context manifest
+  in a normal cycle — to 8,000 chars before the first call, since
+  sub-stage 1a.5. Its docstring said it preserved `messages[1]`.
+  Structural cycles escaped by re-rendering it. Fixed. The legacy switch
+  restores the window, not the truncation. How much it cost live is
+  unmeasured (#55 g).
+  Decided: the scratchpad's 8K stays. Briefing §16.4 made it the
+  distillation forcing function, which is not a model limit, and §11's
+  Mixed row said otherwise until corrected. Structural cycles are not
+  budget-pruned; their soft-cap force-flush stays the bound. The R2
+  prompt rule stays while the salience gate runs in warn, with its
+  retirement condition noted in the YAML header. Every change has a
+  knob, and `LEVIATHAN_CONTEXT_SIZING=legacy` restores the context
+  numbers as a set.
+  Evidence strength: the served windows are primary. The fractions, the
+  ceiling and the step caps are search-level, because arxiv.org,
+  huggingface.co, docs.z.ai and docs.arc.vt.edu were blocked by the
+  sandbox's egress policy. Z.AI documents GLM-5.3 at 1M natively, so if
+  ARC serves more than the PDF's 128K, one table line changes.
+  Verified: `test_context_budget.py` 22/22 and `test_walltime_buffer.py`
+  8/8. Both manifest-truncation tests fail against the old pruner (run),
+  the rhythm tests drive `run_brainstormer` to its cap with a stub, and
+  an old-schema `cycle_summary` migrates. Full offline suite green.
+  #16 closes into this.
+- 2026-09-24 — CLOSED: **#16 Over-budget cycle starts.** The −722/−2318
+  tokens were a manifest measured against the 8K display-only budget
+  (no code trims on it). #56 sizes it to the served window (24K on
+  GLM-5.3). Reopen if a negative budget reappears at 24K.
 - 2026-09-24 — DONE: **#27 Scale posture: what a better model
   retires, and what it turns against.** ENGINEERING_PRACTICE §11 holds
   the ranked table, the open queue sorted by posture, and the practice.

@@ -211,7 +211,8 @@ def cmd_status(conn: sqlite3.Connection, _args) -> int:
         print(f"    type={last_cycle['cycle_type']} "
               f"iter={last_cycle['iteration']} "
               f"steps={last_cycle['steps_used']} "
-              f"pct_80k={last_cycle['max_pct_80k']} "
+              f"pct_cap={last_cycle['max_pct_80k']} "
+              f"cap={last_cycle.get('soft_cap_tokens') or 80000} "
               f"walls={last_cycle['wall_seconds']}")
         if last_cycle.get("goal_id"):
             print(f"    goal_id={last_cycle['goal_id']} "
@@ -392,7 +393,7 @@ def cmd_dag(conn: sqlite3.Connection, args) -> int:
             ("iter", "iteration", 6),
             ("type", "cycle_type", 16),
             ("steps", "steps_used", 6),
-            ("pct80k", "max_pct_80k", 7),
+            ("pct_cap", "max_pct_80k", 7),
             ("scouts", "spawn_scouts_count", 7),
             ("Δpad", "scratchpad_delta_chars", 7),
             ("terminal", "terminal_status", 11),
@@ -467,7 +468,7 @@ def cmd_cycles(conn: sqlite3.Connection, args) -> int:
         ("iter", "iteration", 6),
         ("type", "cycle_type", 16),
         ("steps", "steps_used", 6),
-        ("pct80k", "max_pct_80k", 7),
+        ("pct_cap", "max_pct_80k", 7),
         ("scouts", "spawn_scouts_count", 7),
         ("Δpad", "scratchpad_delta_chars", 7),
         ("walls", "wall_seconds", 7),

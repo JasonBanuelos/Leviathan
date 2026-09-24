@@ -214,6 +214,269 @@ def get_model_name(role: str | None = None) -> str:
 
 
 # =====================================================================
+# Context budgets, derived from the served window (ENGINEERING_PRACTICE §11)
+# =====================================================================
+#
+# Every prompt-size number below used to be a constant sized to K2.5/K2.6:
+# an 80K per-call soft cap (briefing §16.2, from K2.5's third-party
+# effective-context curve, knee ~100K), an 8K displayed context budget,
+# and a brainstormer history of the last 10 messages at 8,000 chars each.
+# None of them moved when the model did. They are now derived from one
+# number per family, so the next swap resizes them with the table.
+#
+# Served context per family, in tokens: the comments in _MODEL_FAMILIES,
+# copied from ARC's docs page (Jason's PDF, 2026-09-23). This is what ARC
+# SERVES, which can be less than the model supports: Z.AI documents
+# GLM-5.3 at a 1M window (search-level read, 2026-09-24; ARC's page could
+# not be re-read from the build sandbox). Plan against the served number.
+_FAMILY_CONTEXT_TOKENS = {
+    "GLM-5.3": 128_000,
+    "gpt-oss-120b": 128_000,
+    "DeepSeek-V4.1-Flash": 1_000_000,
+}
+
+# Soft cap = min(served window × fraction, ceiling).
+# - Fraction 0.75: the streaming path sends no max_tokens, so reasoning and
+#   the reply share the window with the prompt. A quarter is left for them.
+# - Ceiling 256K: an advertised window overstates the usable one (RULER,
+#   2024; 2026 search-level reports of large retrieval drops between ~200K
+#   and 1M), and GLM-5.3's own agentic evals ran at 200K-400K. It binds
+#   only where the served window is larger — DeepSeek-V4.1-Flash today.
+# Both are priors from published data, not measurements on ARC; #55 reads
+# whether they hold. The prompt latency that motivated the old history
+# cap is an ARC serving property no lab publishes, so #55 watches it too.
+PROMPT_WINDOW_FRACTION = 0.75
+PROMPT_CEILING_TOKENS = 256_000
+# The context manifest (the initial sections) gets a quarter of the cap.
+# The history budget is whatever the cap leaves after the system prompt
+# and the manifest (see history_budget_chars).
+CONTEXT_BUDGET_FRACTION = 0.25
+
+# The pre-2026-09-24 values, restored as a set by
+# LEVIATHAN_CONTEXT_SIZING=legacy (or one at a time by the pins below).
+LEGACY_PROMPT_SOFT_CAP_TOKENS = 80_000
+LEGACY_CONTEXT_BUDGET_TOKENS = 8_000
+LEGACY_BRAINSTORMER_KEEP_LAST = 10
+LEGACY_HISTORY_MSG_CHARS = 8_000
+
+# Per-message cap floor: a single giant observation must never be able to
+# take the whole history budget, and the old 8,000 is kept as the minimum.
+HISTORY_MSG_CHARS_FLOOR = 8_000
+# The history budget never drops below this, so an oversized system prompt
+# or manifest cannot make it zero or negative.
+HISTORY_BUDGET_FLOOR_CHARS = 40_000
+# When pruning, cut down to this fraction of the budget rather than to just
+# under it. Pruning one message per step would rewrite the history prefix
+# on every call; cutting deeper once keeps it stable for many steps.
+HISTORY_LOW_WATER = 0.6
+
+HISTORY_ELIDED_MARKER = "[elided:"
+
+
+def _env_int(name: str) -> Optional[int]:
+    """An int env pin, or None when unset or unparseable (logged)."""
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return None
+    try:
+        return int(raw.strip())
+    except ValueError:
+        print(f"⚠️  {name}={raw!r} is not an integer — ignoring the pin.")
+        return None
+
+
+def context_sizing_legacy() -> bool:
+    """LEVIATHAN_CONTEXT_SIZING=legacy restores every pre-2026-09-24
+    context number at once (80K cap, 8K budget, last-10 brainstormer
+    history, no worker pruning). Default 'window' derives them."""
+    return os.environ.get(
+        "LEVIATHAN_CONTEXT_SIZING", "window").strip().lower() == "legacy"
+
+
+def family_for_model(model_id: Optional[str]) -> Optional[str]:
+    """The family that serves ``model_id``, or None for an unknown id."""
+    if not model_id:
+        return None
+    for fam, tiers in _MODEL_FAMILIES.items():
+        if model_id in tiers.values():
+            return fam
+    return None
+
+
+def served_context_tokens(model_id: Optional[str] = None) -> int:
+    """ARC's served window for ``model_id``'s family. An unknown id (a
+    stale pin, a test double) takes the configured family's window."""
+    fam = family_for_model(model_id) or model_family()
+    return _FAMILY_CONTEXT_TOKENS[fam]
+
+
+def prompt_soft_cap_tokens(model_id: Optional[str] = None) -> int:
+    """Per-call prompt soft cap in tokens. The structural lane winds down
+    against it and force-flushes past it; [PromptSize] logs % of it.
+    Pin: LEVIATHAN_PROMPT_SOFT_CAP_TOKENS (80000 = the old constant)."""
+    pinned = _env_int("LEVIATHAN_PROMPT_SOFT_CAP_TOKENS")
+    if pinned is not None and pinned > 0:
+        return pinned
+    if context_sizing_legacy():
+        return LEGACY_PROMPT_SOFT_CAP_TOKENS
+    window = served_context_tokens(model_id)
+    return int(min(window * PROMPT_WINDOW_FRACTION, PROMPT_CEILING_TOKENS))
+
+
+def context_budget_tokens(model_id: Optional[str] = None) -> int:
+    """The context manifest's displayed budget. Display only: no code trims
+    on it, but the model is shown it and handed `forget` to stay under it,
+    so it has to be true. Pin: LEVIATHAN_CONTEXT_BUDGET_TOKENS."""
+    pinned = _env_int("LEVIATHAN_CONTEXT_BUDGET_TOKENS")
+    if pinned is not None and pinned > 0:
+        return pinned
+    if context_sizing_legacy():
+        return LEGACY_CONTEXT_BUDGET_TOKENS
+    return int(prompt_soft_cap_tokens(model_id) * CONTEXT_BUDGET_FRACTION)
+
+
+def history_budget_chars(soft_cap_tokens: int, fixed_chars: int) -> int:
+    """Chars available to the step history (everything after the system
+    prompt and the initial user message): the soft cap in chars (the same
+    chars/4 heuristic [PromptSize] uses) minus what is always sent."""
+    return max(HISTORY_BUDGET_FLOOR_CHARS, soft_cap_tokens * 4 - fixed_chars)
+
+
+def history_msg_cap_chars(budget_chars: int) -> int:
+    """Per-message cap on user-role history messages (observations). Pin:
+    LEVIATHAN_HISTORY_MSG_CHARS (8000 = the old constant)."""
+    pinned = _env_int("LEVIATHAN_HISTORY_MSG_CHARS")
+    if pinned is not None and pinned > 0:
+        return pinned
+    return max(HISTORY_MSG_CHARS_FLOOR, budget_chars // 8)
+
+
+def history_keep_last() -> Optional[int]:
+    """An explicit message-count window, or None for budget-only pruning.
+    Pin: LEVIATHAN_HISTORY_KEEP_LAST (10 = the old brainstormer window)."""
+    pinned = _env_int("LEVIATHAN_HISTORY_KEEP_LAST")
+    if pinned is not None and pinned > 0:
+        return pinned
+    return None
+
+
+def prune_history(
+    messages: list[dict],
+    budget_chars: int,
+    msg_cap_chars: int,
+    keep_last: Optional[int] = None,
+) -> list[dict]:
+    """Trim a running message list to a character budget.
+
+    messages[0] (system) and messages[1] (the initial user prompt) are
+    always kept whole. Every later user-role message is capped at
+    ``msg_cap_chars``. Then, if ``keep_last`` is set, only the last
+    ``keep_last`` later messages survive (the pre-2026-09-24 brainstormer
+    behaviour). Otherwise the oldest later messages are dropped only when
+    the total exceeds ``budget_chars``, down to HISTORY_LOW_WATER of it.
+    Dropped messages are replaced by one placeholder that carries the
+    running count, so repeated prunes report the true total.
+    """
+    def _cap(m: dict) -> dict:
+        if m.get("role") == "user":
+            content = m.get("content", "") or ""
+            if len(content) > msg_cap_chars:
+                content = (content[: max(0, msg_cap_chars - 50)]
+                           + "\n... [truncated, see chronicle]")
+                return {**m, "content": content}
+        return m
+
+    if len(messages) <= 2:
+        return list(messages)
+    head = messages[:2]
+    rest = messages[2:]
+
+    # Fold a previous placeholder back into the running count.
+    already_elided = 0
+    if rest and str(rest[0].get("content", "")).startswith(HISTORY_ELIDED_MARKER):
+        try:
+            already_elided = int(
+                str(rest[0]["content"])[len(HISTORY_ELIDED_MARKER):].split(" ", 2)[1])
+        except (IndexError, ValueError):
+            already_elided = 0
+        rest = rest[1:]
+
+    rest = [_cap(m) for m in rest]
+
+    if keep_last is not None:
+        dropped = max(0, len(rest) - keep_last)
+        kept = rest[dropped:]
+    else:
+        def _size(ms):
+            return sum(len(m.get("content", "") or "") for m in ms)
+        dropped = 0
+        kept = rest
+        if _size(kept) > budget_chars:
+            target = budget_chars * HISTORY_LOW_WATER
+            while len(kept) > 1 and _size(kept) > target:
+                kept = kept[1:]
+                dropped += 1
+
+    total_elided = already_elided + dropped
+    if total_elided == 0:
+        return head + kept
+    placeholder = {
+        "role": "user",
+        "content": (
+            f"{HISTORY_ELIDED_MARKER} {total_elided} earlier message(s)] "
+            f"Elided to keep this call inside its context budget. Continue "
+            f"from where you left off; the full trajectory is in the "
+            f"runtime log and the chronicle."
+        ),
+    }
+    return head + [placeholder] + kept
+
+
+def elided_count(messages: list[dict]) -> int:
+    """How many messages prune_history has elided so far in this run (the
+    count its placeholder carries), 0 when nothing has been dropped."""
+    if len(messages) > 2:
+        content = str(messages[2].get("content", ""))
+        if content.startswith(HISTORY_ELIDED_MARKER):
+            try:
+                return int(content[len(HISTORY_ELIDED_MARKER):].split(" ", 2)[1])
+            except (IndexError, ValueError):
+                return 0
+    return 0
+
+
+def max_steps_for_role(role: str, configured: int) -> int:
+    """The role's step cap: its YAML ``max_steps`` unless pinned by
+    LEVIATHAN_MAX_STEPS_<ROLE> (e.g. =40 for the brainstormer or =30 for
+    the worker restores the pre-2026-09-24 caps)."""
+    pinned = _env_int(f"LEVIATHAN_MAX_STEPS_{role.upper()}")
+    if pinned is not None and pinned > 0:
+        return pinned
+    return configured
+
+
+def step_rhythm() -> str:
+    """'budget' (default): one converge notice near the end of the step
+    budget, then the final-step notice. 'fixed': the pre-2026-09-24
+    END-OF-PHASE injections at steps 5 / 28 / 35. LEVIATHAN_STEP_RHYTHM."""
+    value = os.environ.get("LEVIATHAN_STEP_RHYTHM", "budget").strip().lower()
+    return "fixed" if value == "fixed" else "budget"
+
+
+def converge_notice_step(max_steps: int) -> int:
+    """The step at which the budget rhythm says 'converge'. Leaves an
+    eighth of the budget (at least 3 steps) to decide in."""
+    return max(1, max_steps - max(3, max_steps // 8))
+
+
+def worker_action_budget(worker_steps: int) -> int:
+    """Roughly how many substantive actions (edit, run, fix, re-run) fit in
+    a worker's step cap. Each costs several steps of reads and checks; the
+    old prompt said ~8 for 30 steps, and this keeps that ratio."""
+    return max(4, (worker_steps * 4) // 15)
+
+
+# =====================================================================
 # Handler Return Enum (new in v2.3)
 # =====================================================================
 
@@ -1069,7 +1332,8 @@ class AgentRunner:
         # was the entire reason prompt edits needed a restart.
         self.prompt_loader = prompt_loader
         self.config = prompt_loader.load(role)
-        self.system_prompt = self.config["system_prompt"]
+        self.max_steps = max_steps_for_role(role, self.config["max_steps"])
+        self.system_prompt = self._render_prompt_tokens(self.config["system_prompt"])
         # Optional addendum appended to system_prompt when run_brainstormer
         # is called with structural_mode=True. Empty string when the YAML
         # has no such field, which is the case for every role except the
@@ -1081,7 +1345,6 @@ class AgentRunner:
         self.structural_mode_addendum = self.config.get(
             "structural_mode_addendum", ""
         )
-        self.max_steps = self.config["max_steps"]
         self.temperature = self.config["temperature"]
         self.tools = tools or {}
         self.client = client or get_api_client()
@@ -1113,12 +1376,12 @@ class AgentRunner:
         # Per-cycle observable accumulator. The brainstormer cycle wrapper
         # (run_cognitive._run_brainstormer_cycle) reads this after each
         # cycle to populate cycle_summary. Reset at the top of
-        # run_brainstormer; mutated by _call_api (max_pct_80k_seen) and
+        # run_brainstormer; mutated by _call_api (max_pct_cap) and
         # by tool factories that want to surface their use to the cycle
         # summary (spawn_scouts records fanout count + per-scout
         # confidences). Safe to leave as-is for runs that don't read it.
         self.cycle_metrics: dict = {
-            "max_pct_80k": 0.0,
+            "max_pct_cap": 0.0,
             "steps_used": 0,
             "spawn_scouts_count": 0,
             "scout_confidences": [],
@@ -1132,6 +1395,32 @@ class AgentRunner:
         # far past the watchdog timeout.
         self.heartbeat_callback = heartbeat_callback
 
+    # Tokens a prompt may carry for numbers that live in config, so the
+    # prose cannot fall out of step with the cap it describes
+    # (ENGINEERING_PRACTICE §11 F1). The brainstormer's decomposition
+    # "budget test" used to hard-code "30-step" and "~8 substantive
+    # actions"; it now reads the worker's real cap.
+    WORKER_STEPS_TOKEN = "@@WORKER_MAX_STEPS@@"
+    WORKER_ACTIONS_TOKEN = "@@WORKER_ACTION_BUDGET@@"
+    OWN_STEPS_TOKEN = "@@MAX_STEPS@@"
+    # Used only if the worker's YAML cannot be read (a test loader with no
+    # worker prompt). Matches prompts/worker.yaml's max_steps.
+    FALLBACK_WORKER_MAX_STEPS = 60
+
+    def _render_prompt_tokens(self, text: str) -> str:
+        if not text or "@@" not in text:
+            return text
+        try:
+            worker_steps = self.prompt_loader.load("worker")["max_steps"]
+        except Exception:
+            worker_steps = self.FALLBACK_WORKER_MAX_STEPS
+        worker_steps = max_steps_for_role("worker", worker_steps)
+        return (text
+                .replace(self.WORKER_STEPS_TOKEN, str(worker_steps))
+                .replace(self.WORKER_ACTIONS_TOKEN,
+                         str(worker_action_budget(worker_steps)))
+                .replace(self.OWN_STEPS_TOKEN, str(self.max_steps)))
+
     def refresh_prompt(self) -> None:
         """Re-derive config-sourced fields from the current prompt YAML.
 
@@ -1144,8 +1433,8 @@ class AgentRunner:
         try:
             config = self.prompt_loader.load(self.role)
             self.config = config
-            self.system_prompt = config["system_prompt"]
-            self.max_steps = config["max_steps"]
+            self.max_steps = max_steps_for_role(self.role, config["max_steps"])
+            self.system_prompt = self._render_prompt_tokens(config["system_prompt"])
             self.temperature = config["temperature"]
             self.structural_mode_addendum = config.get("structural_mode_addendum", "")
         except Exception as e:
@@ -1347,60 +1636,72 @@ class AgentRunner:
     # Brainstormer loop (v2.3 — with context tools)
     # -----------------------------------------------------------------
 
-    # Brainstormer message-history caps. Per-invocation message growth
-    # was the dominant latency tax under K2.5 (prompt 23K → 302K chars
-    # across one invocation per the v2.3 audit) and is unworkable under
-    # K2.6 because each step also pays a heavy reasoning cost on top.
-    # Keep last K messages after system+user_init; drop earlier with a
-    # placeholder; char-cap user messages so giant bash outputs don't
-    # bloat even recent steps. Pinned memory entries live in the memory
-    # layer, not message history, so pruning here doesn't affect them.
-    BRAINSTORMER_KEEP_LAST_MESSAGES = 10
-    BRAINSTORMER_MAX_USER_CHARS = 8000
-
-    @staticmethod
+    # Brainstormer message-history pruning (ENGINEERING_PRACTICE §11 F2).
+    # Was: the last 10 messages, each user message cut at 8,000 chars —
+    # sized to K2.5/K2.6, where per-invocation growth was the dominant
+    # latency tax (prompt 23K → 302K chars across one invocation, per the
+    # v2.3 audit). Now budgeted against the served model's soft cap, so the
+    # decision phase can still see the exploration it is deciding on.
+    #
+    # The old cap also applied to messages[1]. In a normal cycle that is
+    # the whole context manifest, so every normal cycle saw only its first
+    # 8,000 chars (goal context and scratchpad; Jason's new messages sit
+    # further down), against the old docstring's own "always preserves
+    # messages[1]". Structural cycles escaped only because they re-render
+    # messages[1] after pruning. prune_history never touches messages[0:2],
+    # and LEVIATHAN_CONTEXT_SIZING=legacy restores the old window, not that.
+    # Pinned memory entries live in the memory layer, not message history,
+    # so pruning here doesn't affect them.
     def _prune_brainstormer_messages(
-        messages: list[dict],
-        keep_last: int = BRAINSTORMER_KEEP_LAST_MESSAGES,
-        max_user_chars: int = BRAINSTORMER_MAX_USER_CHARS,
+        self, messages: list[dict], structural: bool = False
     ) -> list[dict]:
-        """Trim the brainstormer's running message history.
+        """Trim the brainstormer's running history to its budget."""
+        return self._prune_messages(
+            messages, brainstormer=True, structural=structural)
 
-        Always preserves messages[0] (system) and messages[1] (initial
-        user prompt). Keeps the most recent `keep_last` messages.
-        Anything between is replaced with a single placeholder so the
-        model knows continuity wasn't broken. Then caps every remaining
-        user-role message at `max_user_chars`.
-        """
-        n = len(messages)
-        # Char-cap helper applied to user-role messages only.
-        def _cap(msgs: list[dict]) -> list[dict]:
-            out = []
-            for m in msgs:
-                if m.get("role") == "user":
-                    content = m.get("content", "")
-                    if len(content) > max_user_chars:
-                        content = content[: max_user_chars - 50] + \
-                            "\n... [truncated, see chronicle]"
-                        m = {**m, "content": content}
-                out.append(m)
-            return out
+    def _prune_messages(
+        self, messages: list[dict], brainstormer: bool = False,
+        structural: bool = False,
+    ) -> list[dict]:
+        """Budgeted history pruning for multi-step roles. Legacy mode keeps
+        the pre-2026-09-24 behaviour: a last-10 window for the brainstormer,
+        no pruning at all for the other roles.
 
-        if n <= 2 + keep_last:
-            return _cap(messages)
-
-        head = messages[:2]
-        tail = messages[-keep_last:]
-        n_dropped = n - 2 - keep_last
-        placeholder = {
-            "role": "user",
-            "content": (
-                f"[{n_dropped} earlier message(s) elided to keep context "
-                f"manageable. Continue from where you left off; full "
-                f"trajectory is preserved in the runtime log if needed.]"
-            ),
-        }
-        return _cap(head + [placeholder] + tail)
+        Structural cycles get the per-message cap only. Their bound is the
+        soft-cap self-throttle (wind down at 65%, force-flush at 100%);
+        pruning at the same boundary would drop history just before the
+        force-flush could fire, so the cycle would lose its working memory
+        instead of being told to distill it."""
+        legacy = context_sizing_legacy()
+        if legacy and not brainstormer:
+            return messages
+        fixed = sum(len(m.get("content", "") or "") for m in messages[:2])
+        budget = history_budget_chars(prompt_soft_cap_tokens(self.model), fixed)
+        if structural and not legacy:
+            budget = 10 ** 12
+        pinned_cap = _env_int("LEVIATHAN_HISTORY_MSG_CHARS")
+        if pinned_cap is not None and pinned_cap > 0:
+            msg_cap = pinned_cap
+        elif legacy:
+            msg_cap = LEGACY_HISTORY_MSG_CHARS
+        else:
+            msg_cap = history_msg_cap_chars(budget)
+        keep_last = None
+        if brainstormer:
+            keep_last = history_keep_last()
+            if keep_last is None and legacy:
+                keep_last = LEGACY_BRAINSTORMER_KEEP_LAST
+        before = elided_count(messages)
+        pruned = prune_history(messages, budget, msg_cap, keep_last)
+        after = elided_count(pruned)
+        if after > before:
+            # Greppable for OPEN_ITEMS #55 (F2): how often, and how deep,
+            # a cycle's history outgrows its budget.
+            kept = sum(len(m.get("content", "") or "") for m in pruned[3:])
+            print(f"      [HistoryPrune] {self.role} dropped={after - before} "
+                  f"elided_total={after} kept_chars={kept} "
+                  f"budget_chars={budget}")
+        return pruned
 
     def run_brainstormer(
         self,
@@ -1440,11 +1741,11 @@ class AgentRunner:
                 cycle cannot accidentally mutate the DAG even if its action
                 slipped through.
             context_manifest: Optional ContextManifest the runner refreshes
-                between steps. In structural mode we recompute pct_80k from
-                the live message stack at the top of each step and update the
-                manifest's prompt-size section, then re-render messages[1] so
-                the brainstormer always sees a live value (§19 item 2 piece 1
-                — pct_80k surfacing). Duck-typed (no context.py import) to
+                between steps. In structural mode we recompute the prompt's %
+                of the soft cap from the live message stack at the top of each
+                step and update the manifest's prompt-size section, then
+                re-render messages[1] so the brainstormer always sees a live
+                value (§19 item 2 piece 1 — prompt-size surfacing). Duck-typed (no context.py import) to
                 keep the layering clean.
         """
         # Hot-reload prompts so a promoted prompt change takes effect this
@@ -1475,7 +1776,7 @@ class AgentRunner:
         # Reset per-cycle observables. The caller reads self.cycle_metrics
         # after run_brainstormer returns to populate cycle_summary.
         self.cycle_metrics = {
-            "max_pct_80k": 0.0,
+            "max_pct_cap": 0.0,
             "steps_used": 0,
             "spawn_scouts_count": 0,
             "scout_confidences": [],
@@ -1485,13 +1786,19 @@ class AgentRunner:
         # Structural cycles self-throttle on token budget rather than a step
         # count (§1g item 9; the structural_mode_addendum promises "the cycle
         # has no step budget"). They run until the live prompt approaches the
-        # 80K soft cap (wind-down nudge) or breaches it (force-flush), bounded
-        # by a high safety ceiling against runaway. Normal task-planning
-        # cycles keep their documented max_steps budget.
+        # soft cap (wind-down nudge) or breaches it (force-flush), bounded
+        # by a high safety ceiling against runaway. The cap was a fixed 80K
+        # (briefing §16.2); it is now prompt_soft_cap_tokens() for the served
+        # model (ENGINEERING_PRACTICE §11 F4). Normal task-planning cycles
+        # keep their max_steps budget.
         STRUCTURAL_STEP_CEILING = 60
         STRUCTURAL_WINDDOWN_PCT = 65.0
+        soft_cap = prompt_soft_cap_tokens(self.model)
+        self.cycle_metrics["soft_cap_tokens"] = soft_cap
         step_ceiling = STRUCTURAL_STEP_CEILING if structural_mode else self.max_steps
         winddown_nudged = False
+        rhythm = step_rhythm()
+        converge_at = converge_notice_step(self.max_steps)
 
         while step < step_ceiling:
             step += 1
@@ -1506,20 +1813,41 @@ class AgentRunner:
                 except Exception as e:
                     print(f"⚠️  step_callback raised (non-fatal): {type(e).__name__}: {e}")
 
-            # Phase-transition nudges, aligned to the 4-phase rhythm the
-            # brainstormer prompt documents at max_steps=40: Context
-            # (1-5) / Exploration (6-28) / Ideation (29-35) / Decision
-            # (36-40). These step numbers must match the phase boundaries
-            # stated in prompts/brainstormer.yaml — if max_steps changes,
-            # update both the prompt's phase ranges and these nudges
-            # together. (The 2026-05-28 bring-up failed partly because
-            # the cap was 12 here while the prompt still said 30, so the
-            # model planned for a decision phase it never reached.) The
-            # extra budget over 30 goes to Exploration (the job-539740
-            # bottleneck), so only the P2/P3 boundaries move.
+            # Step-budget notices (ENGINEERING_PRACTICE §11 F3). The default
+            # 'budget' rhythm sends two: a converge notice with an eighth of
+            # the budget left, and the final-step notice. The phases in the
+            # prompt are the model's to pace. The old 'fixed' rhythm
+            # (LEVIATHAN_STEP_RHYTHM=fixed) injected END OF PHASE at steps
+            # 5 / 28 / 35 whatever the cycle was doing, which told a cycle
+            # still exploring to stop and handed a finished one noise.
+            # Those step numbers match the 1-5 / 6-28 / 29-35 / 36-40
+            # ranges the prompt documented at max_steps=40, so restore
+            # LEVIATHAN_MAX_STEPS_BRAINSTORMER=40 alongside them. (The
+            # 2026-05-28 bring-up failed partly because the cap here and
+            # the prompt disagreed, so the model planned for a decision
+            # phase it never reached — the budget rhythm has no step
+            # numbers in the prompt to fall out of step with.)
             # Skipped in structural mode: the addendum explicitly says the
-            # step-counted 4-phase rhythm does not apply there.
-            if not structural_mode:
+            # step-counted rhythm does not apply there.
+            if not structural_mode and rhythm == "budget":
+                if step == converge_at and step < self.max_steps - 1:
+                    left = self.max_steps - step
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            f"⏳ {left} steps left in this cycle. If you have "
+                            f"what you need, decide now. Otherwise close the "
+                            f"single most important open question, then set "
+                            f"action='decide'."
+                        ),
+                    })
+                elif step == self.max_steps - 1:
+                    messages.append({
+                        "role": "user",
+                        "content": "⚠️ FINAL STEP APPROACHING. You have 1 step left after this. "
+                                   "Set action='decide' with your final BrainstormerOutput."
+                    })
+            elif not structural_mode:
                 if step == 5:
                     messages.append({
                         "role": "user",
@@ -1547,44 +1875,47 @@ class AgentRunner:
 
             # Prune in-place so subsequent appends still see the
             # condensed history. Cheap (just slicing); idempotent.
-            messages = self._prune_brainstormer_messages(messages)
+            messages = self._prune_brainstormer_messages(
+                messages, structural=structural_mode)
 
-            # Structural-mode pct_80k refresh: recompute from the current
+            # Structural-mode prompt-size refresh: recompute from the current
             # message stack and re-render messages[1] off the manifest so
             # the brainstormer sees a live wind-down threshold. Same
-            # chars/4/80K heuristic _call_api uses for its [PromptSize] log
-            # line, so the values match. No-op when the manifest isn't
-            # provided (e.g. tests calling run_brainstormer directly).
+            # chars/4 heuristic and soft cap _call_api uses for its
+            # [PromptSize] log line, so the values match. No-op when the
+            # manifest isn't provided (e.g. tests calling run_brainstormer
+            # directly).
             if structural_mode and context_manifest is not None:
                 live_chars = sum(len(m.get("content", "")) for m in messages)
-                live_pct_80k = (live_chars / 4) / 80_000 * 100
+                live_pct_cap = (live_chars / 4) / soft_cap * 100
                 try:
-                    context_manifest.set_prompt_size_status(live_pct_80k)
+                    context_manifest.set_prompt_size_status(live_pct_cap, soft_cap)
                     messages[1] = {
                         "role": "user",
                         "content": context_manifest.assemble_user_content(),
                     }
                 except Exception as e:
-                    print(f"⚠️  pct_80k refresh skipped (non-fatal): "
+                    print(f"⚠️  prompt-size refresh skipped (non-fatal): "
                           f"{type(e).__name__}: {e}")
                 # Token-based self-throttle (§1g item 9). Hard force-flush if
-                # the live prompt breaches the 80K soft cap, so the cycle
-                # lands cleanly via the forced-decision path below instead of
+                # the live prompt breaches the soft cap, so the cycle lands
+                # cleanly via the forced-decision path below instead of
                 # being truncated mid-thought. Otherwise, a one-time wind-down
                 # nudge once past the soft threshold.
-                if live_pct_80k >= 100.0:
+                if live_pct_cap >= 100.0:
                     print(f"⚠️  Structural cycle force-flush at step {step}: "
-                          f"pct_80k={live_pct_80k:.0f}% breached the 80K soft cap.")
+                          f"pct_cap={live_pct_cap:.0f}% breached the "
+                          f"{soft_cap}-token soft cap.")
                     break
-                if live_pct_80k >= STRUCTURAL_WINDDOWN_PCT and not winddown_nudged:
+                if live_pct_cap >= STRUCTURAL_WINDDOWN_PCT and not winddown_nudged:
                     winddown_nudged = True
                     print(f"🔻 Structural wind-down nudge at step {step} "
-                          f"(pct_80k={live_pct_80k:.0f}%).")
+                          f"(pct_cap={live_pct_cap:.0f}%).")
                     messages.append({
                         "role": "user",
                         "content": (
-                            f"🔻 WIND DOWN: you are past {live_pct_80k:.0f}% of the 80K "
-                            "token cap. Distill any un-acted thinking into the scratchpad, "
+                            f"🔻 WIND DOWN: you are past {live_pct_cap:.0f}% of the "
+                            f"{soft_cap:,}-token soft cap. Distill any un-acted thinking into the scratchpad, "
                             "ensure every child you created but did not finish decomposing "
                             "carries decomposition_status='needed', and emit action='decide' "
                             "with mode='structural_done' shortly."
@@ -1644,7 +1975,7 @@ class AgentRunner:
             })
 
         # Loop exit — force a decision. For normal cycles this is the
-        # max_steps cap; for structural cycles it's the pct_80k force-flush
+        # max_steps cap; for structural cycles it's the soft-cap force-flush
         # (logged above) or the safety step ceiling.
         if structural_mode:
             print(f"⚠️  Structural cycle ending at step {step}/{step_ceiling} "
@@ -1662,18 +1993,19 @@ class AgentRunner:
             )
         messages.append({"role": "user", "content": force_msg})
         try:
-            messages = self._prune_brainstormer_messages(messages)
+            messages = self._prune_brainstormer_messages(
+                messages, structural=structural_mode)
             if structural_mode and context_manifest is not None:
                 live_chars = sum(len(m.get("content", "")) for m in messages)
-                live_pct_80k = (live_chars / 4) / 80_000 * 100
+                live_pct_cap = (live_chars / 4) / soft_cap * 100
                 try:
-                    context_manifest.set_prompt_size_status(live_pct_80k)
+                    context_manifest.set_prompt_size_status(live_pct_cap, soft_cap)
                     messages[1] = {
                         "role": "user",
                         "content": context_manifest.assemble_user_content(),
                     }
                 except Exception as e:
-                    print(f"⚠️  pct_80k refresh skipped (non-fatal): "
+                    print(f"⚠️  prompt-size refresh skipped (non-fatal): "
                           f"{type(e).__name__}: {e}")
             raw_json = self._call_api(messages, BrainstormerAction)
             self.reasoning_history.append(self.last_reasoning)
@@ -2361,6 +2693,12 @@ class AgentRunner:
                                    "Put all evidence from your previous steps into the 'deliverables' field."
                     })
 
+            # Budgeted history pruning (ENGINEERING_PRACTICE §11 F1/F2).
+            # This loop never pruned: at 30 steps and ~10K-char observations
+            # the worst case sat just under GLM-5.3's served window, and the
+            # step cap is now higher. A no-op until the history outgrows the
+            # soft cap; LEVIATHAN_CONTEXT_SIZING=legacy turns it off.
+            messages = self._prune_messages(messages)
             raw_json = self._call_api(messages, response_format)
             self.reasoning_history.append(self.last_reasoning)
             parsed = self._parse_response(raw_json, response_format, messages)
@@ -2440,26 +2778,28 @@ class AgentRunner:
 
     def _call_api(self, messages: list[dict], response_format: type[BaseModel]) -> str:
         # Prompt-size instrumentation. Tagged [PromptSize] for grep/parse —
-        # this is the substrate for the K2.6 quality-vs-context curve we
-        # build from live cycles (briefing §16.2). Token estimate is the
-        # standard chars/4 heuristic; exact tokenization isn't worth the
-        # cost here. Soft cap is 80K tokens per call (briefing §16.2);
-        # logging % of cap so breaches are obvious in the runtime log.
+        # the substrate for a quality-vs-context curve built from live
+        # cycles (briefing §16.2). Token estimate is the standard chars/4
+        # heuristic; exact tokenization isn't worth the cost here. The soft
+        # cap was a fixed 80K (§16.2, logged as pct_80k); it is now
+        # prompt_soft_cap_tokens() for this runner's model, logged as
+        # pct_cap with the cap beside it (ENGINEERING_PRACTICE §11 F4).
         prompt_chars = sum(len(m.get("content", "")) for m in messages)
         est_tokens = prompt_chars // 4
-        pct_80k = (est_tokens / 80_000) * 100
+        soft_cap = prompt_soft_cap_tokens(self.model)
+        pct_cap = (est_tokens / soft_cap) * 100
         print(
             f"      [API Call] {self.role} | model={self.model} | "
             f"[PromptSize] chars={prompt_chars} est_tokens={est_tokens} "
-            f"pct_80k={pct_80k:.1f}% msgs={len(messages)}"
+            f"pct_cap={pct_cap:.1f}% soft_cap={soft_cap} msgs={len(messages)}"
         )
         # Track the cycle's peak prompt size for cycle_summary.
         # cycle_metrics is initialized in __init__ and reset by
         # run_brainstormer; this update is safe in all roles even though
         # the field is read mostly for brainstormer cycles.
         try:
-            if pct_80k > self.cycle_metrics.get("max_pct_80k", 0.0):
-                self.cycle_metrics["max_pct_80k"] = pct_80k
+            if pct_cap > self.cycle_metrics.get("max_pct_cap", 0.0):
+                self.cycle_metrics["max_pct_cap"] = pct_cap
         except Exception:
             pass
 

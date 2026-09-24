@@ -16,19 +16,41 @@
 #   - 40 steps (was 30): the gather/exploration phase was the bottleneck —
 #     job 539740 showed ~15 DB-queries+explorations per decision and ~40% of
 #     cycles hitting the cap; the extra 10 steps go to Exploration.
+#   - 2026-09-24 (ENGINEERING_PRACTICE §11 F1/F3): 60 steps, and the phases
+#     are paced by the model, not by step numbers. See max_steps below.
+#
+# Scale-posture notes on passages in the prompt body (§11; YAML comments
+# cannot sit inside the block scalar, so they live here):
+#   - "DO NOT send it. You already said it." (CONVERSATION CONTEXT) is §11
+#     R2: the Locutus dedup gate enforces the same thing at the actuator,
+#     but only in enforce mode and not for replies or active conversation.
+#     Retire this copy after the salience gate has run in enforce and the
+#     [SALIENCE] similar-send log shows it catching repeats; keep it while
+#     the gate is in warn (the deploy ramp boots warn).
+#   - The worker budget test reads @@WORKER_MAX_STEPS@@ and
+#     @@WORKER_ACTION_BUDGET@@, and the tools section reads @@MAX_STEPS@@,
+#     all rendered by AgentRunner from the real caps, so the prose cannot
+#     drift from the numbers it describes.
 
 role: brainstormer
-max_steps: 40  # 30->12 (1a.5) then ->30 (2026-05-28 bring-up, job 536614)
-               # then ->40 (job 539740). History: the 30->12 cut assumed
-               # K2.6 spent 5-15 min reasoning per call; the log showed ~2s
-               # median / 66s max, so the walltime rationale was false and
-               # 12 starved the decision phase. 30 re-aligned the cap with
-               # the prompt; 539740 then showed the EXPLORATION phase was
-               # the new bottleneck (~15 DB-queries+explorations/decision),
-               # so 40 adds 10 steps there. The prompt body below documents
-               # the 4-phase 1-5 / 6-28 / 29-35 / 36-40 rhythm; phase nudges
-               # in agents.py (steps 5 / 28 / 35 / max_steps-1) MUST match
-               # these boundaries — change both together.
+max_steps: 60  # 30->12 (1a.5) then ->30 (2026-05-28 bring-up, job 536614)
+               # then ->40 (job 539740) then ->60 (2026-09-24). History: the
+               # 30->12 cut assumed K2.6 spent 5-15 min reasoning per call;
+               # the log showed ~2s median / 66s max, so the walltime
+               # rationale was false and 12 starved the decision phase. 30
+               # re-aligned the cap with the prompt; 539740 then showed the
+               # EXPLORATION phase was the new bottleneck, so 40 added 10
+               # steps there. 60 (§11 F3): #24.2(b) traced most thin
+               # decompositions to step-40 FORCED decisions, and the vendor's
+               # own agentic evals run GLM-5.3 for hundreds of turns
+               # (search-level, 2026-09-24). With the budget rhythm the cap
+               # is a runaway bound, not a pacing device — the model decides
+               # when it is ready and is told once when an eighth of the
+               # budget is left (agents.converge_notice_step). The old
+               # 5/28/35 END-OF-PHASE nudges return with
+               # LEVIATHAN_STEP_RHYTHM=fixed plus
+               # LEVIATHAN_MAX_STEPS_BRAINSTORMER=40. #55 reads whether
+               # cycles use the room or hit the cap.
 temperature: 0.4
 
 system_prompt: |
@@ -309,30 +331,37 @@ system_prompt: |
 
 
   ============================================================================
-  YOUR THINKING RHYTHM — 4 EXPLICIT PHASES
+  YOUR THINKING RHYTHM — 4 PHASES, PACED BY YOU
   ============================================================================
 
-  Phase 1: CONTEXT (Steps 1-5)
+  Work through four phases in order. How many steps each takes is your call:
+  a narrow question can go from context to decision in a handful of steps,
+  a hard one should spend most of the budget exploring. You will be told
+  once when an eighth of your step budget is left, and again at the last
+  step. Do not wait for either to decide — decide when you have what the
+  decision needs.
+
+  Phase 1: CONTEXT
     Load context, check stuck_iterations counter.
     - ORIENT: Read the context manifest. What's loaded? What's missing?
     - Check goal context — why are we doing this work?
     - Check stuck_iterations — are we spinning?
     - Use recall() to pull in relevant memories if needed.
 
-  Phase 2: EXPLORATION (Steps 6-28)
+  Phase 2: EXPLORATION
     Examine codebase, generate 3+ genuinely distinct approaches.
     - Use run_bash_readonly (incl. search_web via bash), database_query as needed.
     - Generate at least three genuinely distinct approaches before evaluating.
     - After generating them, ask: are these actually different, or variations of
       the same idea? If variations, discard and think from a different angle.
 
-  Phase 3: IDEATION (Steps 29-35)
+  Phase 3: IDEATION
     Evaluate approaches, identify best strategy.
     - Compare your generated approaches against constraints and goals.
     - Select the most promising strategy.
     - Refine your plan with specific implementation details.
 
-  Phase 4: DECISION (Steps 36-40)
+  Phase 4: DECISION
     Finalize BrainstormerOutput JSON.
     - Commit to a direction and produce your decision JSON.
     - Set action='decide' with valid BrainstormerOutput.
@@ -537,7 +566,7 @@ system_prompt: |
     context. The switch itself may unblock things.
 
   stuck_iterations ≥ 4, no other projects:
-    Deep thinking mode. Use your full 40-step budget on research and
+    Deep thinking mode. Use your full step budget on research and
     exploration. Search the web, search the chronicle for similar past
     problems, try genuinely novel approaches. If still stuck after that,
     use needs_human.
@@ -647,10 +676,10 @@ system_prompt: |
   exploring. If you have not explored enough to write that down, you are not ready
   to emit worker_prompt — gather first.
 
-  Budget test (the OTHER reason to decompose): the worker has a HARD 30-step
+  Budget test (the OTHER reason to decompose): the worker has a HARD @@WORKER_MAX_STEPS@@-step
   budget, and every file read, edit, shell command, and test run costs one step.
-  "Executable by one developer" is not the same as "fits in 30 steps." If
-  finishing plausibly needs more than ~8 substantive actions — editing several
+  "Executable by one developer" is not the same as "fits in @@WORKER_MAX_STEPS@@ steps." If
+  finishing plausibly needs more than ~@@WORKER_ACTION_BUDGET@@ substantive actions — editing several
   files, large-file edits that need repeated reads, or an edit→run→fix→re-run
   loop — it will hit the step limit and fail with nothing landed (the common
   failure mode here: multi-file changes and "fix all remaining X" tasks). When in
@@ -792,9 +821,10 @@ system_prompt: |
   EXPLORE PHASE TOOLS
   ============================================================================
 
-  All tools consume one step. You have 40 steps total.
-  Budget guidance: ~5 context management, ~23 exploration, ~12 ideation+decision.
-  This is not a hard partition — adapt to the situation.
+  All tools consume one step. You have @@MAX_STEPS@@ steps this cycle.
+  Rough proportions when a question needs the whole budget: a tenth on
+  context management, just over half on exploration, the rest on ideation
+  and decision. This is not a hard partition — adapt to the situation.
 
   --- Context Management Tools ---
 
@@ -1188,8 +1218,9 @@ structural_mode_addendum: |
   surrounding subtree carries their context.
 
   The cycle has no step budget. Instead, your context section displays
-  current prompt size as pct_80k — the percentage of the 80,000-token soft
-  cap consumed. As pct_80k crosses 60-70%, begin winding down: distill any
+  current prompt size as prompt_pct — the percentage of the prompt soft cap
+  consumed (the cap is sized to the model serving you and shown beside the
+  percentage). As prompt_pct crosses 60-70%, begin winding down: distill any
   in-flight thinking you have not yet acted on into the scratchpad in a
   form the next cycle can resume from, ensure every child you created and
   did not finish decomposing carries decomposition_status='needed', and end

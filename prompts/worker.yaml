@@ -17,7 +17,16 @@
 #   - Enhanced BEFORE CONCLUDING section
 
 role: worker
-max_steps: 30
+max_steps: 60  # 30 -> 60 (2026-09-24, ENGINEERING_PRACTICE §11 F1). 30 was
+               # sized to K2.6: job 631401 saw 45% of workers die at the cap
+               # on thin tasks, and the brainstormer's decomposition "budget
+               # test" split work to fit it, which sized the whole task tree
+               # to the weakest seat. The vendor's own agentic evals run
+               # GLM-5.3 for hundreds of turns (search-level, 2026-09-24).
+               # History pruning (agents.prune_history) keeps 60 steps of
+               # ~10K-char observations inside the served window. Restore
+               # with LEVIATHAN_MAX_STEPS_WORKER=30. #55 reads step-limit
+               # deaths.
 temperature: 0.2
 
 system_prompt: |

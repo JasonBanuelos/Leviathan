@@ -624,8 +624,13 @@ class MiniDatabase:
         --                 unread_messages / root_task).
         --   goal_id / cycle_id are non-null for structural cycles only.
         --   max_pct_80k is the highest prompt-size % the brainstormer hit
-        --     during the cycle (against the §16.2 80K soft cap). Lets the
-        --     wind-down nudge be validated empirically.
+        --     during the cycle, against the soft cap in force. The name is
+        --     legacy: the cap was a fixed 80K (§16.2) until 2026-09-24 and
+        --     is now derived from the served model's window
+        --     (ENGINEERING_PRACTICE §11 F4). soft_cap_tokens records the
+        --     cap each row was measured against (NULL on older rows = 80K),
+        --     and model records who served the cycle, so a model swap
+        --     splits cleanly in the swap checks (OPEN_ITEMS #55).
         --   spawn_scouts_count / scout_avg_confidence track the §1e
         --     primitive's actual use vs. inline bash.
         --   scratchpad_delta_chars is signed (post - pre); positive means
@@ -650,7 +655,9 @@ class MiniDatabase:
             scratchpad_delta_chars INT,
             mode TEXT,
             error TEXT,
-            started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            soft_cap_tokens INT,
+            model TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_cycle_summary_iteration
             ON cycle_summary(iteration);
@@ -899,6 +906,21 @@ class MiniDatabase:
                 if col not in goal_columns:
                     conn.execute(sql)
                     print(f"📦 Migration: added {col} column to goals")
+
+            # ENGINEERING_PRACTICE §11 / OPEN_ITEMS #55: the prompt soft cap
+            # is now derived per model, so each cycle_summary row records
+            # the cap its max_pct_80k was measured against and the model
+            # that served it. NULL on older rows (cap 80K, model unrecorded).
+            cursor = conn.execute("PRAGMA table_info(cycle_summary)")
+            cs_columns = {row["name"] for row in cursor.fetchall()}
+            cs_migrations = {
+                "soft_cap_tokens": "ALTER TABLE cycle_summary ADD COLUMN soft_cap_tokens INT DEFAULT NULL",
+                "model": "ALTER TABLE cycle_summary ADD COLUMN model TEXT DEFAULT NULL",
+            }
+            for col, sql in cs_migrations.items():
+                if cs_columns and col not in cs_columns:
+                    conn.execute(sql)
+                    print(f"📦 Migration: added {col} column to cycle_summary")
             # Partial index is created via initialize_schema's IF NOT EXISTS;
             # safe to re-run here for older DBs that ran initialize_schema
             # before this index existed.
@@ -3648,24 +3670,43 @@ class MiniDatabase:
         scratchpad_delta_chars: Optional[int] = None,
         mode: Optional[str] = None,
         error: Optional[str] = None,
+        soft_cap_tokens: Optional[int] = None,
+        model: Optional[str] = None,
     ) -> None:
-        """Append one row to cycle_summary. Safe on any cycle outcome."""
+        """Append one row to cycle_summary. Safe on any cycle outcome.
+        ``max_pct_80k`` is the peak % of ``soft_cap_tokens`` (legacy name;
+        see the CREATE TABLE comment)."""
         with self._get_connection() as conn:
             conn.execute(
                 """INSERT INTO cycle_summary
                    (iteration, cycle_type, goal_id, cycle_id, root_task_id,
                     wall_seconds, steps_used, max_pct_80k,
                     spawn_scouts_count, scout_avg_confidence,
-                    terminal_status, scratchpad_delta_chars, mode, error)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    terminal_status, scratchpad_delta_chars, mode, error,
+                    soft_cap_tokens, model)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     iteration, cycle_type, goal_id, cycle_id, root_task_id,
                     wall_seconds, steps_used, max_pct_80k,
                     spawn_scouts_count, scout_avg_confidence,
                     terminal_status, scratchpad_delta_chars, mode, error,
+                    soft_cap_tokens, model,
                 ),
             )
             conn.commit()
+
+    def recent_cycle_wall_seconds(self, limit: int = 200) -> list[float]:
+        """Wall-clock seconds of the most recent brainstormer cycles, newest
+        first, for run_cognitive._cycle_walltime_buffer. Rows without a
+        wall time (a cycle that failed before the stamp) are skipped."""
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                "SELECT wall_seconds FROM cycle_summary "
+                "WHERE wall_seconds IS NOT NULL "
+                "ORDER BY started_at DESC, id DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        return [float(r["wall_seconds"]) for r in rows]
 
     def insert_drift_flag_flux(
         self,

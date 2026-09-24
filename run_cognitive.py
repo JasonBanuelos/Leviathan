@@ -89,11 +89,52 @@ RESTRATEGIZE_COOLDOWN_S = int(
 # these leaves are already ≥ STALE_LEAF_MAX_AGE_D days old.
 STALE_LEAF_REVIEW_COOLDOWN_S = int(
     os.environ.get("LEVIATHAN_STALE_LEAF_REVIEW_COOLDOWN_S", "21600"))
-# K2.6 brainstormer cycles can run 60-90 min. Don't start a new cycle
-# unless this much walltime remains, otherwise the cycle dies mid-
-# thought when Slurm kills the job. Set conservatively higher than
-# observed worst-case (90 min) plus a safety margin.
-BRAINSTORMER_CYCLE_WALLTIME_BUFFER = 6300  # 105 min (1h 45m)
+# Don't start a brainstormer cycle unless this much walltime remains,
+# otherwise the cycle dies mid-thought when Slurm kills the job. The fixed
+# 105 min assumed "K2.6 brainstormer cycles can run 60-90 min", a premise
+# whose per-call basis ENGINEERING_PRACTICE §10 falsified (2.0 s median per
+# call). It is now measured from this system's own recent cycles
+# (_cycle_walltime_buffer, §11 F6); 6300 remains the fallback until there
+# are enough rows, and LEVIATHAN_CYCLE_WALLTIME_BUFFER_S=6300 restores it.
+BRAINSTORMER_CYCLE_WALLTIME_BUFFER = 6300  # 105 min (1h 45m) — fallback
+WALLTIME_BUFFER_SAMPLE = 200        # recent cycle_summary rows read
+WALLTIME_BUFFER_MIN_ROWS = 20       # below this, use the fallback
+WALLTIME_BUFFER_MARGIN = 1.25       # × the longest plausible cycle
+WALLTIME_BUFFER_PAD_S = 300         # + 5 min for the resubmit itself
+WALLTIME_BUFFER_CEILING_S = 4 * 3600
+
+
+def _cycle_walltime_buffer(db) -> int:
+    """Seconds of walltime a new brainstormer cycle needs before it starts.
+
+    max(p99 of the last WALLTIME_BUFFER_SAMPLE cycles, the longest of the
+    last 20) × margin + pad, clamped to [RESUBMIT_BUFFER, 4h]. The last-20
+    term lets the buffer rise within a day when cycles get longer (a new
+    model, bigger budgets) instead of waiting for the p99 to catch up.
+    Keys on this system's measured cycle times, not on a model's reputation.
+    Never raises: any failure returns the fixed fallback.
+    """
+    raw = os.environ.get("LEVIATHAN_CYCLE_WALLTIME_BUFFER_S")
+    if raw:
+        try:
+            return max(0, int(raw))
+        except ValueError:
+            print(f"⚠️  LEVIATHAN_CYCLE_WALLTIME_BUFFER_S={raw!r} is not an "
+                  f"integer — measuring instead.")
+    try:
+        walls = db.recent_cycle_wall_seconds(WALLTIME_BUFFER_SAMPLE)
+    except Exception as e:
+        print(f"⚠️  walltime buffer: cycle history unreadable ({e}); "
+              f"using {BRAINSTORMER_CYCLE_WALLTIME_BUFFER}s")
+        return BRAINSTORMER_CYCLE_WALLTIME_BUFFER
+    if len(walls) < WALLTIME_BUFFER_MIN_ROWS:
+        return BRAINSTORMER_CYCLE_WALLTIME_BUFFER
+    ordered = sorted(walls)
+    p99 = ordered[max(0, -(-99 * len(ordered) // 100) - 1)]
+    recent_max = max(walls[:20])
+    longest = max(p99, recent_max)
+    buffer_s = int(longest * WALLTIME_BUFFER_MARGIN + WALLTIME_BUFFER_PAD_S)
+    return max(RESUBMIT_BUFFER, min(WALLTIME_BUFFER_CEILING_S, buffer_s))
 MAX_CONSECUTIVE_ERRORS = 10
 
 # Structural-cycle prioritization (briefing §16.6: structural >
@@ -613,6 +654,7 @@ def main():
     # --- Initialize agents ---
     try:
         from agents import AgentRunner, BrainstormerOutput, HandlerResult
+        from agents import context_budget_tokens, prompt_soft_cap_tokens
         from handler import handle_brainstormer_output, execute_and_review, safe_matrix_send as _
         from env_adapter import MiniSWEEnvAdapter, ReadOnlyEnvAdapter
         from minisweagent.environments.local import LocalEnvironment
@@ -771,8 +813,19 @@ def main():
                 return loader.get_loaded_hash(role)
             return promotion_ledger.boot_snapshot_hash(target_path)
 
+        # Budgets derived from the brainstormer's served window, not the old
+        # 8K / 80K constants (ENGINEERING_PRACTICE §11 F4/F5). Printed so a
+        # boot log shows what this run plans against.
+        _bs_budget = context_budget_tokens(brainstormer.model)
+        _bs_soft_cap = prompt_soft_cap_tokens(brainstormer.model)
+        print(f"📐 Context sizing: model={brainstormer.model} "
+              f"soft_cap={_bs_soft_cap} manifest_budget={_bs_budget} "
+              f"(LEVIATHAN_CONTEXT_SIZING="
+              f"{os.environ.get('LEVIATHAN_CONTEXT_SIZING', 'window')})")
         context_builder = ContextBuilder(
             db=db,
+            token_budget=_bs_budget,
+            soft_cap_tokens=_bs_soft_cap,
             promotion_provider=lambda: promotion_ledger.list_open(
                 loaded_hash_fn=_ledger_loaded_hash
             ),
@@ -1670,7 +1723,7 @@ def _run_brainstormer_cycle(
             full goal DAG instead of the default 3-hop neighborhood
             (§19 item 2 piece 2), (b) run_brainstormer appends the
             structural-mode addendum to the system prompt and refreshes
-            pct_80k each step against the live manifest (piece 4 + piece 1),
+            prompt-size % each step against the live manifest (piece 4 + piece 1),
             and (c) the mutation tools (set_goal, add_goal_edge,
             set_decomposition_status, mark_goal_done) are installed on
             brainstormer.tools for the duration of the cycle (piece 2).
@@ -1717,14 +1770,17 @@ def _run_brainstormer_cycle(
     brainstormer.current_cycle_id = cycle_id
 
     # --- Pre-cycle walltime check ---
-    # K2.6 brainstormer cycles can run 60-90 min. Don't start if there's
-    # not enough budget; the iteration-level check will catch it on the
-    # next pass and trigger self-resubmit. Returns None which tells
-    # callers "skip the cycle this iteration."
+    # Don't start if there's not enough walltime for a cycle of the length
+    # this system has actually been running (_cycle_walltime_buffer); the
+    # iteration-level check will catch it on the next pass and trigger
+    # self-resubmit. Returns None which tells callers "skip the cycle
+    # this iteration."
     remaining = _walltime_remaining()
-    if remaining is not None and remaining < BRAINSTORMER_CYCLE_WALLTIME_BUFFER:
+    _buffer_s = (_cycle_walltime_buffer(db) if remaining is not None
+                 else BRAINSTORMER_CYCLE_WALLTIME_BUFFER)
+    if remaining is not None and remaining < _buffer_s:
         print(f"⏰ Skipping brainstormer cycle: only {remaining:.0f}s left "
-              f"(need {BRAINSTORMER_CYCLE_WALLTIME_BUFFER}s). Iteration loop "
+              f"(need {_buffer_s}s). Iteration loop "
               f"will trigger self-resubmit.")
         # If we hold a claim and bail before the cycle starts, release it
         # cleanly so the next iteration can re-pick the goal.
@@ -2397,7 +2453,7 @@ def _run_brainstormer_cycle(
         # Best-effort; never raises into the cycle path. Captures both
         # happy and failure cases (cycle_failed=True still writes a row
         # with error= populated). Records what brainstormer.cycle_metrics
-        # accumulated during the run (max_pct_80k, steps_used, scout
+        # accumulated during the run (max_pct_cap, steps_used, scout
         # fanout count, scout confidences) plus the scratchpad delta if
         # an active goal_id was bound.
         try:
@@ -2434,13 +2490,15 @@ def _run_brainstormer_cycle(
                 root_task_id=_cs_root_task_id,
                 wall_seconds=time.time() - _cs_start,
                 steps_used=_cs_metrics.get("steps_used"),
-                max_pct_80k=_cs_metrics.get("max_pct_80k"),
+                max_pct_80k=_cs_metrics.get("max_pct_cap"),
                 spawn_scouts_count=_cs_metrics.get("spawn_scouts_count", 0),
                 scout_avg_confidence=_avg,
                 terminal_status=final_status if claim_goal_id else None,
                 scratchpad_delta_chars=_cs_scratchpad_delta,
                 mode=_cs_mode,
                 error=_cs_error,
+                soft_cap_tokens=_cs_metrics.get("soft_cap_tokens"),
+                model=getattr(brainstormer, "model", None),
             )
         except Exception as _csx:
             print(f"⚠️  cycle_summary insert failed (non-fatal): "

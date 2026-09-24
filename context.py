@@ -151,11 +151,16 @@ class ContextManifest:
     # only on step 1 before the first refresh and on the initial build.
     PROMPT_SIZE_SECTION_NAME = "Prompt-size status"
 
-    def set_prompt_size_status(self, pct_80k: float) -> None:
-        """Render current % of the 80K soft cap into the prompt-size section."""
+    def set_prompt_size_status(
+        self, pct_cap: float, soft_cap_tokens: int = 80_000
+    ) -> None:
+        """Render the prompt's current % of its soft cap into the prompt-size
+        section. The cap was a fixed 80K (briefing §16.2); the runner now
+        passes prompt_soft_cap_tokens() for the served model
+        (ENGINEERING_PRACTICE §11 F4). The default keeps old callers true."""
         content = (
-            f"pct_80k = {pct_80k:.1f}%  "
-            f"(80,000-token soft cap per §16.2; wind down past 60-70%)"
+            f"prompt_pct = {pct_cap:.1f}% of the {soft_cap_tokens:,}-token "
+            f"soft cap (wind down past 60-70%)"
         )
         if self.PROMPT_SIZE_SECTION_NAME in self.sections:
             self.replace_section(self.PROMPT_SIZE_SECTION_NAME, content)
@@ -232,9 +237,18 @@ class ContextBuilder:
         db: MiniDatabase,
         token_budget: int = 8000,
         promotion_provider: Optional[Callable[[], list]] = None,
+        soft_cap_tokens: int = 80_000,
     ):
         self.db = db
+        # The manifest's displayed budget. Display only: nothing trims on
+        # it, but the model is shown "Budget remaining" and handed `forget`
+        # to stay under it, so it must be true. The 8000 default is the old
+        # constant; the live loop passes agents.context_budget_tokens(),
+        # derived from the served window (ENGINEERING_PRACTICE §11 F5).
         self.token_budget = token_budget
+        # The soft cap the structural prompt-size section reports against
+        # before the runner's first refresh (agents.prompt_soft_cap_tokens).
+        self.soft_cap_tokens = soft_cap_tokens
         # Optional callable returning the open self-change records (evaluated
         # state dicts from PromotionLedger.list_open). When provided and
         # non-empty, build() surfaces a "Pending self-changes" section so the
@@ -286,10 +300,11 @@ class ContextBuilder:
         manifest.set_time_header(self._format_now_header(jason_tz))
 
         # --- Prompt-size status (structural mode only) ---
-        # Initialised at 0.0%; the runner refreshes it before every API call
-        # in run_brainstormer. §19 item 2 piece 1 (pct_80k surfacing).
+        # Initialised at 0.0%; the runner refreshes it (with the served
+        # model's cap) before every API call in run_brainstormer. §19 item 2
+        # piece 1 (prompt-size surfacing).
         if structural_mode:
-            manifest.set_prompt_size_status(0.0)
+            manifest.set_prompt_size_status(0.0, self.soft_cap_tokens)
 
         # --- Drift flags (structural mode only) ---
         # Pulled once before goal-context rendering so the full-DAG render

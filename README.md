@@ -21,12 +21,15 @@ for weeks, not a fresh instance.
 
 Concretely: an autonomous multi-agent cognitive pipeline running as a
 Slurm job on ARC (Virginia Tech's research computing cluster), talking to
-Jason over Matrix, persisting everything in SQLite. One base model (Kimi
-K2.6, served OpenAI-compatible on ARC) plays every seat; a "role" is
-context + tools + objective, not a different mind. Standing design
-discipline: identity lives in the data, nothing model-family- or
-ARC-specific is load-bearing (the substrate is a lease, not a home —
-OPEN_ITEMS #18).
+Jason over Matrix, persisting everything in SQLite. One base model family
+at a time (GLM-5.3 by default since #53, served OpenAI-compatible on ARC)
+plays every seat; a "role" is context + tools + objective, not a
+different mind. Standing design discipline: identity lives in the data,
+nothing model-family- or ARC-specific is load-bearing (the substrate is
+a lease, not a home — OPEN_ITEMS #18). Every number sized to a model —
+prompt soft cap, context budget, history window — derives from the
+served window in `agents._FAMILY_CONTEXT_TOKENS`, so a model swap
+resizes them (ENGINEERING_PRACTICE §11).
 
 ## The architecture at altitude
 

@@ -30,6 +30,41 @@ copy-pasteable; ⚠️ marks a judgment point that needs your eyes.*
 > `json_object` mode 500s was measured on Kimi-K3 only. Unmeasured on the
 > new models, so treat it as a premise.
 
+> **📐 FRICTION OVERHAUL (2026-09-24, OPEN_ITEMS #56) — on
+> `claude/agi-pilled-design-861xcp`, which already contains #53's branch,
+> so merging it covers both.** The prompt soft cap, the displayed context
+> budget, history pruning, the step caps and the walltime buffer now come
+> from the model table or from `cycle_summary`, not K2.5/K2.6-era
+> constants (ENGINEERING_PRACTICE §11). It also fixes a bug that has run
+> since 1a.5: every normal brainstormer cycle saw only the first 8,000
+> chars of its context manifest. **Expect at boot:**
+> ```
+> 📐 Context sizing: model=GLM-5.3 soft_cap=96000 manifest_budget=24000 (LEVIATHAN_CONTEXT_SIZING=window)
+> 📦 Migration: added soft_cap_tokens column to cycle_summary
+> 📦 Migration: added model column to cycle_summary
+> ```
+> ⚠️ **Judgment point — the GLM-5.3 window.** The table plans against the
+> 128K in your ARC PDF. Z.AI documents GLM-5.3 at 1M natively. If ARC's
+> page shows a bigger served window, edit `_FAMILY_CONTEXT_TOKENS` in
+> `agents.py` before booting.
+> **One row misbehaves → roll back that row** (all in `.env`):
+> `LEVIATHAN_MAX_STEPS_WORKER=30` · `LEVIATHAN_MAX_STEPS_BRAINSTORMER=40`
+> plus `LEVIATHAN_STEP_RHYTHM=fixed` · `LEVIATHAN_CONTEXT_SIZING=legacy`
+> (80K cap, 8K budget, last-10 history, no worker pruning — the manifest
+> truncation stays fixed) · `LEVIATHAN_PROMPT_SOFT_CAP_TOKENS=<n>` to
+> shrink just the cap if calls get slow · `LEVIATHAN_CYCLE_WALLTIME_BUFFER_S=6300`.
+> **Everything back at once:**
+> ```bash
+> cat >> ~/Leviathan/.env <<'ENV'
+> LEVIATHAN_CONTEXT_SIZING=legacy
+> LEVIATHAN_STEP_RHYTHM=fixed
+> LEVIATHAN_MAX_STEPS_BRAINSTORMER=40
+> LEVIATHAN_MAX_STEPS_WORKER=30
+> LEVIATHAN_CYCLE_WALLTIME_BUFFER_S=6300
+> ENV
+> ```
+> OPEN_ITEMS #55 lists what to read after a day.
+
 > **🚨 BRANCH CORRECTION (2026-08-21).** This sheet previously pointed §1
 > at `claude/grounding-deploy-restart-verify-t2863a`. **That branch does
 > not contain the Kimi-K2.6 retirement fix** (`bd65593`) that the ARC

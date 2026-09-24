@@ -501,7 +501,7 @@ zero.**
 | Mechanism | Site | Keep | Resize |
 |---|---|---|---|
 | Re-strategize, structural-flag and stale-leaf dampers | `run_cognitive.py:79-120` | Keyed on an unchanged set: re-litigating nothing new is waste for any model | The 2h / 1h / 6h windows |
-| Scratchpad cap | `run_cognitive.py:1830`, `db.py:3864` | A forced synthesis the next cycle can resume from (DELIBERATION_SPEC §1) | 8,000 chars — and under F2 it is also the only carry-over *within* a cycle |
+| Scratchpad cap | `run_cognitive.py:1830`, `db.py:3864` | A forced synthesis the next cycle can resume from (DELIBERATION_SPEC §1) | Nothing. **Corrected 2026-09-24:** the 8,000 chars is not a model-sized number. Briefing §16.4 set it as *the* forcing function for distillation — "do not soften it without re-deriving the substitute pressure" — so it is invariant as it stands. |
 | Memory retrieval | `context._auto_retrieve_memories` | The goal-tagged, lineage-first store | `limit=10` and the section sizes |
 
 **Invariant — these carry the project.**
@@ -525,13 +525,59 @@ zero.**
   contract, one living draft. LOCUTUS_SPEC §1: "The interface is a stable
   contract; capability grows underneath it."
 
+### The overhaul, 2026-09-24 (OPEN_ITEMS #56)
+
+All six friction rows moved the same day. Each new number comes from the
+best evidence available and ships behind a knob with the old value one
+env var away. #55 confirms or corrects it on ARC.
+
+| Row | Now | Evidence for the new number | Old value back with |
+|---|---|---|---|
+| F1 | Worker cap 60; the budget test reads the cap (`@@WORKER_MAX_STEPS@@`, ~16 actions); worker history pruned to the soft cap | 631401's 45% step-limit deaths at 30; GLM-5.3's vendor agentic evals run hundreds of turns | `LEVIATHAN_MAX_STEPS_WORKER=30` |
+| F2 | History kept up to the soft cap minus the system prompt and manifest, pruned to 60% of that when over | Served windows (ARC PDF); a sliding window rewrites the prompt prefix every step | `LEVIATHAN_CONTEXT_SIZING=legacy` |
+| F3 | Brainstormer cap 60; phases paced by the model; one converge notice with an eighth left, then the final-step notice | #24.2(b)'s forced step-40 decisions | `LEVIATHAN_STEP_RHYTHM=fixed` + `LEVIATHAN_MAX_STEPS_BRAINSTORMER=40` |
+| F4 | Soft cap = min(0.75 × served window, 256K): 96K on GLM-5.3 and gpt-oss-120b, 256K on DeepSeek-V4.1-Flash | Served windows; RULER (2024) and 2026 reports that usable context trails advertised; vendor evals at 200K-400K | `LEVIATHAN_CONTEXT_SIZING=legacy` or `LEVIATHAN_PROMPT_SOFT_CAP_TOKENS=80000` |
+| F5 | Displayed budget = a quarter of the soft cap: 24K on GLM-5.3 | Makes the displayed number true; no code trims on it | `LEVIATHAN_CONTEXT_SIZING=legacy` |
+| F6 | Buffer = max(p99 of the last 200 cycles, longest of the last 20) × 1.25 + 5 min, clamped to [30 min, 4 h]; 105 min until 20 rows exist | This system's own `cycle_summary.wall_seconds` | `LEVIATHAN_CYCLE_WALLTIME_BUFFER_S=6300` |
+
+Two things about the evidence. The served windows are primary: Jason's
+PDF of ARC's docs, already the source of the model table. Everything
+else is search-level, because the sandbox's egress policy blocked
+arxiv.org, huggingface.co, docs.z.ai and docs.arc.vt.edu. Z.AI documents
+GLM-5.3 at 1M tokens natively; if ARC serves more than the 128K in the
+PDF, `_FAMILY_CONTEXT_TOKENS` is the one line to change.
+
+**Found while replacing F2: the brainstormer never saw most of its
+context.** The old pruner capped every user-role message at 8,000 chars,
+and `messages[1]` is a user-role message. In a normal cycle it holds the
+whole context manifest, so every normal cycle was cut to its first 8,000
+chars before the first call. That keeps the goal context and the
+scratchpad. Jason's new messages, project state and retrieved memories
+sit further down. The pruner's docstring said "always preserves
+messages[1]". Structural cycles escaped only because they re-render
+`messages[1]` after pruning. Verified by running the old function on a
+40,000-char manifest (7,981 chars came out) and by a new end-to-end test
+that fails against it. How much this cost in live cycles is unmeasured.
+#16 puts manifests at 8.7K-10.3K tokens, roughly 35-41K chars, which
+would mean about a fifth of the context got through. The legacy switch
+restores the old window, not this truncation.
+
+It is §8's error, in the code: `messages[1]` was *registered* in the
+prompt and never *reached* the model. The pruner shipped in sub-stage
+1a.5, the K2.6 accommodation package §10 is about (briefing, "1a.5 items
+1-5 shipped"). No document in the repo records the truncation being
+noticed: every `.md` was searched for its marker and for the cap. Nothing
+would have caught it. The `[PromptSize]` line reported the truncated
+size as the prompt size, and the manifest index listed sections the
+model never saw.
+
 ### The open queue, sorted
 
 | Posture | Items |
 |---|---|
 | Invariant | 1, 2, 8, 9, 10, 11, 15, 18, 19, 22, 23, 25, 26, 29, 34, 35, 36, 37, 38, 39, 40, 41, 52 |
 | Mixed | 4 (the store is invariant; (c)'s edge judgment improves with the model), 24 (the findability standard is invariant; 24.2's grader is R1) |
-| Friction | 16 — changes shape once F5 is sized to the window |
+| Friction | 16 — changes shape once F5 is sized to the window *(closed by #56: see the done-log)* |
 | Exposed | 28 — thesis A1, below. #8 and #22 are A1's instruments, so how their results are read is exposed with it. |
 | Instrument | 14 — cross-family runs are how the swap checks and the lift measurement get run |
 | Substrate (#18's axis) | 54 |
