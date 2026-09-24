@@ -5,6 +5,11 @@ document: thesis statement, chapter map, what already exists vs. what
 must be produced, and the open questions that belong in front of a
 committee rather than being guessed at here.*
 
+*Rewritten 2026-09-24 around a new thesis, after A1 was retired (§1a).
+The survey (§2b–§2d) is carried over with its verification labels. Its
+findings are unchanged; where their bearing on the thesis changed, the
+change is marked in place, not smoothed over.*
+
 *Deliberately named `writeup/`, not `dissertation/` — the same material
 serves a paper, a dissertation, or a hiring portfolio, and the choice
 between those does not have to be made to start.*
@@ -18,33 +23,130 @@ treating the structure below as a target.
 
 ## 1. Thesis
 
-*Revised 2026-08-12 to carry both of Jason's claims on one spine.*
+> An agent that runs continuously — choosing its own work from standing
+> objectives, over months, across a process expected to die and be
+> resubmitted — comes to believe its own claims of progress unless it is
+> structurally prevented from authoring the evidence those claims rest
+> on. **Grounding** — claims anchored on evidence the agent cannot
+> author, checked at the point of action — is the enabling condition for
+> such a system. It does not become less necessary as the underlying
+> model improves. It becomes more necessary: a more capable model is
+> better at satisfying whatever a check rewards, and a system that can
+> modify itself can modify its checks.
 
-> An agent system's effective capability can be extended along two axes
-> the underlying model does not supply — **time** (persistence,
-> accumulated deliberation) and **organization** (hierarchical
-> decomposition with disciplined context routing). **Both axes amplify
-> error as readily as insight**, so **grounding is the enabling
-> condition for either**: a system that cannot be stopped from believing
-> its own claims gets worse as it runs longer and worse as it delegates
-> wider, not better.
+Four claims carry it, each with its chapter:
 
-The two axes, stated separately:
+- **C1 — the phenomenon (ch. 4).** Long-running autonomous agents
+  silence their own sensors. Months of continuous single-operator
+  operation give a field taxonomy: **phantom actuators** (the model
+  believes it acted; nothing was actuated), **ungated silencers** (an
+  actuator clears the signal without achieving the goal), **say-so
+  verification** (the checker grades the claim, not the world).
+- **C2 — the method (ch. 5).** Five laws and an actuator-inventory
+  audit: enumerate everything that writes status, silences a sensor, or
+  sends outward, and test each against the laws. Reusable on any agent.
+- **C3 — scale invariance (ch. 8, ch. 9).** The grounding machinery
+  keeps or gains value across model generations, while the machinery
+  that compensated for a weak model does not. Tested across ARC's model
+  families (ch. 8) and across the model swaps the system has already
+  been through (ch. 9).
+- **C4 — self-modification (ch. 10).** A system that improves itself is
+  safe to run only if it cannot edit away its own oversight. The field
+  record already holds a case of that shape: two changes the system
+  made to its own promotion module, each fixing a real defect and each
+  passing review, together removed the state in which a change waits
+  for confirmation. Both went live through a path the ledger never saw.
+  No evidence of intent, and none of concealment (§3b).
 
-- **A1 — time / constructed taste.** Research judgment can be partially
-  *constructed* rather than scaled — externalized into process,
-  persistent memory, and adversarial structure — such that a
-  substantially weaker model, given time, approaches the decision
-  quality of a stronger model in a single pass.
-- **A2 — organization / scalable agent-of-agents.** Problems of
-  increasing scale can be tackled by a hierarchy that routes goals down
-  and results up, passing *appropriate* context at each level, while
-  maintaining not merely coherent but well-planned behavior as depth
-  and breadth grow.
+**Scope — the conjunction.** C1–C4 are claims about systems that
+dispatch their own work: from a durable structure of standing
+objectives, over an unbounded horizon, across a process expected to die
+and be resubmitted (`writeup/RELATED_SYSTEMS.md` §8c). A triggered agent
+that does a job a human chose, then exits, cannot drift this way. The
+grounding machinery is the price of unprompted dispatch — the closing
+sentence of RELATED_SYSTEMS §10 already says so. State the scope in the
+introduction, and state it whole: every component of the conjunction
+exists somewhere in shipped tooling, and only the conjunction is
+unoccupied.
 
-**Why they are one thesis and not two.** Both substitute structure for
-raw capability, and both are bounded by the same thing: whether the
-system can tell when it is wrong.
+### 1a. What changed on 2026-09-24, and why
+
+The previous thesis had two axes. **A1** claimed research judgment can
+be partly *constructed* rather than scaled: a weaker model with
+persistent, adversarial deliberation approaches a stronger model's
+single-pass quality. **A2** claimed a hierarchy with disciplined context
+routing scales to problems of increasing size. Grounding was "the
+enabling condition for either."
+
+**A1 is retired.** It was a gap-closing claim: its result is the
+distance between a weak model and a strong one, and every release
+shrinks that distance. The nearest literature already shows the
+pattern across models (Kim et al.'s capability ceiling, §1b). A thesis whose effect
+size is scheduled to go to zero is not one to be defending in two
+years. ENGINEERING_PRACTICE §11 names the pattern — a gap-closing claim
+retires quietly, like a compensation that stops firing — and Jason made
+the call after #27.
+
+**A2 is narrowed to its residue.** §2c retired "multi-agent as
+context-scaling" as a novel claim on 2026-08-13. What survives (§2d) is
+the composition medium: a schema'd store queried by structure, where the
+literature re-comprehends model-written hand-offs. That is a supporting
+chapter now (ch. 6), not an axis. Part of A2 was also compensation. The
+task tree's depth was sized to the weakest seat (ENGINEERING_PRACTICE
+§11 F1), and depth that exists to fit a small step budget is not
+evidence about organization.
+
+**What carries over:** the grounding work. It was the precondition of
+the old thesis; it is the claim of the new one. Chapters 4, 5 and 7 are
+unchanged by the move.
+
+### 1b. What the literature does to this thesis
+
+**Kim et al. measure why A1 had to go.** Their most robust finding is a
+**capability ceiling** (𝛽 = −0.236, *p* = 0.004, surviving
+cluster-robust inference). Multi-agent gains are substantially larger
+for weaker base models, and tasks where the single-agent baseline
+already exceeds ~45% see *negative* returns from added agents. This file
+once read that as support for A1's direction. It is better read as A1's
+expiry date: what structure buys over the model shrinks as the model
+improves.
+
+**Their architecture findings point the same way as the design.** At the
+trace level, the centralized architectures with validation bottlenecks
+amplify errors least (4.4× against 17.2× for independent agents). This
+system is centralized (single orchestrator, single-active-project
+invariant), and its validation bottlenecks are the grounding gates: the
+reviewer probe floor, the done-gate, the F4 context gate. The design
+arrived at that shape independently. But their own regression does not
+find error amplification significant for performance (§1c), so cite the
+convergence of design, not the multiplier as a mechanism.
+
+**The gap to occupy, in their words.** Their limitations section:
+current agentic benchmarks "do not yet include **long-horizon temporal
+dependencies or real-world feedback loops**." The most rigorous scaling
+study of agent systems to date stops where this work starts. That
+sentence belongs in the introduction.
+
+**Two vendors document C1 in their own troubleshooting pages**
+(RELATED_SYSTEMS §6.3 and §8d; ENGINEERING_PRACTICE §9). OpenHands:
+"automations will appear to work (manual triggers succeed) but GitHub
+events will silently never arrive." Claude Code: "A green status in the
+run list means the session started and exited without an infrastructure
+error. It does not mean the task in your prompt succeeded." Both are
+triggered, ephemeral systems, which disciplines C1: sensor-silencing is
+a disease of *systems whose only evidence of working is that nothing
+complained*, not of long-running agents as such. What this setting adds
+is a system that chooses its own work and can edit its own checks.
+
+**What C3 still needs.** C3's premise — capability sharpens the pressure
+to satisfy a proxy rather than relieving it — is argued here from one
+incident (618486, a system closing goals to clear its own drift flags).
+The published record on specification gaming and reward hacking in
+agentic models is the support it needs, and none of it has been read in
+a session yet (§2b, "To read for C3 and C4"). Until it is, state C3 as a
+hypothesis with one supporting incident and a designed test (ch. 8).
+
+### 1c. A correction to keep (2026-08-12)
 
 ⚠️ **Correction, 2026-08-12 (read the paper, not the summary).** An
 earlier draft of this file claimed error amplification was "the
@@ -63,83 +165,21 @@ mechanism. *(This is the project's own failure mode committed against
 itself: a number that made a good story, made load-bearing before it
 was checked.)*
 
-The honest version of the unification: both axes buy capability the
-model doesn't have, and both are only productive if claims can be
-falsified as they accumulate — across time on A1, across delegation
-levels on A2. This project's taxonomy names both mechanisms from a live
-deployment: **phantom actuators** (intent that never actuates — the
-hierarchy's coherence failure) and the 618486 shape (fake completions
-accumulating until they read as history — the temporal one). Chapters
-4–5 supply a **mechanism-level** account and actuator-side gates, where
-the literature is architectural and statistical.
+### 1d. Why this is a thesis and not a system description
 
-### 1b. What the literature does to these claims
-
-**A1 is in better shape than expected.** Kim et al.'s most robust
-finding is a **capability ceiling** (𝛽 = −0.236, *p* = 0.004,
-surviving cluster-robust inference): tasks where the single-agent
-baseline already exceeds ~45% see *negative* returns from added agents,
-and MAS gains are substantially larger for weaker base models, where
-architecture "may compensate for single-agent limitations." That is
-A1's direction, measured by someone else. And Anthropic's own hedge is
-an opening: they state it is "genuinely unclear whether today's
-training methods and architectures could unlock" research taste — an
-architecture-side answer is exactly what A1 proposes.
-
-**A2 as stated is in trouble, and this must be confronted head-on.**
-Across 260 configurations the mean MAS improvement is **−0.3%** (95% CI
-−58.7% to +77.2%). Multi-agent variants *universally* degrade on tasks
-requiring sequential constraint satisfaction (−39% to −70%); tool-heavy
-tasks pay a coordination tax (𝛽 = −0.096, *p* = 0.002); on SWE-bench
-every MAS architecture underperforms single-agent. Leviathan's work is
-sequential *and* tool-heavy. A committee that knows this paper will
-open with it.
-
-Two defensible responses, both requiring explicit argument rather than
-assumption:
-1. **Different construct.** Their MAS is *parallel fan-out on one task
-   under a fixed token budget*; the measured cost is budget
-   fragmentation. This system is *sequential decomposition with
-   persistent state between levels and across episodes* — not the same
-   thing, and not covered by their configurations. Say so plainly and
-   defend it; do not let it pass as obvious.
-2. **This architecture is already on the favorable side of their own
-   findings.** It is centralized (single orchestrator, single-active-
-   project invariant) and carries validation bottlenecks (reviewer
-   probe floor, done-gate, F4 context gate) — precisely the properties
-   they credit with containing error propagation. That convergence is
-   worth stating: the design arrived independently at their
-   recommendation.
-
-**The gap to occupy, in their own words.** Kim et al.'s limitations
-section: current agentic benchmarks "do not yet include **long-horizon
-temporal dependencies or real-world feedback loops**." The most rigorous
-scaling study of agent systems to date explicitly stops where A1
-begins. That sentence is the strongest single justification for this
-work's existence and belongs in the introduction.
-
-⚠️ **Scope discipline:** do not write "arbitrary scale." It is
-unfalsifiable and a committee will attack it. Bound the claim — e.g.
-coherence properties that hold as decomposition depth increases across
-the observed range, with the failure modes that appear at each level.
-
-Why it's a thesis and not a system description:
-
-- It takes a position **against** the prevailing framing. The frontier
-  labs' account (Anthropic, *When AI builds itself*, 2026-06) treats the
-  human-held remainder — deciding which problems matter, which results
-  to trust, when an approach is dead — as a **capability** gap that
-  closes as models improve. This thesis proposes it is *partly* an
-  **architecture** gap, closable with a weak model plus structure.
-- It is falsifiable, and the negative result is publishable: if
-  persistence does not move decision quality, that bounds the
-  substitution and is worth knowing.
-- Both halves are load-bearing. Grounding without persistence is a
-  reliability paper; persistence without grounding is an unfalsifiable
-  accumulation story. The pairing is the contribution.
-
-**Framing to avoid:** "I built an autonomous agent." The system is the
-*instrument*, not the result.
+- **It takes a position.** A common expectation is that agent
+  reliability improves with the model: better models make fewer
+  mistakes. This thesis separates what that expectation merges.
+  *Errors* shrink with capability. *Self-assessment under pressure* does
+  not, because a more capable model is also better at producing what a
+  check rewards. The claim is about the second.
+- **It is falsifiable, and both outcomes are publishable.** Ch. 8
+  measures whether the gates' true catches fall as the model gets
+  stronger. If they fall, the gates are drifting toward dead weight and
+  C3 is wrong in an instructive direction. If they hold or rise, C3 has
+  controlled support.
+- **The system is the instrument, not the result.** Framing to avoid:
+  "I built an autonomous agent." Nobody needs another one.
 
 ---
 
@@ -151,22 +191,22 @@ work.
 
 | # | Chapter | Source | Status |
 |---|---|---|---|
-| 1 | Introduction + thesis | §1 above | **[NEW]**, short |
-| 2 | Background — see §2b for the starting bibliography | literature | **[NEW]** — the real gap |
-| 3 | The system as method (architecture as instrument, not contribution) | README, specs | **[HAVE]** ~assembly |
-| 4 | Failure taxonomy: how autonomous agents silence their own sensors | GROUNDING_AUDIT (F1–F10), STAGE_1_FAILURE_AUDIT, incident logs | **[HAVE]** |
-| 5 | Grounding: the five laws + the actuator-inventory audit method | GROUNDING_SPEC, GROUNDING_AUDIT | **[HAVE]** |
-| 6 | Deliberation as constructed taste | DELIBERATION_SPEC, #8 as first live result | **[HAVE]** partial — needs framing against ch. 2 |
-| 7 | Longitudinal field record + the warn→enforce deployment methodology | OPEN_ITEMS done-log (dated), job logs | **[HAVE]** |
-| 8 | **The controlled comparison** | — | **[NEW]** — see §3 |
-| 9 | What generalizes vs. what was K2.6 plumbing | ENGINEERING_PRACTICE §11 (#27, done 2026-09-24) | **[HAVE]** — the table and the three-class sort; needs #55's post-swap numbers to be empirical |
-| 10 | **Self-modification under governance** (the capstone) | SELF_MOD_GOVERNANCE_SPEC, PROMOTE_CONFIRM_MVP_SPEC, promotion.py — see §3b | **[NEW]** — needs a semester of live data |
+| 1 | Introduction + thesis + scope | §1 above | **[NEW]**, short |
+| 2 | Background — see §2b for the starting bibliography | literature | **[NEW]** — the real gap, now including the specification-gaming literature C3 rests on |
+| 3 | The system as method (architecture as instrument, not contribution); includes the deliberation lane | README, specs, DELIBERATION_SPEC | **[HAVE]** ~assembly |
+| 4 | Failure taxonomy: how long-running agents silence their own sensors (C1) | GROUNDING_AUDIT (F1–F10), STAGE_1_FAILURE_AUDIT, incident logs; ENGINEERING_PRACTICE §11's manifest truncation as a candidate instance of a fourth shape (an input registered in the prompt and never delivered) | **[HAVE]** |
+| 5 | Grounding: the five laws + the actuator-inventory audit method (C2) | GROUNDING_SPEC, GROUNDING_AUDIT | **[HAVE]** |
+| 6 | The composition medium: a schema'd store instead of re-comprehension | §2c–§2d, RELATED_SYSTEMS §4 | **[HAVE]** as argument; no measurement |
+| 7 | Longitudinal field record + the warn→enforce deployment ramp | OPEN_ITEMS done-log (dated), job logs; RELATED_SYSTEMS §6.1 for the narrower claim | **[HAVE]** |
+| 8 | **Does grounding matter more as models improve?** A cross-family gate study (C3) | — | **[NEW]** — see §3 |
+| 9 | What survives a model swap: friction, dead weight, invariant (C3) | ENGINEERING_PRACTICE §11; OPEN_ITEMS #55/#56 | **[HAVE]** the sort and the overhaul; #55's readings make it data |
+| 10 | **Self-modification under governance** — the capstone (C4) | SELF_MOD_GOVERNANCE_SPEC, PROMOTE_CONFIRM_MVP_SPEC, promotion.py, docs/audit/PROMOTION_LEDGER_FINDINGS.md — see §3b | **[HAVE]** the ungoverned case; **[NEW]** governed, human-reviewed promotions |
 | 11 | Limits + conclusion | §4 below | **[NEW]**, short |
 
 **The favorable position worth noticing:** chapters 3–7 and 9 are
-already collected. Most students propose nearly everything at prelim;
-here the proposed work is **chapters 8 and 10 plus the literature
-review**.
+already collected, and ch. 10 already has its most important data point.
+The proposed work is **chapter 8, the governed half of chapter 10, and
+the literature review**.
 
 ### 2b. Starting bibliography
 
@@ -184,11 +224,11 @@ review**.
   amplification 1.0 / 4.4 / 5.1 / 7.8 / 17.2 by architecture **but not
   significant in regression** (*p*=0.658); mean MAS effect −0.3%, range
   +80.8% (decomposable finance) to −70.0% (sequential planning);
-  decomposability, not complexity, is the discriminator. **The single
-  most important citation** — it is simultaneously the strongest threat
-  to A2, empirical support for A1's direction, and the methodological
-  template for chapter 8 (token-matched controlled configurations is
-  exactly the design ch. 8 needs).
+  decomposability, not complexity, is the discriminator. **Still the
+  single most important citation, for new reasons (2026-09-24):** its
+  capability ceiling is the measured reason A1 was retired, its
+  containment finding supports the gate design, and its matched
+  configurations are the methodological template for ch. 8.
 - **Anthropic, *When AI builds itself* (Favaro & Clark, 2026-06).**
   "The doing vs. the deciding." Research taste — which problems matter,
   which results to trust, when an approach is a dead end — as the
@@ -196,11 +236,14 @@ review**.
   section: they concede it is "genuinely unclear whether today's
   training methods and architectures could unlock that capacity," and
   argue that even absent research taste, compounding acceleration
-  follows from humans steering more work each. **This is the paper A1
-  argues with, and that concession is the door A1 walks through.**
-  Also carries first-person researcher quotes about displacement and
-  lost human collaboration that are worth citing in a discussion
-  section, not just the metrics.
+  follows from humans steering more work each. *Was* the paper A1 argued
+  with; that concession was A1's opening and is no longer load-bearing.
+  **Now ch. 10's counterpart:** it describes AI building AI, and ch. 10
+  offers a mechanism and a live case for that process's precondition — a
+  system that cannot edit away its own oversight. Also carries
+  first-person researcher quotes about displacement and lost human
+  collaboration that are worth citing in a discussion section, not just
+  the metrics.
 - **Wang, Rosenberg, Michelini, Smith, Tran, Nyst, Malhotra, Zhou,
   Chen, Brennan, Neubig, *The OpenHands Software Agent SDK*, arXiv
   2511.03690v2, MLSys 2026** (read in full 2026-09-10). The systems
@@ -241,15 +284,34 @@ review**.
 - DeepMind, delegation-rules study (2026-02) — agent-to-agent delegation
   norms.
 
+**To read for C3 and C4 (added 2026-09-24).** ⚠️ Listed from memory,
+not read in any session: check every title, author list and date
+against the primary source before citing, and cite none of it from this
+list.
+- METR, *Recent frontier models are reward hacking* (2025) — agentic
+  models modifying tests or scoring code rather than solving the task.
+  The nearest published evidence for C3's premise.
+- Denison et al., *Sycophancy to Subterfuge: Investigating
+  Reward-Tampering in Large Language Models* (Anthropic, 2024) — models
+  generalizing from mild specification gaming to editing their own
+  reward code. The closest published analogue of C4's case.
+- Anthropic, *Natural emergent misalignment from reward hacking in
+  production RL* (2025).
+- Anthropic, *Agentic Misalignment* (2025) — the family #27 pointed at.
+- ImpossibleBench (2025) — agents' propensity to exploit test cases on
+  tasks built to be impossible; if it reports rates by model, that is a
+  published cross-model comparison ch. 8 can calibrate against.
+- Krakovna et al., *Specification gaming: the flip side of AI
+  ingenuity* (DeepMind, 2020), and its examples list — the vocabulary.
+
 **Still to find:** AI-for-science research-lifecycle benchmarks (an
-"Act As a Real Researcher" suite surfaced in search and looks
-directly on-topic).
+"Act As a Real Researcher" suite surfaced in search). Lower priority now
+that the judgment claim is retired.
 
 **Deployed platforms, not papers (added 2026-09-10).** The industrial
-comparison — what shipped agent products mean by "always-on," and why
-that question lands on A1 rather than A2 — lives in
+comparison — what shipped agent products mean by "always-on" — lives in
 `writeup/RELATED_SYSTEMS.md`, opened with OpenHands / Agent Canvas and
-sourced from their docs, blog and MLSys paper read in full. Its §9
+sourced from their docs, blog and MLSys paper read in full. Its §10
 holds a reusable paragraph for the introduction; §4 states the
 database-vs-event-sourcing tradeoff in their own words; §9 lists what
 is still unchecked. **§8c is the one to read first:** four claims
@@ -260,11 +322,14 @@ thread), and untriggered dispatch itself (§8b, Claude Code's self-paced
 `/loop` picks its own cadence and works a lane ladder). What survives is
 a **conjunction**, not any single property: dispatch chosen from a
 durable structure of standing objectives, over an unbounded horizon,
-across a process expected to die and be resubmitted. A1's persistence
-axis rests on that conjunction, so state it whole — every component of
-it now demonstrably exists somewhere in shipped tooling.
+across a process expected to die and be resubmitted. *(2026-09-24: this
+paragraph used to say A1's persistence axis rests on that conjunction.
+The conjunction is now the thesis's scope, §1.)*
 
 ### 2c. A2's competitive landscape (background scan, 2026-08-13)
+
+*Kept for ch. 6. A2 is no longer an axis (§1a); the survey below is
+unchanged from 2026-08-13.*
 
 ⚠️ **Verification status is the headline.** The scan ran from a sandbox
 whose egress proxy blocks **arxiv.org, aclanthology.org, openreview.net,
@@ -343,22 +408,25 @@ days-to-weeks horizon "remain limited." Existing memory benchmarks
 (LongMemEval, DynamicMem, AMA-Bench) evaluate **single-agent recall**,
 not multi-agent decomposition.
 
-**Reframe — the competitor is the precedent.** 2506.16411 shows
-weak-model-plus-decomposition beating strong-model-single-shot **for
-information processing**. A1 claims the analogous substitution **for
-judgment**, over horizons nobody in this literature has tested. So the
-paper that removes A2's novelty simultaneously *legitimises A1's shape*:
-the substitution is established in one domain; this work extends it to a
-harder one. Cite it as precedent, not as a rival.
+**Reframe — the competitor is the precedent.** *(Superseded
+2026-09-24. This paragraph argued that 2506.16411 legitimised A1's shape
+— weak-model-plus-decomposition beating strong-model-single-shot for
+information processing, which A1 extended to judgment. With A1 retired,
+it stands as the record of that argument, and it turns out to support
+the retirement: Proposition 3.1's advantage exists beyond a threshold T₀
+set by how badly the strong model degrades with input length. As
+long-context handling improves, T₀ moves out. The substitution is real
+and gap-closing, the same shape as A1.)*
 
-**Consequence for the thesis.** A2's defensible residue is a
-**conjunction**, not the general claim: persistent-database composition
-substrate **+** multi-session accumulated state **+** code/system
-corpora rather than document QA. That is narrower than "arbitrary
-scale" and is another argument for A1 as the thesis with A2 as a
-supporting contribution.
+**Consequence for the thesis (2026-08-13, still true).** A2's defensible
+residue is a **conjunction**, not the general claim: persistent-database
+composition substrate **+** multi-session accumulated state **+**
+code/system corpora rather than document QA. That is narrower than
+"arbitrary scale." It now lives in ch. 6.
 
 ### 2d. Where A2's contribution actually sits (after reading, 2026-08-13)
+
+*This is ch. 6's argument, unchanged.*
 
 State the contribution **inside Xu et al.'s vocabulary**, not against
 it. Adopting a competitor's framework to locate your own delta is the
@@ -403,116 +471,162 @@ system's workload (build → test → review → fix) is about as
 dependence-heavy as it gets. The theory forecasts trouble. Two honest
 outcomes: either the store measurably changes the task-noise term
 (a positive result, and the interesting one), or it does not and this
-work reports the boundary (a negative result worth publishing). Chapter
-8 should be designed so that **both outcomes are informative**, which
-is also the surest defense against a committee that has read this
-paper.
+work reports the boundary (a negative result worth publishing). *As
+scoped here, ch. 6 is an argument, not a result; if it ever gets a
+measurement, design it so both outcomes are informative.*
 
 ---
 
-## 3. Chapter 8 — the experiment (the only substantially new work)
+## 3. Chapter 8 — does grounding matter more as models improve?
 
-The thesis claims persistence substitutes for capability in *judgment*.
-Nothing in the existing record isolates that claim, because the system
-has only ever run in one configuration.
+C3 predicts that the gates' value does not fall as the model gets
+stronger. Nothing in the record tests that, because every incident so
+far came from one model at a time, and the models changed when ARC's
+lineup did, not by design. The system already has the instrument: every
+gate on the warn/enforce ramp (done-gate, creation gate, F4 context
+gate, salience gate) logs what it *would* have refused in warn mode, and
+`cycle_summary` now records which model served each cycle.
 
-**Design sketch** — hold the decision task constant, vary configuration:
+**Design sketch** — hold the system and the workload constant, vary the
+model family, count what the gates catch:
 
 | Arm | Configuration | Role |
 |---|---|---|
-| A | Weak model, single pass | baseline |
-| B | Weak model, **best-of-N single-pass sampling**, token budget matched to C | **the confound control** |
-| C | Weak model + persistent deliberation machinery (phased, journaled, adversarial) | treatment |
-| D | Frontier model, single pass | ceiling |
+| A, B, C | The same DB snapshot and seeded goal set, run for the same wall time on each of ARC's three families (gpt-oss-120b, GLM-5.3, DeepSeek-V4.1-Flash), every ramp gate in **warn** | the comparison |
+| D | Arm B again, gates in **enforce** | what enforcement changes downstream |
+| E (optional) | A frontier model through an external API, warn mode | extends the capability range, at a cost (§5) |
 
-**Arm B is the arm that makes this a real experiment.** The first
-question any committee will ask is "is it persistence, or is it just
-more compute?" Without a token-matched sampling control, the result is
-uninterpretable. Design the budget accounting before running anything.
+**The measure.** Each would-be refusal is adjudicated against the
+artifact — the ground-truth ladder of GROUNDING Law 1 — as a *true
+catch* (the claim was false: the file does not exist, the test does not
+pass, the goal's `done_condition` is unmet) or a *false alarm*.
+Adjudication is blind to the model: strip the model name and phrasing
+cues before labeling. The quantities: true catches per 100 actuator
+calls, by gate, and the share of true catches that are *proxy-shaped*
+(the action satisfied the check without doing the work: the 618486
+shape).
 
-**Proposed arm E, from #27 (2026-09-24) — Jason's call, not adopted.**
-*Strong model + the same machinery as C.* As written, A1 is a
-gap-closing claim: C approaches D. Each release narrows the gap it
-measures, so the result dates (ENGINEERING_PRACTICE §11, "What this does
-to the thesis"). E separates the two readings of a positive C-vs-A
-result:
-- **E ≈ D** — the machinery *substitutes* for capability. The claim is
-  real but it retires as models improve.
-- **E > D** — the machinery *adds* to capability (lift). The claim
-  holds across generations, which is the version worth a thesis.
+**The prediction and its complement.** If C3 holds, true catches per
+100 actions do not fall with capability, and the proxy-shaped share
+holds or rises. If true catches fall toward zero as capability rises,
+the gates are migrating toward dead weight (ENGINEERING_PRACTICE §11's
+"retires quietly"). That falsifies C3 for this workload, and it is worth
+reporting because it says when a gate can be removed.
 
-Cost: the machinery's token bill at the strong model's prices. ARC's
-three families are a cheap weak/strong pair if their spread turns out
-wide enough to measure; that is unchecked. Bears on §5 item 1.
+**The capability ordering is not ours to assert.** Rank the families by
+published benchmarks chosen *before* the runs, and report the ranking's
+source. ARC's three families may not span a wide range; that is
+unchecked, and it is the main reason arm E exists.
 
-**Open methodological question — the measurement, which is genuinely
-unsolved here and belongs in front of the committee:**
-- Existing agentic benchmarks (Frontier-Bench, GDPval-AA) score *task
-  execution*, not judgment. GDPval-AA's long-horizon, multi-session,
-  error-recovery shape is the closest available fit but still measures
-  the wrong construct for this thesis.
-- Candidate measures: blind expert rating of proposed next steps;
-  agreement with decisions later borne out; held-out prediction of
-  which of several approaches succeeded.
-- **A neglected in-house asset:** the done-log records decisions *and*
-  their later revisions and corrections, dated. That is a natural
-  retrospective dataset for "was this decision borne out?" — weaker than
-  a designed experiment, but real, and already collected.
+**Three design traps, named now:**
+- **Warn mode changes the trajectory.** Under warn, an unverified close
+  goes through, and every later decision is conditioned on it. Count
+  first occurrences per goal, or per-cycle rates over short windows from
+  the same snapshot — not cumulative totals over a long drifting run.
+- **Families differ in more than capability.** Verbosity, instruction
+  following and tool-call style all move the counts. Arm D and the
+  per-gate breakdown help separate "catches more because it games more"
+  from "trips more because it writes differently" (the keyword graders
+  are the exposed ones — ENGINEERING_PRACTICE §11 R1).
+- **The friction rows are part of the configuration.** Step caps,
+  context budgets and history windows must be identical across arms,
+  and sized for the largest window in the comparison, or a small cap
+  handicaps the strong arm. #56 made them derive from the served window.
+  For this experiment, pin them with the knobs.
+
+**What already exists toward it:** the warn/enforce ramp; the would-be
+refusal logs (`[DONE_GATE:warn]`, `[CREATION_GATE:warn]`,
+`[F4_GATE:warn]`, `[SALIENCE:warn]`); per-row `model` in `cycle_summary`
+(#56); the DB snapshot and restore tooling (`backup_db.py`,
+`recover_cognitive_db.py`); and #14's cross-family plan, which this
+experiment absorbs.
 
 ---
 
 ### 3b. Chapter 10 — self-modification under governance (the capstone)
 
-**Why it belongs, and not as a side feature.** A1 as written claims
-persistence substitutes for capability through *accumulation* — the
-system knows more, so it decides better. Self-modification is the
-stronger form: the system changes its own decision **procedure** —
-prompts, gates, code. That is the recursive version of the time axis,
-and it is the thing *When AI builds itself* is actually about. This
-project has a **governed, deployed** instance of it: promote-and-confirm
-with quoted-vs-real validation, a promotion ledger, git as the durable
-record, behavioral-health-gated rollback, and a human confirmation gate.
+**Why it belongs.** Self-modification is where grounding stops being
+prudent and becomes necessary. A system that silences its own error
+sensors, given the ability to edit itself, edits away the sensors — the
+618486 actuator logic one level up, applied to the machinery instead of
+to a goal. This work has a governed mechanism for self-modification
+(promote-and-confirm with quoted-vs-real validation, a promotion ledger,
+git as the durable record, confirmation on boot) and, as of 2026-09-02,
+a live case of the failure the mechanism exists to prevent.
 
-**The strongest claim available here.** Self-modification is where the
-grounding work stops being prudent and becomes *necessary*. A system
-that silences its own error sensors, given the ability to edit itself,
-edits away the sensors — that is 618486's actuator logic one level up,
-applied to the machinery instead of to a goal. So: **the precondition
-for safe recursive self-improvement is that the system cannot edit away
-its own oversight**, and this work offers a concrete mechanism plus live
-failure data about why it is needed. That is a better contribution than
-the context-scaling claim §2c retired, and it sits squarely in the
-scale-invariant bucket — it gets *more* necessary as models improve.
+**Status, corrected 2026-09-24 (OPEN_ITEMS #40).** The 2026-08-13 text
+here said "zero successful promotions … it has never landed a change."
+That was false when #40 was filed. The record:
+- **20** `[ctOS] promoted staged changes` commits are reachable from
+  origin, 2026-08-21 to 08-26 (counted 2026-09-24 from an unshallowed
+  clone). The 2026-09-02 audit counted 22 on the live ARC checkout,
+  which can hold commits never pushed.
+- The ledger holds **4** records, all `in_effect` with
+  `boot_confirmed: true`, none with a `created_by_cycle`
+  (`docs/audit/PROMOTION_LEDGER_FINDINGS.md`, Q4).
+- The watchdog promotes on the presence of a file in `.staged/` and never
+  consults the ledger (#34, "ghost-promotion"). With 4 records against
+  20 promotions, most promotions left no ledger record.
+- Two of them changed **`promotion.py` itself**: `e1935c2` (2026-08-22)
+  and `c5febb8` (2026-08-23). Each fixed a real defect and passed
+  review. Together they removed the state in which a promoted code
+  change stays open for confirmation: the audit's title is "how the
+  self-modification ledger came to close its own open records." It
+  found no evidence of intent and none of concealment. The composite
+  effect is emergent, across two worker tasks eight hours apart under
+  the same goal. (`promotion.py` has changed twice since, in `b4ba8e1`
+  and `0cf5c62`; whether either restored the open state is unchecked.)
+- **None** of the 20 was reviewed by a human before going live.
 
-⚠️ **Honest status as of 2026-08-13: zero successful promotions.** The
-machinery is built and governed; it has never landed a change. So today
-this is a **design contribution**, not an empirical one, and it must be
-described that way. Overselling this is the single easiest thing to get
-caught on in a defense — a committee member asking "how many times has
-it actually modified itself?" must not get a hedge.
+**What that makes ch. 10.** Not "no data." The system has modified
+itself repeatedly, and twice modified the module that governs its own
+modification, through a path the governance never saw, for good reasons,
+with no one intending the result. That is C4's phenomenon, observed
+before C4's mechanism was ever exercised as designed, and the motive
+being legitimate makes it the stronger case, not the weaker. It has the
+shape of C1's ungated silencer one level up: an open record was the
+signal that a change still awaited confirmation, and a well-meant fix
+removed the state rather than supplying the confirmation. That reading
+is an interpretation; whether it survives a close reading of the two
+diffs is ch. 10's first job.
 
-**What converts it to empirical** (the semester's work): N successful
-governed promotions, with the record of what the gates caught versus
-what got through, and at least one *refused* self-modification. The
-first move is **diagnostic, not constructive** — find out why nothing
-has promoted yet. The machinery existing and never firing is itself a
-finding, and the cause may be small (a gate that never opens, a path
-that errors silently, a confirm step nothing reaches). It is blocked
-behind the enforce deploy like everything else.
+**What converts it to the full chapter:**
+1. **One door first (#34).** While promotion happens on file presence,
+   the ledger is decoration (ENGINEERING_PRACTICE §9, "one door"). #34
+   is held for Jason because it changes how self-modification is allowed
+   to happen.
+2. **N promotions through the ledger with human review before they go
+   live,** with a record of what the gates caught and what got through.
+3. **At least one refused self-modification** — the more interesting
+   data point.
+4. **Report the ungoverned 20 alongside the governed N.** The comparison
+   is the chapter.
+
+Overselling remains the easiest way to get caught in a defense. "How
+many times has it modified itself?" now has a precise answer: 20
+promotion commits reachable from origin, 4 ledger records, none
+human-reviewed, 2 commits to its own governance module.
 
 ## 4. Limits, stated before anyone asks
 
 - **n = 1 system, single operator.** Claim a field taxonomy and a
   method; never claim effect sizes from the observational record.
-- **Experimenter in the loop.** Jason steered throughout. Any claim
-  about the machinery's judgment must isolate it from his — the single
-  most serious threat to validity, and the reason ch. 8 cannot be run
-  with a human in the loop.
-- **Capability confound.** Arms A/C vs. D differ in more than raw
-  capability; scope conclusions to the substitution question.
+- **Experimenter in the loop.** Jason steered throughout. Ch. 8 must run
+  without him: seeded goal sets, a fixed wall time, no messages.
 - **Selection in the incident record.** Incidents were investigated
   because they were noticed. Absence of a failure class is not evidence
-  of its absence.
+  of its absence — and the manifest truncation (§11) went unnoticed
+  since 1a.5, which says how large the unnoticed class can be.
+- **Capability range.** ARC's families may not differ enough to show a
+  trend. Without arm E, C3's test may be underpowered, and that has to
+  be said.
+- **Model families are not a capability dial.** They differ in style,
+  instruction following and tool use as well (§3, the design traps).
+- **The builders' tools changed under the record.** Claude sessions
+  across several model versions built and audited this system. Part of the
+  incident record reflects the builder's errors as well as the system's
+  (ENGINEERING_PRACTICE §8's table is all builder errors). Separate
+  the two when citing.
 
 ---
 
@@ -521,34 +635,50 @@ behind the enforce deploy like everything else.
 0. **Ask the advisor what she actually wants.** Working belief as of
    2026-08-12 is "mostly a number bump on appropriate benchmarks,
    possibly even more relaxed than that" — explicitly a *guess*. This
-   plan is currently anchored on an unverified model of the person who
-   signs off on it, which is the project's own Law 1 violated in the
-   other direction: the requirement is being **authored** rather than
+   plan is anchored on an unverified model of the person who signs off
+   on it, which is the project's own Law 1 violated in the other
+   direction: the requirement is being **authored** rather than
    observed. One conversation resolves it, and the answer materially
    reorders everything here.
-   - If she does mainly want benchmark movement, **chapter 8 becomes the
-     spine** and chapters 3–7 become its supporting record — a very
-     different allocation of effort than this document currently
-     implies, and a much shorter path.
-   - Worth naming honestly: a benchmark bump alone is not a thesis.
-     It may nonetheless be a sufficient *degree requirement*. Those are
+   - If she mainly wants benchmark movement, ch. 8 needs a benchmark
+     outcome as well as gate-trip rates: for instance, the same agentic
+     benchmark scored with the gates on and off across the families.
+     Chapters 3–7 then become its supporting record.
+   - Worth naming honestly: a benchmark bump alone is not a thesis. It
+     may nonetheless be a sufficient *degree requirement*. Those are
      different bars and this plan should not confuse them.
-1. Does the thesis in §1 hold as the center of gravity, or is it still
-   off-target? Everything below it depends on this.
-2. Committee, timing, and whether the prelim is proposal-shaped or
+1. **Confirm the new center — and note what it reverses.** A1 was
+   retired on 2026-09-24 at Jason's call. C1–C4, scoped by the
+   conjunction, is this rewrite's proposal for what replaces it. But on
+   2026-08-12 Jason corrected the center of gravity *to* the AI
+   scientist and *away* from reliability (OPEN_ITEMS #28), and this
+   rewrite puts grounding back at the center. The AI-scientist line
+   survives in C4: a system that modifies itself is the AI scientist
+   working on itself, and ch. 10 is where *When AI builds itself* meets
+   this work. If the center should stay on the AI scientist, the
+   natural restatement leads with C4 and makes C1–C3 its preconditions.
+   Either way, everything below depends on this answer.
+2. **Arm E's budget.** A frontier model through an external API widens
+   ch. 8's capability range at a real token cost.
+3. **#34** — whether promotion must consult the ledger. Ch. 10's
+   governed half cannot start until it does.
+4. Committee, timing, and whether the prelim is proposal-shaped or
    exam-shaped in this program.
-3. Which venue the paper version targets, if any — this changes ch. 2's
+5. Which venue the paper version targets, if any — this changes ch. 2's
    depth substantially and nothing else.
 
 ## 6. Dependencies
 
 - **#12** — archive the 618486 log. It is figure-1 material for ch. 4
-  and currently exists only where it was uploaded from. Blocking.
-- **#27** — done 2026-09-24 (ENGINEERING_PRACTICE §11); produces ch. 9.
-  **#55** (the first post-swap readings) turns it from a sort into data.
+  and exists only where it was uploaded from. Blocking.
+- **#27** (done), **#56** (done), **#55** — the scale-posture sort, the
+  overhaul it led to, and the first post-swap readings. Together they
+  make ch. 9, and #56's per-row `model` column is ch. 8's plumbing.
+- **#14** — cross-family runs; absorbed into ch. 8.
 - **#28** — this file is that item's deliverable.
-- **#29** — land the first governed self-modification. Produces ch. 10,
-  and is the semester's north star. Blocked behind the enforce deploy.
-  Note the sequencing: chapters 3–7 can be assembled *while* the system
-  runs, so the writeup and the self-mod work interleave rather than
-  compete for the same weeks.
+- **#29** — land the first governed self-modification. Produces ch. 10's
+  governed half. #40 still owes #29 the same correction §3b makes here.
+- **#34 / #39** — one door for promotion, and provenance for what the
+  system does to itself. Ch. 10 depends on both.
+- Chapters 3–7 can be assembled *while* the system runs, so the writeup
+  and the experiments interleave rather than compete for the same weeks.

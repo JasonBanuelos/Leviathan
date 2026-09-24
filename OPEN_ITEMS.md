@@ -184,6 +184,11 @@ pending. Correct carefully rather than quickly: what has *not* happened is
 a promotion a human reviewed before it went live. **Left unedited on
 purpose** — rewriting #29 is the substance of this item, not its prelude.
 *(docs/audit/PROMOTION_LEDGER_FINDINGS.md #40.)*
+**PRELIM half done 2026-09-24:** PRELIM_SKELETON §3b now carries the
+record: 20 promotion commits reachable from origin (22 on the ARC
+checkout per the audit), 4 ledger records, none human-reviewed, and two
+commits to `promotion.py` itself (`e1935c2`, `c5febb8`). #29's half is
+still owed.
 
 ### 28 · The writeup — the field study nobody else has
 *Placed first in this section deliberately (2026-08-12).* The §57 career
@@ -269,6 +274,15 @@ rather than the point. Deliverable: **`writeup/PRELIM_SKELETON.md`**
 (chapter map with have-vs-need, the controlled-comparison design, and
 the threats to validity). The same artifact serves the paper, the
 prelim, and the hiring case — which is why it sits first here.
+
+**Thesis replaced 2026-09-24 (after #27; Jason agreed A1 is gap-closing
+and should go).** The sharpened thesis above is A1. PRELIM_SKELETON is
+rewritten around grounding as the claim: C1 phenomenon, C2 method, C3
+scale invariance, C4 self-modification, scoped by the §8c conjunction.
+It has a new ch. 8, a cross-family gate study. **Open for Jason:** this
+puts reliability back at the center he moved away from on 08-12. The
+AI-scientist line now rides on C4, and PRELIM_SKELETON §5 item 1 lays
+out the alternative that leads with it.
 
 **Related-systems track opened 2026-09-10.**
 `writeup/RELATED_SYSTEMS.md` — what deployed agent platforms mean by
@@ -818,6 +832,9 @@ swap. Hold until the churn fixes have soaked. *(§55.)*
 GLM-5.3 is now the *default* family (#53), so GLM is the home family,
 not the cross-family pressure. The cross-family candidates are now
 DeepSeek-V4.1-Flash and gpt-oss-120b.
+**2026-09-24 (#28):** absorbed into PRELIM_SKELETON ch. 8, a cross-family
+gate study (same snapshot, gates in warn, true catches adjudicated
+blind). The plan there supersedes the adversarial-pressure framing.
 **2026-09-24 (#27):** cross-family runs are also the instrument for
 ENGINEERING_PRACTICE §11: the swap checks (#55), and the lift
 measurement that tells a gap-closing A1 from a lasting one.

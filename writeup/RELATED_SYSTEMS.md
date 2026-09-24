@@ -35,6 +35,13 @@ which is the only version that should reach a document. That pattern is
 this file's most useful output and is not a sign it went badly — each
 retraction was found here rather than by a reviewer.
 
+**Thesis moved under this file (2026-09-24).** A1 is retired
+(PRELIM_SKELETON §1a). Where this file argues about "A1" or "the
+persistence axis," read it as the **scope** of the new thesis: the §8c
+conjunction now defines which systems the grounding claims are about.
+§10's closing sentence was already that argument. The survey itself is
+unchanged.
+
 ---
 
 ## 1. Why this file exists

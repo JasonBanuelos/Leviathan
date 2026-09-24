@@ -597,6 +597,12 @@ arm can: the strong model *with* the machinery. It is recorded as a
 proposal in PRELIM_SKELETON §3. Whether A1 is restated is Jason's call
 (§5 item 1 there); this section only names the exposure.
 
+**Decided the same day:** A1 retired rather than restated as lift
+(PRELIM_SKELETON §1a has the reasons). The skeleton is rewritten around
+the grounding claims (C1–C4). Its ch. 8 tests this section's own
+prediction: whether the gates' true catches hold as the model family
+gets stronger.
+
 ### The practice
 
 1. **A compensation ships labeled.** Where a mechanism exists because of
