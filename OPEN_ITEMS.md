@@ -283,6 +283,15 @@ It has a new ch. 8, a cross-family gate study. **Open for Jason:** this
 puts reliability back at the center he moved away from on 08-12. The
 AI-scientist line now rides on C4, and PRELIM_SKELETON §5 item 1 lays
 out the alternative that leads with it.
+**Answered and restated, same day.** Jason put reliability at the
+center (the system was always meant to do much more than AI science).
+He then objected that "an agent comes to believe its own claims" is a
+disposition labs will train out. The incident record was sorted by
+cause to test it (`docs/audit/INCIDENT_CAUSE_CLASSIFICATION.md`,
+scheme committed before reading): 23 of 35 system incidents are
+world-caused, 10 joint, 2 model-only. The builders' 16 are 11
+model-diligence. The thesis now rests on signals failing silently, not
+on agents fooling themselves, and ch. 8 adds fault injection.
 
 **Related-systems track opened 2026-09-10.**
 `writeup/RELATED_SYSTEMS.md` — what deployed agent platforms mean by
@@ -780,6 +789,13 @@ Awaiting Jason's read; shipping order proposed in the doc §6.
 ### 9 · VITALS Parts 1-3 then OUTCOME_SENSE Parts 1-3
 A session each, against live data. OUTCOME_SENSE is now also the
 interlock that grounds direction goals (GROUNDING §5). *(§53 items 4-5.)*
+**2026-09-24:** VITALS is now load-bearing for the thesis too. Two-thirds
+of the incident record is machinery failing silently, not the model
+(`docs/audit/INCIDENT_CAUSE_CLASSIFICATION.md`), and the existing gates
+mostly check the model's claims. PRELIM_SKELETON ch. 8 Part A needs
+checks of the machinery against the world (did the write persist, did
+the context arrive, did the decision actuate), and VITALS' counters are
+their natural home.
 
 ---
 

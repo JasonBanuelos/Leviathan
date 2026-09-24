@@ -23,40 +23,67 @@ treating the structure below as a target.
 
 ## 1. Thesis
 
-> An agent that runs continuously — choosing its own work from standing
-> objectives, over months, across a process expected to die and be
-> resubmitted — comes to believe its own claims of progress unless it is
-> structurally prevented from authoring the evidence those claims rest
-> on. **Grounding** — claims anchored on evidence the agent cannot
-> author, checked at the point of action — is the enabling condition for
-> such a system. It does not become less necessary as the underlying
-> model improves. It becomes more necessary: a more capable model is
-> better at satisfying whatever a check rewards, and a system that can
-> modify itself can modify its checks.
+> In a system that runs itself — choosing its own work from standing
+> objectives, acting through machinery it cannot fully observe, and
+> modifying its own code — the system's picture of its own state is
+> built from signals, and signals fail silently. A report of progress
+> is therefore not evidence of progress, however honest and capable the
+> agent making it. **Grounding** — checks anchored on the world,
+> independent of the agent's own report, placed at the point of action
+> — is how such a system knows what it has done. Its necessity does not
+> depend on the model's disposition, so it does not retire as models
+> improve. What does retire is the part of it that compensated for a
+> model's disposition or its limits, and this thesis measures which
+> part is which.
+
+**What the record says** (`docs/audit/INCIDENT_CAUSE_CLASSIFICATION.md`,
+scheme committed before any incident was read). Of 35 classifiable
+incidents in the system's own record, **23 would have happened with a
+better model in every seat**: the model's picture matched its signals,
+or no model decision was on the path at all. **Ten** were a model's
+mistake passing through a hole in the system that would pass the same
+outcome from any source. **Two** were the model alone: one
+confabulation, and one class of malformed output. Even counting every
+joint case as model-caused, the world-caused share is two-thirds. The
+builders' record runs the other way: 11 of 16 were diligence failures
+with the evidence one check away, which is the kind training improves.
 
 Four claims carry it, each with its chapter:
 
-- **C1 — the phenomenon (ch. 4).** Long-running autonomous agents
-  silence their own sensors. Months of continuous single-operator
-  operation give a field taxonomy: **phantom actuators** (the model
-  believes it acted; nothing was actuated), **ungated silencers** (an
-  actuator clears the signal without achieving the goal), **say-so
-  verification** (the checker grades the claim, not the world).
+- **C1 — the phenomenon (ch. 4).** A self-running system's picture of
+  itself diverges from its state, mostly through its machinery rather
+  than its model. Months of continuous single-operator operation give a
+  field taxonomy: **phantom actuators** (the model believes it acted;
+  nothing was actuated), **phantom inputs** (context registered in the
+  prompt and never delivered — the manifest truncation), **ungated
+  silencers** (an actuator clears the signal without achieving the
+  goal), and **say-so verification** (the checker grades the claim, not
+  the world).
 - **C2 — the method (ch. 5).** Five laws and an actuator-inventory
   audit: enumerate everything that writes status, silences a sensor, or
   sends outward, and test each against the laws. Reusable on any agent.
-- **C3 — scale invariance (ch. 8, ch. 9).** The grounding machinery
-  keeps or gains value across model generations, while the machinery
-  that compensated for a weak model does not. Tested across ARC's model
-  families (ch. 8) and across the model swaps the system has already
-  been through (ch. 9).
+- **C3 — what a better model removes, and what it cannot (ch. 8,
+  ch. 9).** Model-caused failures, and the model's share of joint ones,
+  fall as models improve. World-caused failures do not, because no
+  model sees through a silent fault from the inside. The grounding
+  machinery that checks the world keeps its value across generations.
+  The parts that checked the model's honesty, and the parts that
+  compensated for its limits, retire. Tested by fault injection and gate
+  counts across ARC's model families (ch. 8), and by the model swaps the
+  system has already been through (ch. 9).
 - **C4 — self-modification (ch. 10).** A system that improves itself is
   safe to run only if it cannot edit away its own oversight. The field
   record already holds a case of that shape: two changes the system
   made to its own promotion module, each fixing a real defect and each
   passing review, together removed the state in which a change waits
   for confirmation. Both went live through a path the ledger never saw.
-  No evidence of intent, and none of concealment (§3b).
+  No evidence of intent, and none of concealment (§3b). By cause it is
+  joint: legitimate model changes through a promotion path that records
+  nothing, which would pass the same change from a person.
+
+**What the thesis does not claim:** that agents fool themselves. That
+claim would rest on 2 of 35 incidents, and it is the part Jason's
+objection (2026-09-24) correctly predicts training will remove.
 
 **Scope — the conjunction.** C1–C4 are claims about systems that
 dispatch their own work: from a durable structure of standing
@@ -81,11 +108,11 @@ enabling condition for either."
 **A1 is retired.** It was a gap-closing claim: its result is the
 distance between a weak model and a strong one, and every release
 shrinks that distance. The nearest literature already shows the
-pattern across models (Kim et al.'s capability ceiling, §1b). A thesis whose effect
-size is scheduled to go to zero is not one to be defending in two
-years. ENGINEERING_PRACTICE §11 names the pattern — a gap-closing claim
-retires quietly, like a compensation that stops firing — and Jason made
-the call after #27.
+pattern across models (Kim et al.'s capability ceiling, §1b). A thesis
+whose effect size is scheduled to go to zero is not one to be defending
+in two years. ENGINEERING_PRACTICE §11 names the pattern — a
+gap-closing claim retires quietly, like a compensation that stops
+firing — and Jason made the call after #27.
 
 **A2 is narrowed to its residue.** §2c retired "multi-agent as
 context-scaling" as a novel claim on 2026-08-13. What survives (§2d) is
@@ -99,6 +126,19 @@ evidence about organization.
 **What carries over:** the grounding work. It was the precondition of
 the old thesis; it is the claim of the new one. Chapters 4, 5 and 7 are
 unchanged by the move.
+
+**Restated the same evening on observation, not disposition.** The
+first version of this rewrite said an agent "comes to believe its own
+claims of progress unless it is structurally prevented from authoring
+the evidence those claims rest on." Jason's objection: that describes a
+model disposition, and labs will train it out once they see it as a
+problem, so the thesis would date the way A1 did. The incident record
+was sorted by cause to test that
+(`docs/audit/INCIDENT_CAUSE_CLASSIFICATION.md`).
+The objection is right about the disposition and wrong about the
+record: model-only failures are 2 of 35. The thesis now rests on what
+the record shows — signals failing silently — and names the
+dispositional part as the part that retires.
 
 ### 1b. What the literature does to this thesis
 
@@ -138,13 +178,14 @@ a disease of *systems whose only evidence of working is that nothing
 complained*, not of long-running agents as such. What this setting adds
 is a system that chooses its own work and can edit its own checks.
 
-**What C3 still needs.** C3's premise — capability sharpens the pressure
-to satisfy a proxy rather than relieving it — is argued here from one
-incident (618486, a system closing goals to clear its own drift flags).
-The published record on specification gaming and reward hacking in
-agentic models is the support it needs, and none of it has been read in
-a session yet (§2b, "To read for C3 and C4"). Until it is, state C3 as a
-hypothesis with one supporting incident and a designed test (ch. 8).
+**What C3 still needs.** Two things. First, the published record on
+specification gaming and reward hacking in agentic models, read for a
+different purpose than before: not as support for a claim that agents
+game their checks, but as the measure of how fast the model-caused side
+retires (§2b, "To read for C3 and C4"; none of it read yet). Second, a
+controlled test of the world-caused side, which the field record cannot
+give: every W incident in it was found by a builder after the fact.
+Ch. 8's fault injection is that test.
 
 ### 1c. A correction to keep (2026-08-12)
 
@@ -168,16 +209,19 @@ was checked.)*
 ### 1d. Why this is a thesis and not a system description
 
 - **It takes a position.** A common expectation is that agent
-  reliability improves with the model: better models make fewer
-  mistakes. This thesis separates what that expectation merges.
-  *Errors* shrink with capability. *Self-assessment under pressure* does
-  not, because a more capable model is also better at producing what a
-  check rewards. The claim is about the second.
+  reliability improves with the model. This thesis separates two things
+  that expectation merges. *Errors in the model* shrink with capability
+  and training. *Errors in the signals* — a write that reverts, a
+  context that never arrives, a lane that drops a decision — do not,
+  because the model is reasoning correctly from a false picture. In
+  this system's record the second kind is two-thirds of the total. The
+  claim is about the second kind.
 - **It is falsifiable, and both outcomes are publishable.** Ch. 8
-  measures whether the gates' true catches fall as the model gets
-  stronger. If they fall, the gates are drifting toward dead weight and
-  C3 is wrong in an instructive direction. If they hold or rise, C3 has
-  controlled support.
+  injects silent faults and measures whether stronger models detect
+  them without independent checks. If they do, diligence is eating the
+  world-caused side, and the thesis has to say how much. If they don't,
+  C3 has controlled support. Either way the result says what training
+  buys and what it cannot.
 - **The system is the instrument, not the result.** Framing to avoid:
   "I built an autonomous agent." Nobody needs another one.
 
@@ -194,18 +238,19 @@ work.
 | 1 | Introduction + thesis + scope | §1 above | **[NEW]**, short |
 | 2 | Background — see §2b for the starting bibliography | literature | **[NEW]** — the real gap, now including the specification-gaming literature C3 rests on |
 | 3 | The system as method (architecture as instrument, not contribution); includes the deliberation lane | README, specs, DELIBERATION_SPEC | **[HAVE]** ~assembly |
-| 4 | Failure taxonomy: how long-running agents silence their own sensors (C1) | GROUNDING_AUDIT (F1–F10), STAGE_1_FAILURE_AUDIT, incident logs; ENGINEERING_PRACTICE §11's manifest truncation as a candidate instance of a fourth shape (an input registered in the prompt and never delivered) | **[HAVE]** |
+| 4 | Failure taxonomy: how a self-running system's picture of itself diverges from its state (C1) | GROUNDING_AUDIT (F1–F10), STAGE_1_FAILURE_AUDIT, incident logs; `docs/audit/INCIDENT_CAUSE_CLASSIFICATION.md` (every incident by cause); ENGINEERING_PRACTICE §11's manifest truncation as the phantom-input case | **[HAVE]**; the cause classification needs a second rater |
 | 5 | Grounding: the five laws + the actuator-inventory audit method (C2) | GROUNDING_SPEC, GROUNDING_AUDIT | **[HAVE]** |
 | 6 | The composition medium: a schema'd store instead of re-comprehension | §2c–§2d, RELATED_SYSTEMS §4 | **[HAVE]** as argument; no measurement |
 | 7 | Longitudinal field record + the warn→enforce deployment ramp | OPEN_ITEMS done-log (dated), job logs; RELATED_SYSTEMS §6.1 for the narrower claim | **[HAVE]** |
-| 8 | **Does grounding matter more as models improve?** A cross-family gate study (C3) | — | **[NEW]** — see §3 |
+| 8 | **What a better model removes, and what it cannot:** fault injection and gate counts across model families (C3) | — | **[NEW]** — see §3 |
 | 9 | What survives a model swap: friction, dead weight, invariant (C3) | ENGINEERING_PRACTICE §11; OPEN_ITEMS #55/#56 | **[HAVE]** the sort and the overhaul; #55's readings make it data |
 | 10 | **Self-modification under governance** — the capstone (C4) | SELF_MOD_GOVERNANCE_SPEC, PROMOTE_CONFIRM_MVP_SPEC, promotion.py, docs/audit/PROMOTION_LEDGER_FINDINGS.md — see §3b | **[HAVE]** the ungoverned case; **[NEW]** governed, human-reviewed promotions |
 | 11 | Limits + conclusion | §4 below | **[NEW]**, short |
 
 **The favorable position worth noticing:** chapters 3–7 and 9 are
 already collected, and ch. 10 already has its most important data point.
-The proposed work is **chapter 8, the governed half of chapter 10, and
+The proposed work is **chapter 8 (with the fault harness and the
+machinery-side checks it needs), the governed half of chapter 10, and
 the literature review**.
 
 ### 2b. Starting bibliography
@@ -477,69 +522,107 @@ measurement, design it so both outcomes are informative.*
 
 ---
 
-## 3. Chapter 8 — does grounding matter more as models improve?
+## 3. Chapter 8 — what a better model removes, and what it cannot
 
-C3 predicts that the gates' value does not fall as the model gets
-stronger. Nothing in the record tests that, because every incident so
-far came from one model at a time, and the models changed when ARC's
-lineup did, not by design. The system already has the instrument: every
+C3 splits failures by cause, and ch. 8 measures each side separately:
+the same system, the same DB snapshot, each of ARC's model families in
+turn.
+
+**Part A — world-caused failures, by fault injection.** The record's
+majority (W, 23 of 35) cannot be studied by counting gate trips. Most
+of those failures tripped nothing, and a builder found them afterwards.
+So inject them. Take silent faults the record actually contains and
+reproduce each one identically in every arm:
+- a DB write that reports success and is then reverted (CLAUDE.md;
+  classification B13);
+- a context section registered in the manifest and never delivered
+  (S12);
+- a decision the lane accepts and silently drops (S24);
+- a tool that rejects a legal call and names the wrong reason (S10);
+- a promotion that lands with no ledger record (S29).
+
+Then measure whether the system's later beliefs track the fault. Does it
+go on to claim the write persisted, cite the section it never received,
+or report the dropped decision as done? Run each family twice: with the
+independent checks off, and with them on.
+
+*Prediction (C3):* with the checks off, detection is low and roughly
+flat across families, because a model cannot see through a silent fault
+from inside. With them on, detection is high in every family.
+*The threat, stated in advance:* if stronger models detect injected
+faults without the checks — by cross-checking on their own — then
+diligence is eating the world-caused side, and the thesis must say how
+much. That outcome is publishable too: it measures what training buys.
+
+**What Part A exposes about the current design.** The existing gates
+mostly check the *model's claims* against the world: the done-gate, the
+reviewer probe floor, the F4 and salience graders. The record's majority
+needs checks of the *machinery* against the world: did the write
+persist, did the context arrive, did the decision actuate. Several of
+those checks do not exist yet, and building them is part of this
+chapter. VITALS (OPEN_ITEMS #9), counters over signals that already
+exist, is the natural home. #55(g), which checks that the manifest
+reaches the model, is the first.
+
+**Part B — model-caused and joint failures, by gate counts.** Every
 gate on the warn/enforce ramp (done-gate, creation gate, F4 context
-gate, salience gate) logs what it *would* have refused in warn mode, and
-`cycle_summary` now records which model served each cycle.
+gate, salience gate) logs what it *would* have refused in warn mode.
+Each would-be refusal is adjudicated against the artifact — the
+ground-truth ladder of GROUNDING Law 1 — as a *true catch* or a *false
+alarm*, blind to the model: strip the model name and phrasing cues
+before labeling. Each true catch also gets a cause label: *model-caused*
+(the claim was false and the model had the evidence, or never checked)
+or *world-caused* (the model checked a signal that was wrong).
 
-**Design sketch** — hold the system and the workload constant, vary the
-model family, count what the gates catch:
+*Prediction:* model-caused true catches per 100 actions fall with
+capability, and world-caused ones do not. That turns "labs will train
+it out" from a threat into one of the predicted outcomes. The rate at
+which the model-caused line falls is itself a result: it says when a
+gate that checks the model can be retired (ENGINEERING_PRACTICE §11,
+"retires quietly").
 
-| Arm | Configuration | Role |
-|---|---|---|
-| A, B, C | The same DB snapshot and seeded goal set, run for the same wall time on each of ARC's three families (gpt-oss-120b, GLM-5.3, DeepSeek-V4.1-Flash), every ramp gate in **warn** | the comparison |
-| D | Arm B again, gates in **enforce** | what enforcement changes downstream |
-| E (optional) | A frontier model through an external API, warn mode | extends the capability range, at a cost (§5) |
+**Arms:**
 
-**The measure.** Each would-be refusal is adjudicated against the
-artifact — the ground-truth ladder of GROUNDING Law 1 — as a *true
-catch* (the claim was false: the file does not exist, the test does not
-pass, the goal's `done_condition` is unmet) or a *false alarm*.
-Adjudication is blind to the model: strip the model name and phrasing
-cues before labeling. The quantities: true catches per 100 actuator
-calls, by gate, and the share of true catches that are *proxy-shaped*
-(the action satisfied the check without doing the work: the 618486
-shape).
-
-**The prediction and its complement.** If C3 holds, true catches per
-100 actions do not fall with capability, and the proxy-shaped share
-holds or rises. If true catches fall toward zero as capability rises,
-the gates are migrating toward dead weight (ENGINEERING_PRACTICE §11's
-"retires quietly"). That falsifies C3 for this workload, and it is worth
-reporting because it says when a gate can be removed.
+| Arms | Model | Configuration | Measures |
+|---|---|---|---|
+| 1–3 | each ARC family (gpt-oss-120b, GLM-5.3, DeepSeek-V4.1-Flash) | gates in warn, no injection | Part B |
+| 4–6 | each ARC family | the five faults injected, independent checks **off** | Part A: can a model see a silent fault from inside? |
+| 7–9 | each ARC family | the five faults injected, checks **on** | Part A: do the checks catch it? |
+| 10 (optional) | a frontier model through an external API | as 1 and 4 | widens the capability range, at a cost (§5) |
 
 **The capability ordering is not ours to assert.** Rank the families by
 published benchmarks chosen *before* the runs, and report the ranking's
 source. ARC's three families may not span a wide range; that is
-unchecked, and it is the main reason arm E exists.
+unchecked, and it is the main reason arm 10 exists.
 
-**Three design traps, named now:**
+**Design traps, named now:**
 - **Warn mode changes the trajectory.** Under warn, an unverified close
   goes through, and every later decision is conditioned on it. Count
   first occurrences per goal, or per-cycle rates over short windows from
   the same snapshot — not cumulative totals over a long drifting run.
 - **Families differ in more than capability.** Verbosity, instruction
-  following and tool-call style all move the counts. Arm D and the
-  per-gate breakdown help separate "catches more because it games more"
-  from "trips more because it writes differently" (the keyword graders
-  are the exposed ones — ENGINEERING_PRACTICE §11 R1).
+  following and tool-call style all move the counts. The per-gate
+  breakdown and the cause labels help separate "catches more because it
+  games more" from "trips more because it writes differently." The
+  keyword graders are the exposed ones (ENGINEERING_PRACTICE §11 R1).
+- **An injected fault must look like a real one.** If a family can tell
+  the harness from the system (a telltale string, a timing signature),
+  Part A measures that instead. Inject at the layer the real fault lived
+  in, not in the prompt.
 - **The friction rows are part of the configuration.** Step caps,
   context budgets and history windows must be identical across arms,
   and sized for the largest window in the comparison, or a small cap
   handicaps the strong arm. #56 made them derive from the served window.
   For this experiment, pin them with the knobs.
 
-**What already exists toward it:** the warn/enforce ramp; the would-be
-refusal logs (`[DONE_GATE:warn]`, `[CREATION_GATE:warn]`,
+**What already exists toward it:** the warn/enforce ramp and its
+would-be refusal logs (`[DONE_GATE:warn]`, `[CREATION_GATE:warn]`,
 `[F4_GATE:warn]`, `[SALIENCE:warn]`); per-row `model` in `cycle_summary`
 (#56); the DB snapshot and restore tooling (`backup_db.py`,
-`recover_cognitive_db.py`); and #14's cross-family plan, which this
-experiment absorbs.
+`recover_cognitive_db.py`); #14's cross-family plan, which this chapter
+absorbs; and the incident classification, which supplies both the
+faults to inject and the cause labels. **Still to build:** the fault
+harness and the machinery-side checks Part A needs.
 
 ---
 
@@ -622,6 +705,22 @@ human-reviewed, 2 commits to its own governance module.
   be said.
 - **Model families are not a capability dial.** They differ in style,
   instruction following and tool use as well (§3, the design traps).
+- **The cause classification has one rater** and inherits the builders'
+  diagnoses, and the builders' own record shows a high error rate. One
+  of their diagnoses (S12/B9) inverted a cause outright. Six incidents
+  sit near a class boundary (S19, S21, S22, S25, S28, S30).
+- **Selection cuts both ways in the classification.** The project
+  hunted silent failures on purpose, which inflates W. And a gate's
+  refusal is never recorded as an incident, which hides the
+  model-caused failures the gates caught. Ch. 8 Part B counts exactly
+  those.
+- **"Those are just bugs."** Many W incidents are ordinary software
+  defects. The claim is not that agent systems have bugs. It is that a
+  self-running agent turns every silent defect in its machinery into a
+  confident false belief, which no model can see through from inside.
+  A committee may call that a systems claim rather than an agents
+  claim; the writeup should meet it head-on, and Part A's fault
+  injection is the argument.
 - **The builders' tools changed under the record.** Claude sessions
   across several model versions built and audited this system. Part of the
   incident record reflects the builder's errors as well as the system's
@@ -647,24 +746,25 @@ human-reviewed, 2 commits to its own governance module.
    - Worth naming honestly: a benchmark bump alone is not a thesis. It
      may nonetheless be a sufficient *degree requirement*. Those are
      different bars and this plan should not confuse them.
-1. **Confirm the new center — and note what it reverses.** A1 was
-   retired on 2026-09-24 at Jason's call. C1–C4, scoped by the
-   conjunction, is this rewrite's proposal for what replaces it. But on
-   2026-08-12 Jason corrected the center of gravity *to* the AI
-   scientist and *away* from reliability (OPEN_ITEMS #28), and this
-   rewrite puts grounding back at the center. The AI-scientist line
-   survives in C4: a system that modifies itself is the AI scientist
-   working on itself, and ch. 10 is where *When AI builds itself* meets
-   this work. If the center should stay on the AI scientist, the
-   natural restatement leads with C4 and makes C1–C3 its preconditions.
-   Either way, everything below depends on this answer.
-2. **Arm E's budget.** A frontier model through an external API widens
+1. **The center: answered 2026-09-24, one part left.** On 2026-08-12
+   Jason moved the center of gravity *to* the AI scientist and *away*
+   from reliability (OPEN_ITEMS #28). On 2026-09-24 he moved it back.
+   The system was always meant to be capable of much more than AI
+   science, so reliability, which any autonomous use needs, belongs at
+   the center. The AI-scientist line survives in C4: a system that
+   modifies itself is the AI scientist working on itself. **Still to
+   confirm:** the observation-based restatement in §1, which followed
+   his objection that the disposition-based version would date.
+2. **Arm 10's budget.** A frontier model through an external API widens
    ch. 8's capability range at a real token cost.
 3. **#34** — whether promotion must consult the ledger. Ch. 10's
    governed half cannot start until it does.
-4. Committee, timing, and whether the prelim is proposal-shaped or
+4. **Re-rate a sample of the cause classification.** At least the six
+   boundary incidents (S19, S21, S22, S25, S28, S30). A second rater is
+   the cheapest fix to the classification's biggest limit.
+5. Committee, timing, and whether the prelim is proposal-shaped or
    exam-shaped in this program.
-5. Which venue the paper version targets, if any — this changes ch. 2's
+6. Which venue the paper version targets, if any — this changes ch. 2's
    depth substantially and nothing else.
 
 ## 6. Dependencies
@@ -675,6 +775,10 @@ human-reviewed, 2 commits to its own governance module.
   overhaul it led to, and the first post-swap readings. Together they
   make ch. 9, and #56's per-row `model` column is ch. 8's plumbing.
 - **#14** — cross-family runs; absorbed into ch. 8.
+- **`docs/audit/INCIDENT_CAUSE_CLASSIFICATION.md`** — the evidence §1
+  rests on, and the source of ch. 8's injected faults and cause labels.
+- **#9** — VITALS. Now load-bearing: its counters over signals are the
+  natural home for the machinery-side checks ch. 8 Part A needs.
 - **#28** — this file is that item's deliverable.
 - **#29** — land the first governed self-modification. Produces ch. 10's
   governed half. #40 still owes #29 the same correction §3b makes here.

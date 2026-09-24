@@ -599,9 +599,14 @@ proposal in PRELIM_SKELETON §3. Whether A1 is restated is Jason's call
 
 **Decided the same day:** A1 retired rather than restated as lift
 (PRELIM_SKELETON §1a has the reasons). The skeleton is rewritten around
-the grounding claims (C1–C4). Its ch. 8 tests this section's own
-prediction: whether the gates' true catches hold as the model family
-gets stronger.
+the grounding claims (C1–C4). Then Jason turned this section's test on
+the new thesis: a claim that agents fool themselves is a disposition,
+and dispositions get trained out. `docs/audit/INCIDENT_CAUSE_CLASSIFICATION.md`
+sorted the record by cause. 23 of 35 system incidents would have
+happened with a better model in every seat, and 2 were the model alone.
+So the thesis now rests on signals failing silently, the invariant
+part, and treats the model-caused part as what retires. It is this
+section's three-class sort applied to failures instead of mechanisms.
 
 ### The practice
 
