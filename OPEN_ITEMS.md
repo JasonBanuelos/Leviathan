@@ -113,8 +113,9 @@ before treating any number as a change, because this was not verified
 from the sandbox. F2 has no counter; adding one (messages elided per
 cycle, into `cycle_summary`) is the one code change this item may need.
 F5 needs no reading: size it from the served window before #16 is
-diagnosed. Resize a friction row only on these numbers (§10).
-*(#27 → §11.)*
+diagnosed. These readings confirm or correct whatever the friction rows
+were set to: per §11 (corrected), published data sets the prior and
+this item checks it on ARC. *(#27 → §11.)*
 
 ### 41 · Memory supersession has no reversal verb
 `create_memory_entry` flips the superseded entry to `status='superseded'`;

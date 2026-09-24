@@ -445,14 +445,34 @@ Three refinements the sort needed:
 ### The table
 
 Ranked within each class by how much a good cycle loses to it. "Swap
-check" is the reading that decides whether to act. Per §10, a friction
-row is resized on a measurement, never on the argument that the new
-model is smarter — that argument is the proxy, the step-limit death rate
-is the thing.
+check" is the reading that confirms a change after the next boot.
 
-**Friction — resize or remove, on a measurement.** Dead weight is cheap
-to carry; friction is paid by the good cycles too, so these rows are the
-ones that need action after a swap.
+**Corrected 2026-09-24 (Jason).** This paragraph first said a friction
+row is resized only on this project's own measurement. That was
+stricter than §10, which ships an accommodation *behind* a number (a
+knob, with the assumption as its default) when measuring first would
+block. The labs and independent evaluators publish data continuously:
+model cards, long-context evals, agentic step-count and time-horizon
+results. It rarely measures exactly what this system does, but it is
+evidence the project did not author, and it is a legitimate prior for
+a new number. So:
+
+- **Set the new number from the best published evidence**, and name
+  the source at the site (§5).
+- **Ship it behind a knob**, with the old value one env var away.
+- **Confirm it with the swap check** after the next boot, and correct
+  the number if the reading disagrees.
+
+What stays ruled out is a change with no evidence behind it ("the new
+model is smarter") and a change with no way back. Two cautions when
+reading vendor numbers. An advertised context window is not the context
+a model uses well, so prefer an independent long-context eval to the
+model card. And no lab publishes ARC's serving latency or concurrency,
+which is what F2's original rationale was about.
+
+**Friction — resize or remove, on the best evidence available.** Dead
+weight is cheap to carry; friction is paid by the good cycles too, so
+these rows are the ones that need action after a swap.
 
 | # | Mechanism | Site | Why it binds a good model | Swap check |
 |---|---|---|---|---|
