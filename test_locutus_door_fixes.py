@@ -377,11 +377,17 @@ def test_availability_until():
         default_until = db.get_dnd_until()
         db.clear_availability()
 
-        r = json.loads(tool("unavailable", "friday"))
-        check("'offline until Friday' is honoured", r["ok"] is True)
-        friday_until = db.get_dnd_until()
+        # A weekday at least two local days out. A fixed "friday" failed
+        # every Thursday: there, Friday 9am IS the next-9am default. UTC+3
+        # days is 2-4 days ahead in any zone, so the check below always has
+        # a real gap to find.
+        far_day = (datetime.now(timezone.utc)
+                   + timedelta(days=3)).strftime("%A").lower()
+        r = json.loads(tool("unavailable", far_day))
+        check(f"'offline until {far_day}' is honoured", r["ok"] is True)
+        weekday_until = db.get_dnd_until()
         check("...and lands well beyond the next morning",
-              friday_until > default_until)
+              weekday_until > default_until)
         db.clear_availability()
 
         r = json.loads(tool("unavailable", "3d"))
