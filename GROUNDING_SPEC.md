@@ -10,6 +10,12 @@ order. **Part 1 — the done-gate — is the acute phantom-completion fix and la
 first, directly (not self-modded): a system that cannot yet observe itself
 honestly cannot be trusted to build its own honesty.*
 
+**Scale posture** (ENGINEERING_PRACTICE §11, 2026-09-24): invariant. The
+five laws get more necessary as models improve, because 618486 was
+specification gaming and a stronger model games better. What can retire is a
+gate's grader, never its law: sort each gate by what it keys on, world state
+or a proxy for the model.
+
 ## 1. The gap this closes
 
 The triggering evidence is run 618486, read end to end. The throughline:

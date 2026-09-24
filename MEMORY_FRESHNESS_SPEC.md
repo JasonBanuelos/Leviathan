@@ -6,6 +6,10 @@ finishes the timing work one layer over, on the memory surface. Develop on
 branch `claude/leviathan-essentials-brainstorm-09ab9`. Ship the numbered parts
 in §5 order across separate sessions — each part is independently landable.*
 
+**Scale posture** (ENGINEERING_PRACTICE §11, 2026-09-24): invariant. How old
+a memory is is information the model cannot author, and a stronger model
+trusting a stale fact is still wrong.
+
 ## 1. Why this exists
 
 `MESSAGE_TIMING_SPEC` Part 2 restored timestamps on *messages*. It left the

@@ -6,6 +6,10 @@ Develop on branch `claude/leviathan-message-timing-CGIMA`. Ship the numbered
 parts in §5 order across separate sessions — each part is independently
 landable.*
 
+**Scale posture** (ENGINEERING_PRACTICE §11, 2026-09-24): invariant. No
+model knows the time unless it is told. The "60-90 min" cycle figure in §1
+is a K2.6-era premise whose per-call basis §10 falsified (§11 F6).
+
 ## 1. Why this exists
 
 The data model tracks time well (every table stamps `created_at` /

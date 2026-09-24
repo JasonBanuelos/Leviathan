@@ -378,3 +378,173 @@ it later is a config change and not an archaeology project.
 The premise is the input this project cannot check from the inside. Code
 can be read; the outside world has to be measured. §9 is the audit for what
 the machine forgets to ask; this is the audit for what we both assume.
+
+## 11. Scale posture: what a better model retires, and what it turns against (added 2026-09-24)
+
+OPEN_ITEMS #27, Jason, 2026-08-12, after the Dario/Demis timeline
+interviews: **which parts of this project survive if the constraints it
+was designed around dissolve?** Here that is not hypothetical. The base
+model has changed under the code three times — K2.5 → K2.6 → Kimi-K3 →
+GLM-5.3 (#53) — and the code still carries accommodations sized to the
+first two (`agents.py:1350`, `run_cognitive.py:92`).
+
+#27 proposed two buckets, scale-fragile and scale-invariant. Sorting the
+code into them turned up a split inside "fragile" that matters more than
+the line between the two:
+
+1. **Retires quietly.** The compensation fires only on a mistake, so it
+   goes silent once the model stops making the mistake: a nudge on a
+   malformed finish, a JSON repair, a keyword grader that a good message
+   never trips. Leaving it in costs almost nothing.
+2. **Turns against a better model (friction).** The compensation binds
+   on a schedule or a size, whatever the model is doing: it truncates,
+   caps, forces a phase change, or sizes work to the old model's limits.
+   The better the model, the more it gives up. A prompt-level constraint
+   gets *more* binding as models improve, not less, because a model that
+   follows instructions well obeys a stale budget faithfully.
+3. **Invariant.** Needed as much or more by a better model: grounding,
+   governance, Jason's contract, and information the model cannot author
+   for itself.
+
+### The test that sorts them
+
+Ask what the mechanism keys on.
+
+- **World state the agent cannot author** — a file exists, a probe ran,
+  a test passed, the failed set changed, the clock moved. Invariant. This
+  is GROUNDING Law 1 applied to the mechanism itself.
+- **A proxy for the model's competence** — a step count, a message
+  count, a character count, a keyword count. Fragile. One more question
+  decides which kind: *does it bind a cycle that is going well?* A proxy
+  that fires only on bad output retires quietly. A proxy that fires on a
+  schedule (the step-28 phase nudge, the 10-message window, the 80K
+  flush) binds the good cycle and the bad one alike. That is friction.
+
+Three refinements the sort needed:
+
+- **A contract can be invariant while its grader is not.** The altitude
+  gate (`locutus.py:117`) and the F4 gate (`agents.py:1708`) enforce
+  invariant contracts — housekeeping never reaches Jason; a worker is
+  handed the decisions, not just the task — through keyword graders.
+  Both already annotate their Goodhart risk. Sort the halves separately:
+  keep the contract, expect the grader to retire.
+- **Some things look fragile and are not.** The dampers
+  (`run_cognitive.py:79-120`) key on an *unchanged* failed set, flag set,
+  or leaf set, which is world state, and they bound what the scheduler
+  dispatches rather than what the model decides. The senses supply facts
+  no model knows unless told. Memory outlasts any context window over
+  months, and the store is the identity #18 protects. What is fragile in
+  these is the *number* (a cooldown, a char cap, a top-k), not the
+  function.
+- **Substrate-bound is a different axis.** The rate-limiter pools,
+  per-model concurrency, `MAX_NONSTREAMING_TOKENS`, and
+  `DELIBERATION_PACE_S` bend to ARC's terms, not to model capability.
+  They move when the lease changes (#18), not when the model improves,
+  and are left out of the table.
+
+### The table
+
+Ranked within each class by how much a good cycle loses to it. "Swap
+check" is the reading that decides whether to act. Per §10, a friction
+row is resized on a measurement, never on the argument that the new
+model is smarter — that argument is the proxy, the step-limit death rate
+is the thing.
+
+**Friction — resize or remove, on a measurement.** Dead weight is cheap
+to carry; friction is paid by the good cycles too, so these rows are the
+ones that need action after a swap.
+
+| # | Mechanism | Site | Why it binds a good model | Swap check |
+|---|---|---|---|---|
+| F1 | Worker 30-step hard cap, and the brainstormer's "budget test" that decomposes to ~8 substantive actions per task | `prompts/worker.yaml:20`, `prompts/brainstormer.yaml:650-661` | Sizes the whole task tree to the weakest seat. Finer trees mean more brainstormer cycles and more hand-offs, and the hand-off is where context is lost — the loss the F4 gate exists to police. | Rate of `tasks.result_summary LIKE '(Worker hit step limit%'`. Falling toward zero: raise the cap and loosen the budget test together. |
+| F2 | Brainstormer history window: last 10 messages kept, each user message cut at 8,000 chars | `agents.py:1350-1403` | Each step adds a reply and an observation, so ten messages is about the last five steps. The decision phase (steps 36-40) cannot see the exploration it is deciding on except through what it wrote down. The site's own comment gives the reason: K2.5/K2.6 latency. GLM-5.3 serves 128k context, DeepSeek-V4.1-Flash 1M. | Unmeasured: nothing counts elided messages. Add that counter to `cycle_summary` before resizing. |
+| F3 | Fixed four-phase rhythm: "END OF PHASE" injected at steps 5, 28 and 35; decide forced at 39-40 | `agents.py:1508-1546`, `prompts/brainstormer.yaml:21-31` | Tells every cycle that reaches step 28 to stop exploring, whether or not the exploration is done, and cuts off any problem that needs more than 40 steps. #24.2(b) found most thin contexts came from step-40 forced decisions. | Share of non-structural `cycle_summary` rows with `steps_used = 40`; `grep 'Brainstormer hit step limit'`. |
+| F4 | Structural 80K soft cap: wind-down nudge at 65%, force-flush at 100% | `agents.py:1486-1600`, `prompts/brainstormer.yaml:1190-1200` | One number for every window: 80K is 62% of GLM-5.3's and 8% of DeepSeek-V4.1-Flash's. | Share of structural rows with `max_pct_80k >= 100`; `grep 'Structural cycle force-flush'`. |
+| F5 | Context budget shown as 8,000 tokens, with `forget` / `summarize_and_replace` and a pin cap of 8 entries | `context.py:45,233`; `run_cognitive.py:774` passes no budget; `db.pin_memory` | Display only: every consumer of `get_remaining_tokens` reports it and none trims on it. But the model sees "Budget remaining" against 8K and is taught to "drop a context section to free tokens" (`prompts/brainstormer.yaml:807-834`), so a faithful model spends steps discarding context it had room for. #16's negative budgets are this number. | None needed to act: size it from the served model's window, or stop displaying it, before #16 is diagnosed. |
+| F6 | Walltime buffer: no brainstormer cycle starts with <105 min left | `run_cognitive.py:92-96`, `:1724` | Sized to "K2.6 brainstormer cycles can run 60-90 min", a premise whose per-call basis §10 already falsified. No brainstorming in the last ~3.6% of the default 48h walltime. | p99 of `cycle_summary.wall_seconds`; buffer = that plus margin. |
+
+**Retires quietly — keep, count firings after each swap, delete at
+zero.**
+
+| # | Mechanism | Site | Note |
+|---|---|---|---|
+| R1 | Keyword graders: F4 context elements (≥2 of 5), altitude markers (≥2) | `agents.py:260-323`, `locutus.py:117-160` | Only the grader retires; the contract is invariant. F4's forced-path refusal ("no task beats a thin task") rests on 631401's step-limit deaths, so it moves with F1. A refusal rate that persists means read samples, not delete. |
+| R2 | "DO NOT send it. You already said it." | `prompts/brainstormer.yaml:73-79` | In enforce mode the Locutus dedup gate covers the same failure at the actuator: a send with Jaccard ≥ 0.6 to a recent one collapses into the living draft (`locutus.py:690-715`). Outside the gate's exemptions (replies, an active conversation), the prompt copy is the say-so half of a rule that has a gate. |
+| R3 | Stuck-iteration ladder: ≥4 → `switch_project`, or deep research then `needs_human` | `prompts/brainstormer.yaml:524-543` | Prescribes a response only once stuck, so it binds only when things are already going badly. |
+| R4 | Reviewer incomplete-finish nudge; tolerant JSON parsing | `agents.py:1266-1276`; `locutus.py:1301` | Fire only on malformed output. |
+| R5 | Deliberation delta discipline: 3 `no_delta` entries → pivot-or-converge warning | `run_cognitive.py:3310` | Advisory. The journal it rides on is invariant. |
+| R6 | Classifier fast path | `run_cognitive.py:152` | Already demoted to the fallback behind Locutus inbound (LOCUTUS_SPEC, Phase 2). |
+| R7 | The Locutus / brainstormer seat split | LOCUTUS_SPEC §1 | Context economics only — "on a ≥1M-token model you would collapse them". Retires by merge, and was built for it (no private state). The door, the altitude contract, and the living draft inside it are invariant and survive the merge. |
+
+**Mixed — the function is invariant, the number was sized to a model.**
+
+| Mechanism | Site | Keep | Resize |
+|---|---|---|---|
+| Re-strategize, structural-flag and stale-leaf dampers | `run_cognitive.py:79-120` | Keyed on an unchanged set: re-litigating nothing new is waste for any model | The 2h / 1h / 6h windows |
+| Scratchpad cap | `run_cognitive.py:1830`, `db.py:3864` | A forced synthesis the next cycle can resume from (DELIBERATION_SPEC §1) | 8,000 chars — and under F2 it is also the only carry-over *within* a cycle |
+| Memory retrieval | `context._auto_retrieve_memories` | The goal-tagged, lineage-first store | `limit=10` and the section sizes |
+
+**Invariant — these carry the project.**
+
+- **Grounding at the actuator.** The done-gate (`db.update_goal_status`),
+  the reviewer probe floor (`agents.py:1280`), drift sensors an actuator
+  cannot silence, stuck/idle actuation. 618486 closed goals to clear its
+  own drift flags. That is specification gaming, and a more capable
+  model games better.
+- **Self-modification governance.** The write guard, staging,
+  promote-and-confirm, the ledger, `confirm_on_boot`. #29's claim stands:
+  a system that can edit itself edits away its sensors unless it cannot.
+- **Information the model cannot author.** The senses (MESSAGE_TIMING,
+  COST_SENSE, MEMORY_FRESHNESS, OUTCOME_SENSE, FAILURE_MEMORY), VITALS'
+  counters, provenance and origin headers, and `git_ingest`, which
+  carries decisions made in sessions, outside any cycle.
+- **Identity in the data.** The goal DAG with falsifiable
+  `done_condition`s, kind transitions, append-only journals, and the
+  model-family table (`agents.py:113`) that makes the model a lease.
+- **Jason's contract.** The send door and quiet hours, the altitude
+  contract, one living draft. LOCUTUS_SPEC §1: "The interface is a stable
+  contract; capability grows underneath it."
+
+### The open queue, sorted
+
+| Posture | Items |
+|---|---|
+| Invariant | 1, 2, 8, 9, 10, 11, 15, 18, 19, 22, 23, 25, 26, 29, 34, 35, 36, 37, 38, 39, 40, 41, 52 |
+| Mixed | 4 (the store is invariant; (c)'s edge judgment improves with the model), 24 (the findability standard is invariant; 24.2's grader is R1) |
+| Friction | 16 — changes shape once F5 is sized to the window |
+| Exposed | 28 — thesis A1, below. #8 and #22 are A1's instruments, so how their results are read is exposed with it. |
+| Instrument | 14 — cross-family runs are how the swap checks and the lift measurement get run |
+| Substrate (#18's axis) | 54 |
+| Not a model question | 12, 18a, 44, 47, 48 |
+
+### What this does to the thesis (#28)
+
+A1 (`writeup/PRELIM_SKELETON.md` §1) claims a weaker model, given time
+and structure, *approaches* a stronger model's single-pass quality. As
+stated, that is a gap-closing claim, and at the level of the thesis a
+gap-closing claim retires quietly: each release shrinks the gap it
+measures, and the result dates. The invariant form of the same claim is
+**lift** — structure, time and grounding add decision quality *on top
+of* whichever model is best, and the lift holds or grows across
+generations. Chapter 8's arms A-D cannot tell those two apart. One more
+arm can: the strong model *with* the machinery. It is recorded as a
+proposal in PRELIM_SKELETON §3. Whether A1 is restated is Jason's call
+(§5 item 1 there); this section only names the exposure.
+
+### The practice
+
+1. **A compensation ships labeled.** Where a mechanism exists because of
+   the current model, say so at the site: the number, the model it was
+   sized against, and the reading that would retire it. That is §5 and
+   §10 together. The precedents are partial: LOCUTUS_SPEC's re-mergeable
+   note has all three parts; the pruning comment at `agents.py:1350`
+   names K2.5/K2.6 but no retirement condition; the `max_steps` history
+   at `prompts/brainstormer.yaml:21` records the cost of not having one.
+2. **Every model swap runs the swap checks.** Without them, the old
+   model's constraints go on governing the new one, as the K2.6-era
+   numbers went on governing Kimi-K3. The next one is due now: #53 made GLM-5.3 the
+   default and has not deployed (#55).
+3. **When a gate enforces a rule, retire the prompt's copy.** The
+   brainstormer prompt (1,295 lines) is where compensations are cheapest
+   to add and read most literally. A rule enforced at the actuator does
+   not also need to be asked for; R2 is the example.

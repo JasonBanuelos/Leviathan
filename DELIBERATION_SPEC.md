@@ -2,6 +2,12 @@
 
 *Drafted 2026-07-03 (Fable 5 session). Companion to briefing §53.*
 
+**Scale posture** (ENGINEERING_PRACTICE §11, 2026-09-24): the journal, the
+phases and the conclude obligation are invariant; the no_delta warning
+retires quietly (§11 R5). This machinery is thesis A1's instrument, so
+whether its benefit is a gap that closes or a lift that holds is open (§11,
+"What this does to the thesis").
+
 ## 1. The gap this closes
 
 The system is built for focused-mode cognition: a ~40-step cycle, with

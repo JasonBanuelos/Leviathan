@@ -93,6 +93,29 @@ Kill switch: `LEVIATHAN_WORKER_NOTES=off`. Deferred until (a)–(d) have
 data: the reviewer seeing a task's own notes, and consolidation reading
 notes as chronicle input. *(#51.)*
 
+### 55 · Swap checks on the first GLM-5.3 soak
+ENGINEERING_PRACTICE §11 sorted the code by scale posture. Its six
+friction rows (F1-F6) were sized to K2.5/K2.6, and #53 made GLM-5.3 the
+default, so the next boot is the first model swap with the checks
+written down. Read after about a day of GLM-5.3 cycles (`python3`, not
+`sqlite3`):
+(a) **F1** — worker step-limit deaths: tasks whose `result_summary`
+starts `(Worker hit step limit`, as a share of worker-run tasks;
+(b) **F3** — share of non-structural `cycle_summary` rows with
+`steps_used = 40`;
+(c) **F4** — share of `cycle_type='structural'` rows with
+`max_pct_80k >= 100`;
+(d) **F6** — p99 of `cycle_summary.wall_seconds`;
+(e) **R1** — counts of `[F4_GATE` and `[SALIENCE] refused housekeeping`
+in the log.
+Baseline: pre-swap rows in the live DB, if they exist. Check that
+before treating any number as a change, because this was not verified
+from the sandbox. F2 has no counter; adding one (messages elided per
+cycle, into `cycle_summary`) is the one code change this item may need.
+F5 needs no reading: size it from the served window before #16 is
+diagnosed. Resize a friction row only on these numbers (§10).
+*(#27 → §11.)*
+
 ### 41 · Memory supersession has no reversal verb
 `create_memory_entry` flips the superseded entry to `status='superseded'`;
 nothing anywhere restores one, and no comment says the one-way-ness is
@@ -196,8 +219,8 @@ claim, not the world).
    *verifier's enforcement* across a family of gates on one switch.
    Cite their passage first, then claim the smaller thing. Full quote
    and the argument: `writeup/RELATED_SYSTEMS.md` §6.1.
-5. What generalizes vs. what was K2.6 plumbing. → **#27** produces this
-   section as a byproduct.
+5. What generalizes vs. what was K2.6 plumbing. → **#27** produced
+   this: ENGINEERING_PRACTICE §11 (2026-09-24).
 6. Limits, stated plainly: n=1, single operator, no control condition,
    observational metrics. Claim a field taxonomy and a method, NOT
    effect sizes.
@@ -730,42 +753,6 @@ relation silent overwrite, 'requires' has no consumer). Also: the
 add_goal_edge cycle hole this review went looking for is already closed.
 Awaiting Jason's read; shipping order proposed in the doc §6.
 
-### 27 · Sort the work: scale-fragile vs scale-invariant
-Jason, 2026-08-12, after the Dario/Demis timeline interviews (scaling as
-the primary lever; "country of geniuses in a datacenter" inside 2-10
-years) and Project Glasswing/Mythos: **which parts of this project
-survive if the constraints it was designed around dissolve?** Not
-rhetorical — it decides what to keep building.
-
-Method: tag every OPEN_ITEMS entry and every spec as one of
-- **scale-fragile** — exists to compensate for K2.6's context/capability
-  limits. Known members: the Locutus/brainstormer split (LOCUTUS_SPEC
-  says so explicitly — "on a ≥1M-token model you would collapse them"),
-  step budgets + prompt-size instrumentation, the classifier fast-path,
-  most churn dampers, arguably the context-builder's section economics.
-- **scale-invariant** — grounding, governance, and the relationship
-  contract. The done-gate, GROUNDING's five laws, the reviewer probe
-  floor, drift sensors, the salience/altitude gate, provenance. These
-  don't get *less* necessary as the model gets smarter: 618486 (a system
-  closing goals to silence its own drift flags) is specification gaming,
-  and capability sharpens that pressure rather than relieving it — the
-  same family as the labs' published agentic-misalignment work.
-
-Deliverable: a ranked table as a new **ENGINEERING_PRACTICE section**
-(not a new doc — the 08-12 split exists to stop doc proliferation), plus
-a one-line "scale posture" note at the top of each spec where the answer
-is non-obvious. That per-spec note is the §5 canon-comment practice
-applied to design docs: a future reader (or a future model) shouldn't
-have to re-derive whether a constraint is fundamental or a workaround.
-
-Two payoffs beyond triage: it is the spine of the writeup/case-study
-track (§57 career frame — "what's universal vs what was K2.6 plumbing"
-is exactly the question a reviewer asks), and it feeds #18, since a
-project whose load-bearing half is scale-invariant is also the one that
-survives losing access to any particular model or substrate. Precedent
-already on record: the "design Locutus to be re-mergeable" note is
-instance one of doing this deliberately.
-
 ### 9 · VITALS Parts 1-3 then OUTCOME_SENSE Parts 1-3
 A session each, against live data. OUTCOME_SENSE is now also the
 interlock that grounds direction goals (GROUNDING §5). *(§53 items 4-5.)*
@@ -821,6 +808,9 @@ swap. Hold until the churn fixes have soaked. *(§55.)*
 GLM-5.3 is now the *default* family (#53), so GLM is the home family,
 not the cross-family pressure. The cross-family candidates are now
 DeepSeek-V4.1-Flash and gpt-oss-120b.
+**2026-09-24 (#27):** cross-family runs are also the instrument for
+ENGINEERING_PRACTICE §11: the swap checks (#55), and the lift
+measurement that tells a gap-closing A1 from a lasting one.
 
 ### 54 · Confirm ARC's blank-row concurrency
 ARC's docs table gives a concurrency number only on each family's first
@@ -841,6 +831,12 @@ of concluded journals (the memory-integration seam). *(DELIBERATION_SPEC
 ### 16 · Over-budget cycle starts
 (−722/−2318 tok observed 617798) — needs context-builder diagnosis
 against live manifests before changing budget math. *(§55 item 5.)*
+**2026-09-24 (#27):** the 8,000-token budget is display-only. Every
+consumer of `get_remaining_tokens` reports it and none trims on it. So
+"over budget" costs nothing mechanically; the cost is a model taught to
+`forget` context it had room for (ENGINEERING_PRACTICE §11 F5). Size the
+budget from the served model's window first, then see whether anything
+is left to diagnose.
 
 ### 18a · Rotate the Matrix bot password
 It sat hardcoded in watchdog.sh from creation until 2026-07-13 and
@@ -862,6 +858,33 @@ independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
 ## Done / killed log
 
+- 2026-09-24 — DONE: **#27 Scale posture: what a better model
+  retires, and what it turns against.** ENGINEERING_PRACTICE §11 holds
+  the ranked table, the open queue sorted by posture, and the practice.
+  A one-line posture note now opens nine specs; KIND_RECLASSIFICATION,
+  PROMOTE_CONFIRM_MVP and SELF_MOD_GOVERNANCE are plainly invariant and
+  got none.
+  Decided: three classes, not the two #27 proposed. "Fragile" splits
+  into *retires quietly* (fires only on a mistake, cheap to carry) and
+  *friction* (binds on a schedule or size whatever the model does, and
+  binds harder as instruction-following improves). The sorting test is
+  what a mechanism keys on: world state the agent can't author, or a
+  proxy for the model's competence. Two of #27's priors moved. The
+  dampers key on an unchanged set, which is world state, so only their
+  windows are fragile. The altitude gate is an invariant contract whose
+  keyword grader retires.
+  Found: six friction rows. The largest is the worker's 30-step cap plus
+  the brainstormer's matching "budget test". Together they size the
+  whole task tree to the weakest seat. Others: the last-10-message
+  window, the fixed step-28 phase rhythm, the 80K structural cap, and
+  the displayed 8K context budget, which is display-only. That last one
+  reframes #16. Also a 105-min walltime buffer sized to K2.6.
+  Also: thesis A1 is gap-closing as stated, so each release erodes it.
+  §11 names the invariant form, lift, and PRELIM_SKELETON §3 proposes
+  the arm that tests it (arm E). Restating A1 is Jason's call.
+  Verified: every site cited in §11 was read at its line on this branch.
+  Two readings were not taken: the live-DB baseline, and whether any
+  friction row binds on GLM-5.3. Opened #55 to take them.
 - 2026-09-23 — DONE: **#53 ARC lineup + per-model concurrency.** ARC's
   docs page (Jason's PDF, 2026-09-23) retires Kimi-K3, which was this
   project's default family, along with GLM-5.2 and DeepSeek-V4-Flash. It

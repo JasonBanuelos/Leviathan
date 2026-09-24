@@ -7,6 +7,11 @@ to API budget instead of the clock. Develop on branch
 `claude/leviathan-essentials-brainstorm-09ab9`. Ship the numbered parts in §5
 order across separate sessions — each part is independently landable.*
 
+**Scale posture** (ENGINEERING_PRACTICE §11, 2026-09-24): invariant while
+inference is metered: a model cannot plan against a budget it is not shown.
+The numbers (hourly limit, 67:1 asymmetry) are ARC's and move with the lease
+(#18), not with the model.
+
 ## 1. Why this exists
 
 The rate ceiling and the 67:1 input/output token asymmetry are the factual

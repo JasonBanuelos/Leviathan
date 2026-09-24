@@ -159,7 +159,7 @@ work.
 | 6 | Deliberation as constructed taste | DELIBERATION_SPEC, #8 as first live result | **[HAVE]** partial — needs framing against ch. 2 |
 | 7 | Longitudinal field record + the warn→enforce deployment methodology | OPEN_ITEMS done-log (dated), job logs | **[HAVE]** |
 | 8 | **The controlled comparison** | — | **[NEW]** — see §3 |
-| 9 | What generalizes vs. what was K2.6 plumbing | OPEN_ITEMS #27 | **[HAVE]** once #27 runs |
+| 9 | What generalizes vs. what was K2.6 plumbing | ENGINEERING_PRACTICE §11 (#27, done 2026-09-24) | **[HAVE]** — the table and the three-class sort; needs #55's post-swap numbers to be empirical |
 | 10 | **Self-modification under governance** (the capstone) | SELF_MOD_GOVERNANCE_SPEC, PROMOTE_CONFIRM_MVP_SPEC, promotion.py — see §3b | **[NEW]** — needs a semester of live data |
 | 11 | Limits + conclusion | §4 below | **[NEW]**, short |
 
@@ -430,6 +430,21 @@ question any committee will ask is "is it persistence, or is it just
 more compute?" Without a token-matched sampling control, the result is
 uninterpretable. Design the budget accounting before running anything.
 
+**Proposed arm E, from #27 (2026-09-24) — Jason's call, not adopted.**
+*Strong model + the same machinery as C.* As written, A1 is a
+gap-closing claim: C approaches D. Each release narrows the gap it
+measures, so the result dates (ENGINEERING_PRACTICE §11, "What this does
+to the thesis"). E separates the two readings of a positive C-vs-A
+result:
+- **E ≈ D** — the machinery *substitutes* for capability. The claim is
+  real but it retires as models improve.
+- **E > D** — the machinery *adds* to capability (lift). The claim
+  holds across generations, which is the version worth a thesis.
+
+Cost: the machinery's token bill at the strong model's prices. ARC's
+three families are a cheap weak/strong pair if their spread turns out
+wide enough to measure; that is unchecked. Bears on §5 item 1.
+
 **Open methodological question — the measurement, which is genuinely
 unsolved here and belongs in front of the committee:**
 - Existing agentic benchmarks (Frontier-Bench, GDPval-AA) score *task
@@ -529,7 +544,8 @@ behind the enforce deploy like everything else.
 
 - **#12** — archive the 618486 log. It is figure-1 material for ch. 4
   and currently exists only where it was uploaded from. Blocking.
-- **#27** — the scale-fragile / scale-invariant sort produces ch. 9.
+- **#27** — done 2026-09-24 (ENGINEERING_PRACTICE §11); produces ch. 9.
+  **#55** (the first post-swap readings) turns it from a sort into data.
 - **#28** — this file is that item's deliverable.
 - **#29** — land the first governed self-modification. Produces ch. 10,
   and is the semester's north star. Blocked behind the enforce deploy.

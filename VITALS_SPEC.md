@@ -4,6 +4,10 @@
 "silent-degradation detection is the month-scale risk" verdict. Read-only
 observability: v1 changes no behavior anywhere.*
 
+**Scale posture** (ENGINEERING_PRACTICE §11, 2026-09-24): invariant. A dead
+path returns empty lists and fallbacks that any model routes around without
+noticing; counters catch what capability does not.
+
 ## 1. The gap this closes
 
 The flagship incident: jobs 537173/539740 ran goal-lineage retrieval at

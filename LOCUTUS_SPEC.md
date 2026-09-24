@@ -6,6 +6,12 @@ whole system speaks to Jason. This spec is implementation-ready: build the §5
 parts in order. Phase 1 alone fixes the relaunch-blocking symptom. Develop on
 branch `claude/leviathan-essentials-brainstorm-09ab9`.*
 
+**Scale posture** (ENGINEERING_PRACTICE §11, 2026-09-24): the seat split is
+context economics and retires by merge (§11 R7). The door, the altitude
+contract, dedup and the living draft are Jason's contract and invariant;
+they survive the merge. The altitude grader's keywords can retire (R1), the
+contract cannot.
+
 ## 1. Why this exists
 
 The triggering symptom: the system sent Jason a burst of messages late at night —

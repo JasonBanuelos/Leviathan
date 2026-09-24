@@ -6,6 +6,10 @@ Code session can implement piece by piece without re-deriving it. Develop on
 branch `claude/leviathan-essentials-brainstorm-09ab9`. Ship the numbered parts
 in §5 order across separate sessions — each part is independently landable.*
 
+**Scale posture** (ENGINEERING_PRACTICE §11, 2026-09-24): invariant. What
+failed is information, not capability; a stronger model should add traps
+more slowly, not need them less.
+
 ## 1. Why this exists
 
 Time-blindness (see `MESSAGE_TIMING_SPEC.md`) was a *plumbing* gap: the data

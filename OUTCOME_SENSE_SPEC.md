@@ -5,6 +5,9 @@
 freshness (MEMORY_FRESHNESS), failure (FAILURE_MEMORY). This is the sense
 none of them cover: whether delivered work actually helped Jason.*
 
+**Scale posture** (ENGINEERING_PRACTICE §11, 2026-09-24): invariant. Jason's
+reactions are the one ground truth for r that no model can author.
+
 ## 1. The gap this closes
 
 The governance design (SELF_MOD_GOVERNANCE_SPEC) is explicit: the terminal
