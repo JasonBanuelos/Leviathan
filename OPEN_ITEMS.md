@@ -853,6 +853,26 @@ whatever registers a swept `.staged/` file (#34) record the task that
 wrote it. Held with #34 — the fix shape depends on which option that one
 takes. *(docs/audit/PROMOTION_LEDGER_FINDINGS.md #39.)*
 
+### 60 · Agents can't reach what a person can reach on the web
+Observed 2026-09-22 in a Claude Code web session. An exact-phrase quote
+that Google puts first (a Twilight Imperium fandom page) did not appear
+in six searches through the session's search tool. WebFetch on the page
+returned `EGRESS_BLOCKED`, because the environment's network policy does
+not allow fandom.com. Reading the page from an uploaded PDF also failed at
+first: there was no `pdftotext` or `pdftoppm`, and `pypdf` crashed while
+importing the system's broken `cryptography` build. Setting
+`sys.modules['cryptography'] = None` before importing it made it work.
+Leviathan has the same gap in a different form. It has no web search,
+fetch, or browser tool among its registered tools. Workers get shell
+`execute` (env_adapter.py:373), so whatever they can reach is whatever
+the node's network allows through `curl`. Options: widen the cloud
+environment's network policy (full access or an allowlist); add
+poppler-utils and a working `pypdf` to the setup script; give Leviathan a
+headless-browser fetch tool (Playwright, which gets past sites that block
+plain HTTP) instead of raw `curl`. **Holding because the network policy
+and what Leviathan may touch on the open web are Jason's call.**
+*(2026-09-22 session, the Nekro Malleon aside.)*
+
 ### 10 · Operating Agreement doc
 Falls out of the career/life conversations; wires into Locutus + the
 done-gate + confirm triggers. *(§57 item 9.)*
@@ -1118,6 +1138,36 @@ AMBITION_LITERATURE.md §6b, §7; prompted by Jason 2026-09-16..18.)*
   unwiring each of the three sites was confirmed to fail the suite. Full
   offline suite green (52 files). Never run against a live model — see
   #52.
+- 2026-09-23 — DONE: **#62 Code-written notices name things by what
+  they are, not by id.** Opened the same day, while scoping #61. Messages
+  written by code, dating from the first version of the system: "🎯
+  Created goal: goal_…", "✅ Marked goal as done: goal_…", "🆕 Created new
+  project: task_…", a bare "✅ Project complete!", and the boot message
+  "…confirmed in effect after restart: chg_…" (really sent; see
+  PROMOTION_LEDGER_FINDINGS Q3). Each now carries the goal or project's
+  description, or the changed file and the reason for the change. The
+  subtask-list notice is no longer sent, the same call as project switches.
+  Named notices skip the handler's text-duplicate check, which would
+  otherwise have suppressed "Goal done: X" after "New goal: X". They are
+  also marked not rewritable, so the #61 shorthand check can't drop them.
+  The altitude gate and Locutus's hold-and-merge still apply. New
+  `test_handler_notifications.py` 19/19; 10 of 10 mutations caught; full
+  suite green. *(2026-09-23 session.)*
+- 2026-09-23 — DONE: **#61 Plain language for Locutus — the shorthand
+  check.** Jason: jargon is fine between the system's agents but obscures
+  Locutus's messages to him. The altitude gate refused only on
+  housekeeping vocabulary, so a message built from §/#/④/F3 references got
+  through. Now a send leaning on three or more references Jason hasn't used
+  himself is refused with a rewrite hint, in `deliver()` and the draft
+  rewrite. That includes an active conversation, but not replies to him or
+  distress, which have no retry path. The conclusion-delivery hint follows
+  the refusal reason. The brainstormer, router and composer prompts carry a
+  plain-language rule with no conversation exemption. Tests 83/83 and
+  51/51, nine of nine mutations caught, full suite green. The threshold
+  is unmeasured (no live messages to check against), so deploy with
+  `LEVIATHAN_SHORTHAND_GATE=warn` first; it defaults to the salience mode.
+  LOCUTUS_SPEC §8 has the entry. Follow-up: #62.
+  *(2026-09-23 session.)*
 - 2026-09-22 — DONE: **#50 Locutus second opinion — four defects in #49,
   fixed; #49's false claims corrected in place.** Jason asked for a second
   opinion on the design review and everything done under #49. Each #49

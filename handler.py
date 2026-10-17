@@ -325,14 +325,24 @@ def _is_duplicate_message(db: MiniDatabase, new_content: str) -> bool:
 
 
 def _send_system_notification(matrix, db: MiniDatabase, msg: str,
-                              reply_to_jason: bool = False) -> bool:
+                              reply_to_jason: bool = False,
+                              event_notice: bool = False) -> bool:
     """
     Send a system notification with duplicate detection.
-    
+
     Returns True if message was sent, False if suppressed as duplicate.
+
+    ``event_notice=True`` is for text this module writes about one event
+    (a goal created, a goal done). It skips the text-duplicate check, which
+    exists for the model repeating itself: once a notice names its goal,
+    "✅ Goal done: X" shares X with "🎯 New goal: X" and would be suppressed
+    whenever X runs ten words or more. It is also marked not rewritable, so
+    the shorthand check can't refuse wording nobody can change. The
+    altitude gate and Locutus's own collapse (which holds, never drops)
+    still apply.
     """
     # Check for duplicates
-    if _is_duplicate_message(db, msg):
+    if not event_notice and _is_duplicate_message(db, msg):
         print(f"[DEDUP] Suppressed duplicate message: {msg[:100]}...")
         return False
 
@@ -348,8 +358,18 @@ def _send_system_notification(matrix, db: MiniDatabase, msg: str,
     import locutus
     result = locutus.deliver(db, matrix, msg,
                              urgency=locutus.urgency_for(msg),
-                             reply_to_jason=reply_to_jason)
+                             reply_to_jason=reply_to_jason,
+                             rewritable=not event_notice)
     return bool(result.get("ok"))
+
+
+def _named(text: str, limit: int = 160) -> str:
+    """``text`` on one line, cut at a word boundary. How a notice names a
+    goal or project for Jason: by what it is, not by its id."""
+    t = " ".join((text or "").split())
+    if len(t) <= limit:
+        return t
+    return t[:limit].rsplit(" ", 1)[0] + "…"
 
 
 # =====================================================================
@@ -505,10 +525,12 @@ def _handle_project_complete(output, db, matrix, worker_runner, reviewer_runner,
                     pass
                 return HandlerResult.NO_ACTION
 
-    msg = "✅ Project complete!"
-
-    # Use deduplication
-    _send_system_notification(matrix, db, msg)
+    # Say which project. A bare "Project complete!" also matched the previous
+    # one word for word, so a second completion within a day could be
+    # suppressed as a duplicate.
+    name = _named((active_root or {}).get("goal", ""))
+    msg = f"✅ Project complete: {name}" if name else "✅ Project complete!"
+    _send_system_notification(matrix, db, msg, event_notice=True)
     return HandlerResult.PROJECT_COMPLETE
 
 
@@ -598,14 +620,15 @@ def _handle_decomposition(output, db, matrix, worker_runner, reviewer_runner, lo
         print(f"⏭️  Skipped {skipped_duplicates} duplicate subtask(s) already present under {active_root['id']}")
 
     if created_tasks:
-        msg = f"📋 Created {len(created_tasks)} subtasks: {', '.join(created_tasks)}"
-        # Use deduplication
-        if _send_system_notification(matrix, db, msg):
-            return HandlerResult.CREATED_WORK
-        else:
-            # Message was suppressed but work was still created
-            return HandlerResult.CREATED_WORK
-    
+        # Not sent to Jason. How a project was split up is decomposition
+        # mechanics, which the altitude contract keeps from him: the gate
+        # already refused this at three or more subtasks, and one or two
+        # leaked through as bare task ids. Project switches went silent for
+        # the same reason.
+        print(f"📋 Created {len(created_tasks)} subtask(s) under "
+              f"{active_root['id']}: {', '.join(created_tasks)}")
+        return HandlerResult.CREATED_WORK
+
     return HandlerResult.NO_ACTION
 
 
@@ -676,13 +699,10 @@ def _handle_new_project(output, db, matrix, worker_runner, reviewer_runner, load
             domain="general",
             goal_id=output.goal_id,
         )
-        msg = f"🆕 Created new project: {project_id}"
-        # Use deduplication
-        if _send_system_notification(matrix, db, msg):
-            return HandlerResult.SWITCHED
-        else:
-            # Message was suppressed but project was still created
-            return HandlerResult.SWITCHED
+        _send_system_notification(
+            matrix, db, f"🆕 New project: {_named(output.project_goal)}",
+            event_notice=True)
+        return HandlerResult.SWITCHED
     except Exception as e:
         print(f"⚠️  Failed to create new project: {e}")
         return HandlerResult.NO_ACTION
@@ -802,13 +822,10 @@ def _handle_set_goal(output, db, matrix, worker_runner, reviewer_runner, loader,
             except Exception as e:
                 print(f"⚠️  Failed to link current project {active_root['id']} to goal {goal_id}: {e}")
         
-        msg = f"🎯 Created goal: {goal_id}"
-        # Use deduplication
-        if _send_system_notification(matrix, db, msg):
-            return HandlerResult.SENT_MESSAGE
-        else:
-            # Message was suppressed but goal was still created
-            return HandlerResult.SENT_MESSAGE
+        _send_system_notification(
+            matrix, db, f"🎯 New goal: {_named(output.goal_description)}",
+            event_notice=True)
+        return HandlerResult.SENT_MESSAGE
     except Exception as e:
         print(f"⚠️  Failed to create goal: {e}")
         return HandlerResult.NO_ACTION
@@ -849,13 +866,17 @@ def _handle_mark_goal_done(output, db, matrix, worker_runner, reviewer_runner, l
             except Exception:
                 pass
             return HandlerResult.NO_ACTION
-        msg = f"✅ Marked goal as done: {goal_id}"
-        # Use deduplication
-        if _send_system_notification(matrix, db, msg):
-            return HandlerResult.SENT_MESSAGE
-        else:
-            # Message was suppressed but goal was still marked done
-            return HandlerResult.SENT_MESSAGE
+        goal = None
+        try:
+            goal = db.get_goal(goal_id)
+        except Exception as e:
+            print(f"⚠️  Could not load goal {goal_id} to name it: {e}")
+        name = _named((goal or {}).get("description", ""))
+        # The id is the fallback only when there is no description to use.
+        msg = (f"✅ Goal done: {name}" if name
+               else f"✅ Marked goal as done: {goal_id}")
+        _send_system_notification(matrix, db, msg, event_notice=True)
+        return HandlerResult.SENT_MESSAGE
     except Exception as e:
         print(f"⚠️  Failed to mark goal as done: {e}")
         return HandlerResult.NO_ACTION

@@ -219,6 +219,31 @@ def test_housekeeping_refused_but_conclude_stands():
         os.remove(path)
 
 
+def test_shorthand_refused_with_rewrite_hint():
+    print("shorthand conclusion → refused, hint asks for a plain rewrite:")
+    db, path = make_db()
+    try:
+        _open_door(db)
+        matrix = MockMatrix()
+        did = db.create_deliberation("Promotion ledger", "which fix?", None)
+        report = ("Recommendation: take option 2 of #34, which also closes "
+                  "#39; §58 already allows it, and F3 stays intact.")
+        with env(LEVIATHAN_SALIENCE_GATE="enforce"):
+            out = json.loads(tools_for(db, matrix)["conclude_deliberation"](
+                did, report))
+        check("conclude still ok", out["ok"] is True)
+        check("nothing reached Jason", matrix.sent == [])
+        check("refusal reason is surfaced",
+              out["delivered"].get("reason") == "project_shorthand")
+        check("hint asks for ordinary words, not silence",
+              "ordinary words" in out["hint"]
+              and "housekeeping" not in out["hint"])
+        check("deliberation is concluded regardless",
+              db.get_deliberation(did)["status"] == "concluded")
+    finally:
+        os.remove(path)
+
+
 def test_no_matrix_falls_back_to_legacy_hint():
     print("no matrix wired → legacy hint path, unchanged behavior:")
     db, path = make_db()
@@ -300,6 +325,7 @@ if __name__ == "__main__":
     test_sends_when_door_open()
     test_holds_when_door_shut()
     test_housekeeping_refused_but_conclude_stands()
+    test_shorthand_refused_with_rewrite_hint()
     test_no_matrix_falls_back_to_legacy_hint()
     test_knob_off_falls_back()
     test_delivery_fault_never_undoes_the_conclude()

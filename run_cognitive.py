@@ -385,6 +385,28 @@ def safe_matrix_send(matrix, text: str):
     except Exception as e:
         print(f"⚠️  Matrix send failed: {type(e).__name__}: {e}")
 
+
+def _self_change_notice(boot_report: dict) -> Optional[str]:
+    """The boot message for self-changes a restart confirmed live, or None.
+
+    Names each change by the file it touched and why, not by its ledger
+    id. It used to read "…confirmed in effect after restart: chg_e57aeba0".
+    """
+    changes = boot_report.get("in_effect_changes") or []
+    if not changes:
+        return None
+    parts = []
+    for c in changes:
+        part = c.get("target_path") or c.get("id") or "?"
+        reason = " ".join((c.get("reason") or "").split())
+        if reason:
+            if len(reason) > 100:
+                reason = reason[:100].rsplit(" ", 1)[0] + "…"
+            part += f" ({reason})"
+        parts.append(part)
+    return ("📋 Restarted with my own code changes now live: "
+            + "; ".join(parts))
+
 def format_project_state(tasks: list[dict]) -> str:
     if not tasks:
         return "(no tasks yet)"
@@ -755,11 +777,8 @@ def main():
                 f"{len(boot_report['in_effect_confirmed'])} code change(s) confirmed in effect, "
                 f"{len(boot_report['rejected'])} orphaned staged record(s) rejected"
             )
-            if boot_report['in_effect_confirmed']:
-                _boot_msg = (
-                    "📋 Self-change ledger: code change(s) confirmed in effect "
-                    "after restart: " + ", ".join(boot_report['in_effect_confirmed'])
-                )
+            _boot_msg = _self_change_notice(boot_report)
+            if _boot_msg:
                 safe_matrix_send(matrix, _boot_msg)
                 db.save_message("system", _boot_msg)
         except Exception as _boot_err:
@@ -3331,8 +3350,10 @@ def _deliver_conclusion(db, matrix, title: str, report: str) -> dict:
 
     if result.get("refused"):
         print(f"⛔ [CONCLUDE_DELIVERY] summary refused by the salience gate "
-              f"(matched: {', '.join(result.get('matched') or [])})")
+              f"({result.get('refused')}; matched: "
+              f"{', '.join(result.get('matched') or [])})")
         return {"attempted": True, "outcome": "refused",
+                "reason": result.get("refused"),
                 "matched": result.get("matched") or []}
     if result.get("sent"):
         print("📤 [CONCLUDE_DELIVERY] summary delivered to Jason.")
@@ -3673,6 +3694,24 @@ def _make_deliberation_tools(db, brainstormer, matrix=None) -> dict:
                          "matrix_send another copy. Use "
                          "read_pending_draft / rewrite_pending_draft if it "
                          "needs refining before it goes."),
+            }
+            return json.dumps(_with_reclass(out, reclass_result))
+        if (delivery is not None and delivery.get("outcome") == "refused"
+                and delivery.get("reason") == "project_shorthand"):
+            # Not noise: a conclusion Jason may need, written in references
+            # he would have to look up. It needs a rewrite, not silence.
+            out = {
+                "ok": True, "deliberation_id": deliberation_id,
+                "status": "concluded", "report_chars": len(report),
+                "delivered": delivery,
+                "hint": ("The conclusion was NOT delivered: its summary leans "
+                         "on internal references Jason would have to look up "
+                         "(" + ", ".join(delivery.get("matched") or [])
+                         + "). If it is something he needs, write him a short "
+                         "summary in ordinary words — the recommendation, "
+                         "what it means for him, any question only he can "
+                         "answer — and matrix_send that. The full report "
+                         "stays readable via database_query."),
             }
             return json.dumps(_with_reclass(out, reclass_result))
         if delivery is not None and delivery.get("outcome") == "refused":

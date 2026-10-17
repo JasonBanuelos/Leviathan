@@ -411,8 +411,11 @@ def test_handler_reply_flag():
     seen = {}
     orig = locutus.deliver
 
-    def spy(db, matrix, text, urgency="routine", reply_to_jason=False):
+    # Mirrors deliver()'s signature; rewritable was added 2026-09-23 (#62).
+    def spy(db, matrix, text, urgency="routine", reply_to_jason=False,
+            rewritable=True):
         seen["reply_to_jason"] = reply_to_jason
+        seen["rewritable"] = rewritable
         return {"ok": True, "sent": True}
 
     locutus.deliver = spy
@@ -425,6 +428,8 @@ def test_handler_reply_flag():
         locutus.deliver = orig
     check("idle_ack conversational_reply → reply_to_jason=True",
           seen.get("reply_to_jason") is True)
+    check("...and it is model text, so not marked as code-written",
+          seen.get("rewritable") is True)
 
 
 # ── The evening, end to end ─────────────────────────────────────────────────
