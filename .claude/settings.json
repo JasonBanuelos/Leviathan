@@ -40,5 +40,18 @@
       "Bash(git push --force:*)",
       "Bash(git push -f:*)"
     ]
+  },
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "printf '{\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"Message sent at %s\"}}' \"$(TZ=America/New_York date '+%a %Y-%m-%d %I:%M %p %Z')\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
   }
 }
