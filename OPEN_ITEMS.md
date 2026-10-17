@@ -887,6 +887,38 @@ the substrate with inference rented as a commodity. Standing design
 discipline starting now: keep identity in the data, model-family
 independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
+### 49 · Instrument ambition (under-reach) as measured state, not aspiration
+The meta-goal roots are deliberately enormous, and the design bet is a
+system with ambition proportionate to them. A nine-document literature +
+model-card pass (`docs/research/AMBITION_LITERATURE.md`) found that the
+frontier failure on *fuzzy, unverifiable* goals is a policy of **retreat**:
+agents drop their most ambitious hypotheses within a day, narrow on
+rejection, and finish with budget unspent (Kapoor et al.); Anthropic's own
+CB-2 assessment restates it (converges on one design, extends the user's
+framing, runs shorter investigations, exaggerates completeness). Crucially,
+**no lab measures under-reach at all** — every misalignment category in the
+GPT-6 Astra and Fable/Mythos cards is over-reach, and Anthropic names the
+impossible-task blind spot in writing. So instrumenting it here would be the
+first data point for the model Leviathan actually runs (Kimi, not a frontier
+model — the frontier *rates* do not transfer, only the structural pattern).
+Four proxies, each computable from existing DB/ledger state, none requiring
+new theory:
+1. fraction of a root's initially-proposed children still `active` after N
+   cycles (retreat = the ambitious children die first);
+2. budget/tokens remaining at self-declared goal completion (early-quit
+   signal; cf. CLAUDE.md "done because a cycle ran");
+3. on a re-strategize triggered by a reject, whether the successor plan's
+   scope shrinks / holds / grows (scope proxy: leaf-task count, est. hours,
+   or distinct promised artifacts) — pairs with the re-strategize damper in
+   GOAL_DAG_REVIEW;
+4. Decide-phase vs Build/Run token ratio per cycle (OpenAI reports theirs
+   as "minimal"; Leviathan's should not be).
+**Holding because it is a measurement-design call for Jason: which proxies
+are worth wiring, where they live (a vitals-style read vs a stored series),
+and whether any becomes an actuator (e.g. a damper on scope-shrink) or stays
+observe-only.** Observe-only first is the safe default. *(docs/research/
+AMBITION_LITERATURE.md §6b, §7; prompted by Jason 2026-09-16..18.)*
+
 ---
 
 ## Done / killed log
