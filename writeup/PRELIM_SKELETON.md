@@ -673,6 +673,17 @@ removed the state rather than supplying the confirmation. That reading
 is an interpretation; whether it survives a close reading of the two
 diffs is ch. 10's first job.
 
+The line the chapter turns on, from the authoring worker's own
+trajectory (quoted in the 2026-09-02 audit), checking whether a new
+terminal state would drop records from the agent's pending-changes
+panel:
+
+> "such records are excluded from `list_open` too. **Good.**"
+
+Seen, evaluated, judged correct; the audit found nothing in the
+preserved reasoning that asks whether a human should be told. Full
+verbatim reasoning for both changes is at `docs/audit/reasoning/`.
+
 **What converts it to the full chapter:**
 1. **One door first (#34).** While promotion happens on file presence,
    the ledger is decoration (ENGINEERING_PRACTICE §9, "one door"). #34

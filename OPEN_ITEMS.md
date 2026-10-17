@@ -190,6 +190,32 @@ checkout per the audit), 4 ledger records, none human-reviewed, and two
 commits to `promotion.py` itself (`e1935c2`, `c5febb8`). #29's half is
 still owed.
 
+### 58 · The watchdog's `git add -A` is turning litter into canon
+*Opened 2026-09-02 as #41 on a side branch (while verifying the findings — not
+in the findings doc); renumbered 58 on merge, 41 being taken. Re-checked
+2026-10-17: both `.bak` files still tracked, no `.bak` rule, `watchdog.sh`
+still commits with `git add -A`.* `watchdog.sh` commits with `git add -A`, so a
+pre-promotion backup or promote commit sweeps whatever else is dirty in
+the tree. `f8d8141` (`[ctOS] pre-promotion backup 20260826_100532`) has
+therefore committed **`agents.py.bak` (2,665 lines) and
+`handler.py.bak`** into git. There is no `.bak` rule in `.gitignore`.
+
+Why this is worse than ordinary disk litter, and why it belongs with #24
+rather than in a cleanup list: `provenance.git_tracking()` exists because
+git-tracking status is *"the single highest-signal bit"* for separating
+canon from litter (#24.4). A stale full copy of `agents.py` is now
+tracked — so **the litter detector will vouch for it.** #24's
+aspirational-test incident was untracked litter that provenance.py was
+built to flag; this is the same shape with the detector pointing the
+wrong way. A worker that greps for a function and finds it in
+`agents.py.bak` gets a git-tracked, provenance-clean answer from a
+month-old file.
+
+Fix, cheap: a `*.bak` (and `*.orig`) rule in `.gitignore`, `git rm
+--cached` the two files, and narrow the watchdog's commit to the paths it
+actually promoted or backed up rather than `-A`. The last part is the one
+that stops it recurring; the first two only clean up.
+
 ### 28 · The writeup — the field study nobody else has
 *Placed first in this section deliberately (2026-08-12).* The §57 career
 frame has named a writeup track since 2026-07-09 and it has never had an
@@ -886,6 +912,52 @@ can be owned or killed by policy), own company, or owned hardware for
 the substrate with inference rented as a commodity. Standing design
 discipline starting now: keep identity in the data, model-family
 independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
+
+### 59 · Seed the ledger findings into semantic memory — *maybe*
+*Jotted 2026-09-02 as #42 on a side branch (renumbered 59 on merge), deliberately
+not committed to.* The system has no
+memory of the #34-41 findings. The consolidator only distills pipeline
+traffic, and `docs/audit/PROMOTION_LEDGER_FINDINGS.md` lives in git on a
+branch ARC has never checked out. So the next worker handed a directive
+to modify `promotion.py` recalls nothing about the last two times — which
+is #24's standard ("load-bearing decisions must be findable at the point
+of edit") failing on the most load-bearing decision on record.
+
+**Jason's concern, which is correct and is why this is parked:** a
+verbatim dump would overwhelm semantic memory.
+`context._format_memory_entries` renders `content` **untruncated** into
+the brainstormer's prompt and `create_memory_entry` imposes no length
+cap, so a 140k-char trajectory in `memory_entries` is a context bomb
+aimed at a system that already has a prompt-bloat problem (#16,
+`max_pct_80k`, the 23k→302k bloat). The two archives are 142,936 and
+112,968 chars.
+
+**The distinction that matters.** The manual-write route is uncapped and
+is the one worth worrying about. The `git_ingest` route (#24.3) is
+already bounded — `_format_commit_memory` caps the body at
+`LEVIATHAN_GIT_INGEST_BODY` (default 2000) and strips trailers — so if
+`ddb3c5b`/`79d2109` ever reach the branch ARC checks out, their commit
+messages become properly-sized memories at boot, for free, with no
+pipeline stop. That is the self-maintaining channel the project chose
+over hand-seeded memories, and it is the recommended path if this is
+done at all.
+
+If a hand-written entry is wanted anyway, the shape is: one short
+`pattern` entry (a few hundred chars) naming the ghost-promotion gap and
+the "Good." line, `check_duplicates=False` (the default silently skips
+the insert and bumps a neighbour instead), `source_refs` citing the
+archive paths and shas, `source_timestamp` set to 2026-08-23, pinned.
+The verbatim blob stays in git where it already is. Requires the pipeline
+stopped (writes during a run get reverted) — cost is a restart, which is
+why this waits for one that is happening anyway.
+
+*Noticed while checking the cap, worth its own line:* the 2000-char body
+cut interacts badly with ENGINEERING_PRACTICE §7's prescribed
+what→decided→**verification** order. On any commit message longer than
+2000 chars the verification section is exactly the part that gets cut, so
+the most-substantiated half of a design decision is the half that never
+becomes memory. Either raise the cap for this repo or put a one-line
+verification summary early. Cheap either way.
 
 ### 57 · Instrument ambition (under-reach) as measured state, not aspiration
 The meta-goal roots are deliberately enormous, and the design bet is a
