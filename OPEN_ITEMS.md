@@ -887,7 +887,7 @@ the substrate with inference rented as a commodity. Standing design
 discipline starting now: keep identity in the data, model-family
 independence, nothing ARC-specific load-bearing. *(§58 addendum.)*
 
-### 49 · Instrument ambition (under-reach) as measured state, not aspiration
+### 57 · Instrument ambition (under-reach) as measured state, not aspiration
 The meta-goal roots are deliberately enormous, and the design bet is a
 system with ambition proportionate to them. A nine-document literature +
 model-card pass (`docs/research/AMBITION_LITERATURE.md`) found that the
